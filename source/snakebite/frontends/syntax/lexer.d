@@ -116,12 +116,8 @@ package struct Lexer {
         while (true) {
             // Most of the bytes mean nothing here, so they have a loop of their
             // own, with no jump for the class.
-            // `auto`: it goes over the bytes.
-            auto position = _position;
-            while (classes[_text[position]] <= lastPlain)
-                ++position;
-            _position = position;
-            const c = _text[position];
+            skipTo!countsInBlock;
+            const c = _text[_position];
             final switch (classes[c]) with (Class) {
                 case space:
                 case letter:
@@ -148,6 +144,37 @@ package struct Lexer {
                     continue;
             }
         }
+    }
+
+    // Moves to the first byte that `isStop` says yes to, or stays there.
+    // `isStop` says yes to each character that ends the text, and it says the
+    // same for all bytes that are not ASCII.
+    private void skipTo(alias isStop)() @safe @nogc nothrow pure {
+        import std.ascii: isASCII;
+
+        // The loop over a block has no jump and reads no table, so the compiler
+        // makes instructions of it that each compare all the bytes of a block.
+        enum blockSize = 16;
+
+        // `auto`: it goes over the bytes.
+        auto position = size_t(_position);
+        while (_text.length - position >= blockSize) {
+            const char[blockSize] block =
+                _text[position .. position + blockSize];
+            ubyte numStops;
+            foreach (c; block) {
+                static foreach (stop; asciiWhere!isStop)
+                    numStops += c == stop;
+                static if (isStop(notAscii))
+                    numStops += !c.isASCII;
+            }
+            if (numStops != 0)
+                break;
+            position += blockSize;
+        }
+        while (!isStop(_text[position]))
+            ++position;
+        _position = cast(uint) position;
     }
 
     // Moves after the U+2028 or the U+2029 at the position, if there is one.
@@ -547,11 +574,7 @@ package struct Lexer {
         while (true) {
             // Most of the bytes mean nothing here, so they have a loop of their
             // own.
-            // `auto`: it goes over the bytes.
-            auto position = _position;
-            while (!_text[position].countsInComment)
-                ++position;
-            _position = position;
+            skipTo!countsInComment;
             if (isAtEnd)
                 return false;
             if (_text[_position] == kind && at(1) == '/') {
@@ -859,9 +882,10 @@ package struct Lexer {
 }
 
 
-// What a character is for the lexer. `next` and `skipBlock` read the table one
-// time for each character. The order counts: see `lastPlain` and
-// `countsInComment`.
+// What a character is for the lexer. `next`, `skipBlock` and `skipTo` read it
+// from the table `classes`, so that one read replaces many compares. The order
+// counts: `countsInBlock` and `countsInComment` are each true for a range of
+// classes.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
@@ -879,11 +903,6 @@ private enum Class : ubyte {
     quote,
     brace,
 }
-
-
-// The last class of a character that does not matter in a block that nothing
-// reads.
-private enum lastPlain = Class.star;
 
 
 private immutable Class[256] classes = () {
@@ -912,6 +931,32 @@ private immutable Class[256] classes = () {
     }
     return result;
 }();
+
+
+private enum numAscii = 0x80;
+
+// One of the bytes that are not ASCII. `classes` gives all of them one class.
+private enum char notAscii = numAscii;
+
+
+// The ASCII characters that `isWanted` says yes to.
+private template asciiWhere(alias isWanted) {
+    import std.algorithm.iteration: filter, map;
+    import std.array: array;
+    import std.range: iota;
+
+    enum asciiWhere = numAscii
+        .iota
+        .map!(code => cast(char) code)
+        .filter!isWanted
+        .array;
+}
+
+
+// Whether `c` matters in a block that nothing reads.
+private bool countsInBlock(in char c) @safe @nogc nothrow pure {
+    return classes[c] > Class.star;
+}
 
 
 // Whether `c` can end a comment, start one, or be wrong in one.

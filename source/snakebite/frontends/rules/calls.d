@@ -1301,9 +1301,9 @@ private Value invoked(Reading)(
     }
     if (reading.isInvalid)
         return Value.init;
-    const canBePure = isInferred(*elaboration, index)
-        || (function_.findings.pure_ == Finding.kept
-            && function_.findings.nothrow_ == Finding.kept);
+    const canBePure = (function_.findings.pure_ == Finding.kept
+            && function_.findings.nothrow_ == Finding.kept)
+        || isInferred(*elaboration, index);
     if (canBePure)
         reading.addPureCall(node);
     else

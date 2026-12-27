@@ -32,11 +32,23 @@ package struct DeclarationCount(Lookup) {
         add(-_change);
     }
 
+    // Most declarations are not of a struct, so the test is in line and needs
+    // no call.
+    pragma(inline, true)
     private void add(in int change) {
+        if (isOfStruct(_members))
+            addToEach(change);
+    }
+
+    pragma(inline, true)
+    private bool isOfStruct(in InstanceIndex members) {
+        return !members.isNone && _elaboration.templateOf(members).hasMembers;
+    }
+
+    private void addToEach(in int change) {
         // `auto`: it goes to the structs around the first one.
         auto members = _members;
-        while (!members.isNone
-                && _elaboration.templateOf(members).hasMembers) {
+        while (isOfStruct(members)) {
             const type = _elaboration.instance(members).result.type;
             _elaboration.aggregateOf(type).numDeclaring += change;
             members = _elaboration.instance(members).outer;

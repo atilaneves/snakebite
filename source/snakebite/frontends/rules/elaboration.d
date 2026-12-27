@@ -4,6 +4,10 @@ module snakebite.frontends.rules.elaboration;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.callplan: NativeSignature;
@@ -151,6 +155,7 @@ package(snakebite.frontends) struct Scope {
     }
 
     // The identifier that the name at `index` is.
+    pragma(inline, true)
     package IdentifierNumber identifierAt(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -768,6 +773,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // Scopes and the slots of instances.
 
+    pragma(inline, true)
     package(snakebite.frontends) Scope scopeOf(in ModuleIndex module_) {
         return Scope(_lookup.syntaxOf(module_), module_);
     }
@@ -1270,11 +1276,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _held[index] = meaning;
     }
 
-    // Holds `meaning`, or each item of it when it is a sequence.
+    // Holds `meaning`, or each item of it when it is a sequence. Most are none,
+    // so the test is in line and needs no call.
+    pragma(inline, true)
     package void holdEach(in Meaning meaning) @safe nothrow pure {
-        if (!meaning.isSequence)
-            return hold(meaning);
-        foreach (item; itemsOf(meaning))
+        if (meaning.isSequence)
+            holdItems(meaning);
+        else
+            hold(meaning);
+    }
+
+    private void holdItems(in Meaning sequence) @safe nothrow pure {
+        foreach (item; itemsOf(sequence))
             hold(item);
     }
 
@@ -1306,7 +1319,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Locals!Lookup(&this, locals.length);
     }
 
+    // Most of the time there is no local to drop, so the test is in line and
+    // needs no call.
+    pragma(inline, true)
     private void dropLocals(in uint first) @safe @nogc nothrow pure {
+        if (first != locals.length)
+            endLocals(first);
+    }
+
+    private void endLocals(in uint first) @safe @nogc nothrow pure {
         foreach (ref local; locals.items[first .. $])
             _instances.bind(local._instance, local._slot, Meaning.ended);
         locals.truncate(first);

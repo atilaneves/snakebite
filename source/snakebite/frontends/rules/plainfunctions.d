@@ -29,15 +29,24 @@ package bool areFunctions(Lookup)(
 
 // Whether `meaning` is a symbol that stands for functions or for templates of
 // functions. Other templates can have the same name.
+// Most meanings are no symbol, so that test is in line and needs no call.
+pragma(inline, true)
 package bool isFunctionSymbol(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    return meaning.isSymbol
+        && hasFunction(elaboration, elaboration.symbolOf(meaning));
+}
+
+
+// Whether `set` has a function or a template of one.
+private bool hasFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Symbol set,
+) {
     import std.algorithm.searching: any;
 
-    if (!meaning.isSymbol)
-        return false;
-    const set = elaboration.symbolOf(meaning);
     const scope_ = elaboration.scopeOf(set.module_);
     return elaboration
         .overloadsOf(set)
