@@ -623,6 +623,25 @@ package(snakebite.frontends) struct Value {
             && _payload != 0;
     }
 
+    // Whether this is a string constant that keeps its type: see
+    // `keptTypeBit`.
+    package bool keepsType() const {
+        import snakebite.frontends.rules.meanings: keptTypeBit;
+
+        return isText && (_payload & keptTypeBit) != 0;
+    }
+
+    // This value, which keeps its type from now on if it is a string constant.
+    package Value withKeptType() const {
+        import snakebite.frontends.rules.meanings: keptTypeBit;
+
+        // Not `auto`, which is `const` here: it gets the bit.
+        Value kept = this;
+        if (isText)
+            kept._payload |= keptTypeBit;
+        return kept;
+    }
+
     // The place of the text of a string constant.
     package TextIndex text() const
     in (isText)

@@ -79,7 +79,8 @@ package Nullable!NamedConstant namedConstantAt(Lookup)(
         return Nullable!NamedConstant.init;
     // Another expression that has a value can name something.
     final switch (item.kind) with (Node.Kind) {
-        case integer, boolean, null_, is_, traits:
+        case integer, boolean, null_, is_, traits, typeid_, fileName,
+                lineNumber, new_:
             return NamedConstant.nothing.nullable;
         case name:
             return namedInModule(elaboration, scope_, node);

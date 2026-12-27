@@ -316,7 +316,14 @@ package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
 }
 
 
-// The text whose bits `bitsOf` gives, or none.
+// This bit is set beside those of `bitsOf` for a string constant that keeps its
+// type, as one with a suffix or after a slice or a cast (`committed` of dmd): D
+// converts it as any other array, and not to a pointer or to other characters
+// as it does a literal.
+package enum ulong keptTypeBit = 1UL << 63;
+
+
+// The text whose bits `bitsOf` gives, also with `keptTypeBit`, or none.
 package TextIndex textOfBits(in ulong bits) @safe @nogc nothrow pure {
     return bits == 0 ? TextIndex.init : TextIndex(cast(uint) (bits - 1));
 }
@@ -346,9 +353,9 @@ package struct Meanings {
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
-    // For the place of each text, up to the last one with `true`, whether a
-    // literal with a suffix, such as `"a"w`, gave it.
-    private bool[] _isOfSuffix;
+    // For the place of each text, up to the last one with `true`: see
+    // `canKeepType`.
+    private bool[] _isKept;
     private Table!RealBits _reals;
 
     // Such an object would not have the two values of `bool`.
@@ -444,22 +451,24 @@ package struct Meanings {
     // The place of the text at `left` with the one at `right` after it.
     package TextIndex joined(in TextIndex left, in TextIndex right) {
         const both = ofText(textAt(left) ~ textAt(right));
-        if (canHaveSuffix(left) || canHaveSuffix(right))
-            addSuffix(both);
+        if (canKeepType(left) || canKeepType(right))
+            addKept(both);
         return both;
     }
 
-    // A literal with a suffix has the text at `index`.
-    package void addSuffix(in TextIndex index) {
-        if (_isOfSuffix.length <= index.value)
-            _isOfSuffix.length = index.value + 1;
-        _isOfSuffix[index.value] = true;
+    // A constant that keeps its type (`keptTypeBit`) and has the text at
+    // `index` is the argument of a template.
+    package void addKept(in TextIndex index) {
+        if (_isKept.length <= index.value)
+            _isKept.length = index.value + 1;
+        _isKept[index.value] = true;
     }
 
-    // Whether a constant with the text at `index` can be the one of a literal
-    // with a suffix. Equal texts have one place, so it can also be another.
-    package bool canHaveSuffix(in TextIndex index) const @nogc {
-        return index.value < _isOfSuffix.length && _isOfSuffix[index.value];
+    // Whether an argument of a template with the text at `index` can be a
+    // constant that keeps its type. Equal arguments have one instance, so it
+    // can also be another.
+    package bool canKeepType(in TextIndex index) const @nogc {
+        return index.value < _isKept.length && _isKept[index.value];
     }
 
     // The sequence of `items`, none of which is a sequence.

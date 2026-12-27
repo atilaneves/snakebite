@@ -53,7 +53,7 @@ package void writeInitial(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return writeWord(type.initialBits, bytes);
-        case pointer, dynamicArray:
+        case pointer, dynamicArray, class_:
             return;
         case staticArray: {
             const element = elaboration.nextOf(type);

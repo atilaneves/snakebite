@@ -319,9 +319,40 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
 // As `knownDeclaration`, but it stops at one that a module can have and that
 // this frontend does not have.
 private bool namedDeclaration(ref Parser parser) @safe {
-    if (parser.token == Keyword.class_ || parser.token == Keyword.interface_)
+    if (parser.token == Keyword.interface_)
         parser.missingAtToken("this declaration");
-    return knownDeclaration(parser);
+    if (parser.token != Keyword.class_)
+        return knownDeclaration(parser);
+    classDeclaration(parser);
+    return true;
+}
+
+
+// A class. This frontend reads only its name and its bases.
+private void classDeclaration(ref Parser parser) @safe {
+    const class_ = openWithAttributes(parser, Node.Kind.aggregate);
+    const keywordPosition = parser.token.start;
+    parser.advance;
+    const next = parser.peek;
+    if (!parser.token.isName
+            || (next != Token.Kind.braceOpen && next != Token.Kind.colon))
+        return missingInstead(parser, class_, "this form of a class");
+    const name = parser.plainName;
+    parser.add(Node.ofTypeKeyword(TypeKeyword.class_), keywordPosition);
+    parser.absent;
+    const bases = parser.open(Node.Kind.compound);
+    if (parser.accept(Token.Kind.colon))
+        do
+            parser.wholeType;
+        while (parser.accept(Token.Kind.comma));
+    parser.close(bases);
+    if (!parser.isInvalid) {
+        if (parser.token != Token.Kind.braceOpen)
+            return parser.fail;
+        parser.skipBlock;
+    }
+    setSlot(parser, class_, name);
+    parser.close(class_);
 }
 
 
@@ -516,6 +547,11 @@ package bool commonDeclaration(ref Parser parser) @safe {
         localImport(parser);
         return true;
     }
+    // A function has it as a statement.
+    if (parser.token == Keyword.version_ || parser.token == Keyword.debug_) {
+        versionOfScope(parser);
+        return true;
+    }
     if (isMessage(parser)) {
         message(parser);
         return true;
@@ -525,6 +561,50 @@ package bool commonDeclaration(ref Parser parser) @safe {
         return true;
     }
     return knownDeclaration(parser);
+}
+
+
+// A condition on a `version` or a `debug` in a template or a struct, whose
+// declarations are those of the scope.
+private void versionOfScope(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.skimmer: skipDeclaration;
+
+    const isDebug = parser.token == Keyword.debug_;
+    parser.advance;
+    if (parser.token == Token.Kind.assign)
+        return parser.fail;
+    const isTaken = versionCondition(parser, isDebug);
+    parser.branches((in isElse) {
+        const isInScope = isTaken != isElse;
+        const isBlock = parser.token == Token.Kind.braceOpen;
+        if (parser.token == Token.Kind.colon
+                || parser.token == Token.Kind.semicolon)
+            parser.missing("this branch of a `version` or a `debug`");
+        if (!isInScope) {
+            // The file of a library has no error.
+            if (!parser.isImported)
+                parser.missing(
+                    "a `version` or a `debug` that a template or a struct " ~
+                        "does not have",
+                );
+            if (isBlock)
+                parser.skipBlock;
+            else {
+                parser.moveTo(parser.token.start);
+                parser.readWith!skipDeclaration;
+            }
+            return;
+        }
+        if (!isBlock)
+            return declaration(parser);
+        const braces = parser.enterBraces;
+        const attributes = parser.outerAttributes;
+        const arePrivate = parser.areMembersPrivate;
+        parser.advance;
+        declarationsUntilClose(parser);
+        parser.outerAttributes = attributes;
+        parser.areMembersPrivate = arePrivate;
+    });
 }
 
 
@@ -569,7 +649,8 @@ package NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
-    const hasElse = parser.branches((in isElse) {
+    const position = parser.templatePosition;
+    const hasElse = parser.branchesOfStaticIf(position, {
         const outer = parser.enterConditional;
         blockOrDeclaration(parser);
     });
@@ -733,8 +814,14 @@ private void localImport(ref Parser parser) @safe {
     }
     foreach (i; firstImport.value .. parser.nextImport.value) {
         const import_ = parser.import_(ImportIndex(i));
-        if (import_.isOpen || import_.isRenamed)
-            parser.add(Node.ofFullImport(ImportIndex(i)), position);
+        if (!import_.isOpen && !import_.isRenamed)
+            continue;
+        parser.add(Node.ofFullImport(ImportIndex(i)), position);
+        const isInBlock = import_.isOpen && !parser.isConditional
+            && parser.templatePosition.isFunction
+            && !parser.syntax.source.isMixed(position);
+        if (isInBlock)
+            parser.syntax.addToFunction(ImportIndex(i));
     }
 }
 

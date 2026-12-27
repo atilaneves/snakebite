@@ -86,13 +86,11 @@ package Meaning traitsMeaning(Lookup)(
                 arguments,
             );
         case isAbstractClass_.value, isFinalClass_.value:
-            // No type that the rules have is a class.
-            return each!((ref const types, in type) => false)(
-                elaboration,
-                scope_,
-                node,
-                arguments,
-            );
+            return each!((ref const types, in type) {
+                if (types.kindOf(type) == TypeTable.Kind.class_)
+                    scope_.notImplemented(node, "this trait of a class");
+                return false;
+            })(elaboration, scope_, node, arguments);
         // No function that the rules have is a member of a class.
         case isAbstractFunction_.value, isFinalFunction_.value,
                 isOverrideFunction_.value, isVirtualFunction_.value,
@@ -679,7 +677,7 @@ private Meaning aliasThis(Lookup)(
 
 
 // Whether each byte of the initial value of `type` is zero.
-private bool startsAsZero(Lookup)(
+package bool startsAsZero(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -711,12 +709,57 @@ private bool startsAsZero(Lookup)(
         case enum_: {
             const first = firstValueOf(elaboration, type);
             const base = elaboration.nextOf(type);
-            if (!first.isValue || !base.isBasic || base.basic.isFloating)
+            if (!first.isValue || !base.isBasic)
                 scope_.notImplemented(node, "the initial value of this enum");
-            return elaboration.valueOf(first).bits == 0;
+            // dmd asks for the truth of the value, so -0.0 is zero here.
+            const bits = elaboration.valueOf(first).bits;
+            return base.basic.isFloating
+                ? elaboration.realOf(bits) == 0
+                : bits == 0;
         }
-        case struct_, union_, functionLiteral, function_, parameter,
+        case struct_, union_:
+            return hasZeroFields(elaboration, scope_, node, type);
+        case class_, functionLiteral, function_, parameter,
                 placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
+}
+
+
+// As `startsAsZero`, for the struct or the union `type`: `zeroInit` of dmd.
+private bool hasZeroFields(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields, initialOf;
+    import snakebite.frontends.syntax.representation: isIntegerOrVoid;
+    import std.math.traits: isIdentical;
+
+    const own = elaboration.scopeOfMembers(type);
+    foreach (index; demandFields(elaboration, type).indices) {
+        const field = elaboration.field(index);
+        // Not `const`: each kind of value decides it.
+        auto isZero = false;
+        if (own.isAbsent(field.initializer))
+            isZero = startsAsZero(elaboration, scope_, node, field.type);
+        else {
+            const initial = initialOf(elaboration, type, index);
+            const basic = field.type.basicOfValues;
+            const isInteger = basic.isIntegerOrVoid;
+            if (!initial.isValue || !(isInteger || basic.isFloating))
+                scope_.notImplemented(
+                    node,
+                    "whether this value of a field is zero",
+                );
+            const bits = elaboration.valueOf(initial).bits;
+            isZero = isInteger
+                ? bits == 0
+                : isIdentical(elaboration.realOf(bits), 0.0L);
+        }
+        if (!isZero)
+            return false;
+    }
+    return true;
 }

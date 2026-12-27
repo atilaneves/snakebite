@@ -9,6 +9,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
     anyOperand, castTo, converted, lastNumber, lastOperand, valueOperand;
+import snakebite.frontends.rules.lengths:
+    isLengthOfArray, lengthAssignment, lengthCompound, lengthStep;
 import snakebite.frontends.rules.operators:
     countAs, isBitwise, isCount, isShift, Operands, shiftOf, writeArithmetic,
     writeCombination;
@@ -30,7 +32,7 @@ import std.typecons: nullable, Nullable;
 // changes, or no value when D refuses the assignment. `assigned` is the value
 // that the target gets, or none for an operator that changes the target.
 // `isFirst` says that it gives a field its first value.
-private Value targetOf(Reading)(
+package Value targetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in NodeIndex assigned = NodeIndex.init,
@@ -79,8 +81,9 @@ private Value targetOf(Reading)(
         case name, lateName, slot, dot, moduleScope, index, slice, instance,
                 call, null_, floating_, string_, dollar, functionLiteral,
                 missing, addressOf, dereference, arrayLiteral, is_, traits,
-                basicType, obsoleteType, namedArgument, qualified, pointer,
-                functionType, parameterType, typeof_, vector: {
+                typeid_, fileName, lineNumber, new_, basicType, obsoleteType,
+                namedArgument, qualified, pointer, functionType, parameterType,
+                typeof_, vector: {
             reading.target = node;
             reading.assigned = assigned;
             const target = valueOperand(reading, node);
@@ -269,6 +272,8 @@ package Value assignment(Reading)(
         construct, hasLifetime, replace;
     import snakebite.frontends.rules.returns: builtAt;
     const parts = reading.parts!AssignParts(node);
+    if (isLengthOfArray(reading, parts.target))
+        return lengthAssignment(reading, node);
     // A function can take the value, so the target depends on it.
     Value targetFor(ref Reading reading, in NodeIndex targetNode) {
         return targetOf(reading, targetNode, parts.value);
@@ -503,6 +508,8 @@ package Value compoundAssignment(Reading)(
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
+    if (isLengthOfArray(reading, parts.target))
+        return lengthCompound(reading, node);
     // `auto`: it gets the target.
     auto timed = startTarget!numberTargetOf(reading, node, kept);
     if (reading.isInvalid)
@@ -730,8 +737,10 @@ package Value step(Reading)(
     import snakebite.frontends.rules.floating:
         computedIn, floatingAssignment, floatingConstant;
 
-    const start = reading.mark;
     const operand = reading.firstChild(node);
+    if (isLengthOfArray(reading, operand))
+        return lengthStep(reading, node, kept);
+    const start = reading.mark;
     const target = reading.settled(numberTargetOf(reading, operand));
     changeNumber(reading, target, operand);
     if (reading.isInvalid)

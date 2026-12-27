@@ -85,7 +85,7 @@ private bool isNull(Lookup)(
     in Value value,
 ) {
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_:
             return value.isConstant;
         case basic:
             return value.type.isAny(BasicType.null_);
@@ -129,6 +129,9 @@ private Nullable!Type merged(Lookup)(
         if (leftKind == TypeTable.Kind.functionLiteral
                 || rightKind == TypeTable.Kind.functionLiteral)
             scope_.notImplemented(node, "a `?:` with a function as an arm");
+        if (leftKind == TypeTable.Kind.class_
+                && rightKind == TypeTable.Kind.class_)
+            scope_.notImplemented(node, "a `?:` of the objects of two classes");
         demandAliases(elaboration, left);
         demandAliases(elaboration, right);
         if (left.isAny(BasicType.null_) || right.isAny(BasicType.null_))
@@ -228,7 +231,7 @@ private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
         return withMerged(left, right).found;
     const other = left.isAny(BasicType.null_) ? right : left;
     final switch (types.kindOf(other)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_:
             return other.found;
         case basic, staticArray, enum_, struct_, union_, functionLiteral,
                 function_, parameter, placeholder:

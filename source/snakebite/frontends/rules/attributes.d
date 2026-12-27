@@ -150,6 +150,12 @@ private bool holdArguments(Lookup)(
 ) {
     import snakebite.frontends.rules.knownattributes: KnownAttributes;
 
+    // Each round of a `static foreach` in a function can give a name in the
+    // arguments another meaning.
+    const isInFunction = !scope_.instance.isNone
+        && elaboration.templateOf(scope_.instance).isFunction;
+    if (isInFunction)
+        return holdNewArguments(elaboration, scope_, node);
     const key = KnownAttributes.Key(scope_.module_, scope_.instance, node);
     const known = elaboration.knownAttributes.find(key);
     if (known != Meaning.unset) {
@@ -581,7 +587,7 @@ private Attributed ofType(Lookup)(
     in Type type,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case enum_, struct_, union_: {
+        case enum_, struct_, union_, class_: {
             const own = elaboration.scopeOfDeclared(type);
             const declaration = elaboration.declaredType(type).node;
             return Attributed(own, own.attributesOf(declaration));

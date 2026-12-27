@@ -13,7 +13,7 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, ParameterParts, Qualifiers, Safety,
+    BasicType, FunctionAttributes, Node, ParameterParts, Qualifiers, Safety,
     Template;
 import std.typecons: nullable, Nullable;
 
@@ -56,6 +56,13 @@ package struct Findings {
     // The body calls a function whose body is not complete.
     package void addIncompleteCall() @safe @nogc nothrow pure {
         safe = pure_ = nothrow_ = nogc = Finding.unknown;
+    }
+
+    // Only rules that this frontend does not have can tell whether the body is
+    // `@safe`, if nothing else in it breaks that.
+    package void loseCertainSafety() @safe @nogc nothrow pure {
+        if (safe == Finding.kept)
+            safe = Finding.unknown;
     }
 
     package bool isCertain() const @safe @nogc nothrow pure {
@@ -429,7 +436,7 @@ private bool holdsAddress(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return false;
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_:
             return true;
         case staticArray, enum_:
             return holdsAddress(elaboration, scope_, elaboration.nextOf(type));
@@ -526,8 +533,24 @@ package void checkType(Lookup)(
 }
 
 
+// Checks that the function can have a variable of `type`, also one that dmd
+// makes for the statement at `node`: an `inout` needs one in a parameter.
+package void checkInout(Reading)(
+    ref Reading reading,
+    in Type type,
+    in NodeIndex node,
+) {
+    if (!reading.elaboration.hasInout(type))
+        return;
+    if (reading.function_.isNone)
+        reading.notImplemented(node, "an `inout` variable");
+    if (!hasInoutParameter(*reading.elaboration, reading.function_))
+        reading.invalid;
+}
+
+
 // Whether a parameter of the function says what `inout` stands for.
-package bool hasInoutParameter(Lookup)(
+private bool hasInoutParameter(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
@@ -875,6 +898,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     // does.
     const canEndThrow = reading.findings.nothrow_ != Finding.kept;
     beginOut(reading, function_);
+    if (elaboration.hasDip1000)
+        noteScope(reading, function_);
     reading.body_ = reading.source.bodyOf(template_);
     reading.isOfConstructor = isInConstructor(reading);
 
@@ -884,6 +909,8 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     checkFieldsSet(reading, reading.source.template_(template_).calledWith);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
+    if (elaboration.hasDip1000)
+        checkReturnedScope(reading, function_, index);
     const returnsValue =
         !reading.findings.returnType.get.isAny(BasicType.void_);
     if (returnsValue && flow.assumed.falls)
@@ -905,6 +932,145 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
         flow.addThrow;
     settleNothrow(reading, flow);
     return !reading.isInvalid;
+}
+
+
+// Notes that the function has a `scope` parameter, for `-preview=dip1000`: only
+// rules for what refers to it can tell whether the body stays `@safe`.
+private void noteScope(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    const index = reading.elaboration.instance(function_.instance).template_;
+    const template_ = reading.source.template_(index);
+    if (template_.extraArguments == Template.ExtraArguments.typed
+            || template_.attributes.isScope
+            || !scopeParameters(reading, function_).empty)
+        reading.findings.loseCertainSafety;
+}
+
+
+// The parameters of the function that are `scope` and refer to something.
+private auto scopeParameters(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import std.algorithm.iteration: filter, map;
+    import std.range: zip;
+    import std.typecons: tuple;
+
+    const index = reading.elaboration.instance(function_.instance).template_;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // `auto`: it is only to read.
+    auto source = &reading.source;
+    // `this` has no node in the text.
+    const numHidden = function_.hasThis;
+    return elaboration.parametersOf(function_)[numHidden .. $]
+        .zip(source.calledWith(index))
+        .map!(each => tuple!("parameter", "node", "storage")(
+            each[0],
+            each[1],
+            source.storageOf(each[1]),
+        ))
+        .filter!(each => (each.storage.isScope || each.storage.isIn)
+            && hasPointers(*elaboration, each.parameter.type));
+}
+
+
+// With `-preview=dip1000`, D does not permit a `scope` parameter in what the
+// function returns, also when the function is not `@safe` (`onValue` of
+// `escape.d`). When D infers the attributes of the function, it makes the
+// parameter a `return scope` one. It does so only if nothing gave the parameter
+// the address of a variable.
+private void checkReturnedScope(Reading)(
+    ref Reading reading,
+    in DeclaredFunction function_,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+
+    const canReturn = function_.returnsPlace || hasPointers(
+        *reading.elaboration,
+        reading.findings.returnType.get,
+    );
+    if (!canReturn)
+        return;
+    const isInferred = isInferred(*reading.elaboration, index);
+    foreach (each; scopeParameters(reading, function_)) {
+        if (each.storage.isReturn)
+            continue;
+        const slot = each.parameter.slot;
+        const isRefused = mentions(reading, reading.body_, slot, Role.returned)
+            && (!isInferred
+                || mentions(reading, reading.body_, slot, Role.assigned));
+        if (isRefused)
+            reading.notImplemented(
+                each.node,
+                "a `scope` parameter in the result of a function, with"
+                    ~ " `-preview=dip1000`",
+            );
+    }
+}
+
+
+// Where a function uses a parameter.
+private enum Role {
+    // In the expression of a `return`. Its length does not count.
+    returned,
+    // In the target of an assignment.
+    assigned,
+}
+
+
+// Whether a part of the body at `node` can use the parameter `slot` as `role`
+// says. A function literal can do it at any place in it.
+private bool mentions(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in MemberSlot slot,
+    in Role role,
+) {
+    const kind = reading.node(node).kind;
+    if (kind == Node.Kind.functionLiteral)
+        return true;
+    if (role == Role.returned && kind == Node.Kind.return_
+            || role == Role.assigned && kind == Node.Kind.assign)
+        return usesSlot(reading, reading.firstChild(node), slot);
+    foreach (child; reading.children(node))
+        if (mentions(reading, child, slot, role))
+            return true;
+    return false;
+}
+
+
+private bool usesSlot(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in MemberSlot slot,
+) {
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.frontends.syntax.representation: DotParts;
+
+    const item = reading.node(node);
+    if (item.kind == Node.Kind.functionLiteral)
+        return true;
+    if (item.kind == Node.Kind.slot)
+        return item.slotUse.depth == 0 && item.slotUse.slot == slot;
+    if (item.kind == Node.Kind.dot) {
+        const parts = reading.parts!DotParts(node);
+        const isLength = reading.source.identifierAt(parts.name)
+            == Identifiers.WellKnown.length_;
+        if (isLength && reading.node(parts.base).kind == Node.Kind.slot)
+            return false;
+    }
+    foreach (child; reading.children(node))
+        if (usesSlot(reading, child, slot))
+            return true;
+    return false;
 }
 
 
