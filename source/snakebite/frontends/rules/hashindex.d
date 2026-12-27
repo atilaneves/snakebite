@@ -4,12 +4,14 @@ module snakebite.frontends.rules.hashindex;
 private:
 
 
+import snakebite.memory.arrays: initialItems;
+
+
 // Finds the items of a list by their hash. The list has the items; this has
 // only the place of each one, an `Index`.
 package struct HashIndex(Index) {
     @safe nothrow pure:
 
-    import snakebite.memory.arrays: initialItems;
 
     @disable this(this);
 

@@ -15,7 +15,8 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
     @disable this(this);
 
     // What is after the last item has no meaning: an item gets its value when
-    // the column gets the item.
+    // the column gets the item. So new storage gets no initial values, which
+    // the other tables need (`initialItems`).
     private T[] _storage;
     private size_t _length;
 
@@ -79,11 +80,20 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
     package(snakebite.frontends) void extend(in size_t numItems)
         @safe nothrow pure
     {
-        if (_length + numItems > _storage.length)
-            grow(_length + numItems);
-        foreach (ref item; _storage[_length .. _length + numItems])
+        foreach (ref item; addUnset(numItems))
             item = T.init;
-        _length += numItems;
+    }
+
+    // Adds `numItems` items with no value, and returns them for the caller to
+    // set: a caller that sets each of them does not pay for initial values.
+    package(snakebite.frontends) T[] addUnset(in size_t numItems)
+        @safe nothrow pure
+    {
+        const first = _length;
+        if (first + numItems > _storage.length)
+            grow(first + numItems);
+        _length = first + numItems;
+        return _storage[first .. _length];
     }
 
     // Takes the last item out.

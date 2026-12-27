@@ -4,6 +4,9 @@ module snakebite.frontends.syntax.numbertable;
 private:
 
 
+import snakebite.memory.arrays: initialItems;
+
+
 // The hash of numbers that follow each other: `hash` is the one of those before
 // `number`.
 package(snakebite.frontends) uint mixed(in uint hash, in uint number)
@@ -84,8 +87,6 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     }
 
     private void grow() @safe nothrow pure {
-        import snakebite.memory.arrays: initialItems;
-
         enum firstCapacity = 16;
         enum growthFactor = 2;
 
