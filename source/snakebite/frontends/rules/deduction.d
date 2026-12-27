@@ -33,11 +33,15 @@ package struct Parameters {
         return NodeIndex.init;
     }
 
-    // Whether the node `item` is the name of a parameter.
+    // Whether the node `item` is the name of a parameter. Most nodes are no
+    // such name, so there is no call for them.
+    pragma(inline, true)
     private bool has(in Node item) const @safe @nogc nothrow pure {
-        if (item.kind != Node.Kind.slot || item.slotUse.depth != 0)
-            return false;
-        const slot = item.slotUse.slot;
+        return item.kind == Node.Kind.slot && item.slotUse.depth == 0
+            && hasSlot(item.slotUse.slot);
+    }
+
+    private bool hasSlot(in MemberSlot slot) const @safe @nogc nothrow pure {
         return slot == name || !at(slot).isNone;
     }
 
