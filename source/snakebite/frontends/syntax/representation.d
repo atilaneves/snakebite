@@ -203,6 +203,7 @@ package(snakebite.frontends) struct Node {
                          // declaration in the body can have
         scopeGuard,      // statement; `guard`
         tryFinally,      // `TryFinallyParts`
+        synchronized_,   // `synchronized`: its body
         do_,             // `DoParts`
         for_,            // `ForParts`
         switch_,         // `SwitchParts`
@@ -573,7 +574,7 @@ package(snakebite.frontends) struct Node {
                     aggregate, field, staticVariable, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, mixedPart, expansion, templateMixin,
-                    scopeGuard, tryFinally, typeid_, new_:
+                    scopeGuard, tryFinally, synchronized_, typeid_, new_:
                 return true;
         }
     }
@@ -757,7 +758,8 @@ package(snakebite.frontends) struct Node {
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, fullImport, message,
                     lateName, mixedPart, expansion, templateMixin, scopeGuard,
-                    tryFinally, typeid_, fileName, lineNumber, new_:
+                    tryFinally, synchronized_, typeid_, fileName, lineNumber,
+                    new_:
                 return false;
         }
     }
@@ -790,8 +792,8 @@ package(snakebite.frontends) struct Node {
                     breakTo, continueTo, goto_, gotoDefault, variableRecord,
                     switch_, finalSwitch, case_, caseRange, default_, gotoCase,
                     label, foreach_, parameterType, successor, staticVariable,
-                    expansion, templateMixin, scopeGuard, tryFinally, typeid_,
-                    fileName, lineNumber, new_:
+                    expansion, templateMixin, scopeGuard, tryFinally,
+                    synchronized_, typeid_, fileName, lineNumber, new_:
                 return false;
         }
     }
@@ -841,7 +843,8 @@ package(snakebite.frontends) struct Node {
                     field, staticVariable, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     fullImport, message, lateName, expansion, templateMixin,
-                    scopeGuard, tryFinally, typeid_, fileName, lineNumber, new_:
+                    scopeGuard, tryFinally, synchronized_, typeid_, fileName,
+                    lineNumber, new_:
                 return ConditionForm.other;
         }
     }
@@ -921,8 +924,8 @@ package(snakebite.frontends) struct Node {
                     successor, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     fullImport, message, lateName, mixedPart, expansion,
-                    templateMixin, scopeGuard, tryFinally, typeid_, fileName,
-                    lineNumber, new_:
+                    templateMixin, scopeGuard, tryFinally, synchronized_,
+                    typeid_, fileName, lineNumber, new_:
                 return false;
         }
     }

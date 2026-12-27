@@ -177,7 +177,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
                 staticAssert, assert_, fullImport, message, expansion,
-                templateMixin, scopeGuard, tryFinally:
+                templateMixin, scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -983,7 +983,7 @@ package bool isOfVariable(Reading)(
                 enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, expansion, templateMixin,
-                scopeGuard, tryFinally:
+                scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             return false;
     }

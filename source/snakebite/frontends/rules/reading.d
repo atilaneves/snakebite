@@ -91,6 +91,24 @@ package struct FieldsSet {
         return _fields == 0;
     }
 
+    // Whether one of the fields that `later` has and that this does not have is
+    // in `other`.
+    package bool sharesNewOf(in FieldsSet later, in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        return (later._fields & ~_fields & other._fields) != 0;
+    }
+
+    // This with the fields of `other` too.
+    package FieldsSet withFieldsOf(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        // Not `auto`, which is `const` here: it gets the fields.
+        FieldsSet result = this;
+        result._fields |= other._fields;
+        return result;
+    }
+
     // What the code after two paths, this one and `other`, has: dmd takes the
     // path that gets there (`mergeFieldInit`).
     package FieldsSet joined(in FieldsSet other) const
@@ -276,6 +294,12 @@ package struct Reading(Lookup, Writer) {
     package uint firstLabel;
     package uint firstGoto;
     package uint firstSwitch;
+    // The first label that a `goto` at the position can have: D permits no jump
+    // out of the statement of a guard that runs at each end of its scope.
+    package uint firstLabelOfGuard;
+    // The first `goto` that a label at the position can have: D permits no jump
+    // into the statement of a guard.
+    package uint firstGotoOfGuard;
     // The label of the statement that comes next, or none.
     package IdentifierNumber label;
     package Visible visible;
@@ -298,6 +322,15 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
+    // How many arms of a `?:` are around the position in its full expression.
+    package uint numArms;
+    // The last `?:` whose arms are both places for dmd, and its value there:
+    // dmd reads it after it destroys what the full expression made. The value
+    // has no use when the rules cannot tell which place dmd reads.
+    package NodeIndex choiceOfPlaces;
+    package Value placeOfChoice;
+    // The last expression that names a thread-local variable.
+    package NodeIndex threadVariable;
     // The last such use.
     package FieldOfLiteral fieldOfLiteral;
     // The last `a.b` that is the operand of `&`.
@@ -367,8 +400,8 @@ package struct Reading(Lookup, Writer) {
         this.writer = writer;
         firstLive = firstTemporary = numLives;
         firstTarget = elaboration.targets.length;
-        firstLabel = elaboration.labels.length;
-        firstGoto = elaboration.gotos.length;
+        firstLabel = firstLabelOfGuard = elaboration.labels.length;
+        firstGoto = firstGotoOfGuard = elaboration.gotos.length;
         firstSwitch = elaboration.switches.length;
     }
 
@@ -385,6 +418,30 @@ package struct Reading(Lookup, Writer) {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         return numConditional.setUntilEnd(numConditional + 1);
+    }
+
+    // The position is in an arm of a `?:` until the result goes.
+    package auto startArm() @safe @nogc nothrow pure return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return numArms.setUntilEnd(numArms + 1);
+    }
+
+    // Reads, with `read`, the right operand of a `&&` or a `||`: dmd ends what
+    // it makes at its end, as for a whole expression.
+    package void readRightOperand(Read)(scope Read read) {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        const outerConditional = numConditional.setUntilEnd(0);
+        const outerArms = numArms.setUntilEnd(0);
+        const outerTemporary = firstTemporary.setUntilEnd(numLives);
+        const outerBranches = numBranches.setUntilEnd(numBranches + 1);
+        const throwingBefore = _throwingBefore;
+        const throwingOfCopy = _throwingOfLastCopy;
+        startThrowing;
+        read();
+        _throwingBefore = throwingBefore;
+        _throwingOfLastCopy = throwingOfCopy;
     }
 
     // The program can skip a part of the statement that is read until the
@@ -555,6 +612,18 @@ package struct Reading(Lookup, Writer) {
     // The number of values to destroy that the code had at `mark`.
     package uint numLivesAt(in Mark mark) const @safe @nogc nothrow pure {
         return mark._numLives;
+    }
+
+    // An arm of a `?:` made `value`, a new value that the full expression has
+    // to destroy.
+    package void noteMade(in Value value) {
+        // `auto`: it gets the slot.
+        auto live = newOne(value);
+        if (live is null)
+            return;
+        const isMade = temporary(BasicType.ulong_);
+        writer.loadWord(isMade, true);
+        live.isMade = isMade;
     }
 
     // Puts the `num` values to destroy from the one with the number `first` on

@@ -723,6 +723,7 @@ package(snakebite.frontends) struct Parser {
             case while_: return whileStatement;
             case with_: return withStatement;
             case try_: return tryStatement;
+            case synchronized_: return synchronizedStatement(place);
             case scope_:
                 if (peek == Token.Kind.parenOpen)
                     return scopeGuardStatement(place);
@@ -1313,6 +1314,23 @@ package(snakebite.frontends) struct Parser {
         else
             return fail;
         _nodes.close(try_);
+    }
+
+    private void synchronizedStatement(in Place place) {
+        const outer = openFor(place);
+        const synchronized_ = open(Node.Kind.synchronized_);
+        advance;
+        if (token == Token.Kind.parenOpen) {
+            addMissing(
+                "`synchronized` with an object",
+                token.start,
+                IsSyntaxKnown.no,
+            );
+            skipGroup;
+        }
+        scopedStatement;
+        _nodes.close(synchronized_);
+        closeFor(outer);
     }
 
     // Goes over the `catch` and the `finally` parts of a `try`, which nothing

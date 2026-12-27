@@ -67,6 +67,9 @@ package struct Live {
     // An exception from this instruction on does not, for a value that is an
     // argument of a call.
     package Nullable!size_t endProtected;
+    // The frame slot that says whether the program made the value: 0 when it
+    // took the other arm of a `?:`. Null for a value that it always makes.
+    package Nullable!size_t isMade;
     // The instruction that makes the value while it has no place.
     private Nullable!size_t _instruction;
 
@@ -274,14 +277,12 @@ package Value kept(Reading)(
         return value;
     if (value.isConstant)
         reading.notImplemented(node, "a temporary with the initial value");
-    if (reading.isConditional)
-        reading.notImplemented(
-            node,
-            "a value to destroy in a part of an expression that can be skipped",
-        );
     const settled = reading.settled(value);
-    if (lifetime.isDestroyed)
+    if (lifetime.isDestroyed) {
+        if (reading.numArms != 0)
+            reading.noteMade(settled);
         take(reading, settled, Live.State.owned, node);
+    }
     // `auto`: something has the storage now, but the value has no address.
     auto result = Value.ofStorage(settled.place, value.type);
     result.addressable = Addressable.no;
@@ -388,7 +389,7 @@ private void endTemporaries(Reading)(
             ? live.endProtected
             : Nullable!size_t(reading.numInstructions);
         if (!isTaken)
-            destroy(reading, live.value);
+            destroyMade(reading, live);
         static if (Reading.hasCode)
             if (!end.isNull)
                 protectTemporary(
@@ -405,6 +406,45 @@ private void endTemporaries(Reading)(
     // throw (`toElemDtor` in `e2ir.d`): a check of an index does not count.
     if (!isBroken(reading, node, reading.throwingOfExpression))
         reading.unwinding.truncateHandlers(numHandlers);
+}
+
+
+// Destroys `live` if the program made it.
+private void destroyMade(Reading)(ref Reading reading, in Live live) {
+    CodeWriter.PendingJumps over;
+    if (!live.isMade.isNull)
+        reading.addPending(over, reading.branch(
+            /*jumpWhen*/ false,
+            live.isMade.get,
+            size_t.sizeof,
+        ));
+    destroy(reading, live.value);
+    reading.resolveHere(over);
+}
+
+
+// The program comes here on a path that does not make the values from the one
+// with the number `first` to `end`: the other arm of a `?:` makes them.
+package void skipMade(Reading)(
+    ref Reading reading,
+    in uint first,
+    in uint end,
+) {
+    foreach (i; first .. end) {
+        const isMade = reading.live(i).isMade;
+        if (!isMade.isNull)
+            reading.loadWord(isMade.get, false);
+    }
+}
+
+
+// Whether an arm of a `?:` made one of the values from the one with the number
+// `first` on.
+package bool hasMadeFrom(Reading)(ref Reading reading, in uint first) {
+    foreach (i; first .. reading.numLives)
+        if (!reading.live(i).isMade.isNull)
+            return true;
+    return false;
 }
 
 
@@ -453,21 +493,27 @@ package Value resultAtEnd(Reading)(
     if (reading.isInvalid)
         return value;
     const hasDestructors = reading.hasTemporaries;
+    const result_ = unmixed(reading, node);
+    const isConditional =
+        reading.node(result_).kind == Node.Kind.conditional;
+    const isOfPlaces = hasDestructors && isConditional
+        && reading.choiceOfPlaces == result_;
     const facts = FullExpressionEnd.Result(
-        isLvalue: value.isShared && !value.isOfCall,
+        // dmd takes a `?:` as one only when both arms are.
+        isLvalue: isConditional
+            ? isOfPlaces
+            : value.isShared && !value.isOfCall,
         hasDestructors: hasDestructors,
     );
-    const isConditional = reading.node(unmixed(reading, node)).kind
-        == Node.Kind.conditional;
-    if (hasDestructors && isConditional)
+    // Not `auto`, which is `const` here: it can get another place.
+    Value result = isOfPlaces ? reading.placeOfChoice : value;
+    if (!result.isUsable && value.isUsable)
         reading.notImplemented(
             node,
-            "a `?:` with values to destroy as the result of an expression",
+            "a `?:` of two places with two types and values to destroy",
         );
-    // Not `auto`, which is `const` here: it can get another place.
-    Value result = value;
     if (FullExpressionEnd.readsResultAfter(position, facts))
-        result = withOwnPlace(reading, value);
+        result = withOwnPlace(reading, result);
     else if (hasDestructors && !value.isConstant)
         result = reading.owned(value);
     endExpression(reading, reading.firstTemporary, node);

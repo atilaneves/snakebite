@@ -6,10 +6,11 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.jumps:
-    checkNoCleanup, endTarget, jumping, jumpOut, startTarget, Target;
+    checkNoCleanup, endTarget, jumping, jumpOn, startTarget, Target;
 import snakebite.frontends.rules.lifetimes: beginExpression;
 import snakebite.frontends.rules.statements: ending, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.unwinding: endExit, leave, Way;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -49,6 +50,11 @@ package struct Case {
 // A `goto case value;`.
 package struct CaseJump {
     package ulong value;
+    // The number of the `switch` whose case it goes to: the innermost one, or
+    // one around that after a search for the case.
+    package uint switch_;
+    // The first instruction of the case. Null before that search.
+    package Nullable!size_t place;
     package CodeWriter.PendingJumps jump;
 }
 
@@ -57,8 +63,9 @@ package struct CaseJump {
 // the tests of the value come after the body.
 package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand, castTo;
-    import snakebite.frontends.rules.lifetimes: endExpression;
+    import snakebite.frontends.rules.lifetimes: endExpression, resultAtEnd;
     import snakebite.frontends.rules.types: promoted;
+    import snakebite.language.traversal.expressionend: FullExpressionEnd;
 
     const parts = reading.parts!SwitchParts(node);
     // `auto`: the rules change it.
@@ -78,7 +85,14 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
             "a `switch` on a value that is not an integer",
         );
     const type = own.basic.promoted;
-    const value = type == own.basic ? own : castTo(reading, own, type);
+    const value = type == own.basic
+        ? resultAtEnd(
+            reading,
+            own,
+            FullExpressionEnd.Position.switchOperand,
+            parts.condition,
+        )
+        : castTo(reading, own, type);
     // The cases have this type.
     const valueType = value.foldedType;
     const place = reading.reserveVariable(reading.factsOf(value.type));
@@ -111,13 +125,15 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // D refuses a `goto case;` with no case after it, and a `switch` with no
     // `default`.
     if (switch_.awaitsNext || switch_.defaultPlace.isNull != isFinal
-            || (isFinal && !hasEachMember(reading, own.type, *switch_))
-            || !resolveCaseJumps(reading, index, node)) {
+            || (isFinal && !hasEachMember(reading, own.type, *switch_))) {
         reading.invalid;
         return Flow.init;
     }
     if (flow.possible.falls)
         breakAtEnd(reading, target);
+    const outerJumps = resolveCaseJumps(reading, index);
+    if (reading.isInvalid)
+        return Flow.init;
     reading.resolveHere(toTests);
     // `auto`: it gets the type.
     auto stored = Value.ofStorage(place, valueType);
@@ -129,6 +145,8 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     elaboration.cases.truncate(switch_.firstCase);
     elaboration.caseJumps.truncate(switch_.firstJump);
     elaboration.switches.truncate(index);
+    foreach (jump; outerJumps)
+        jumpToOuterCase(reading, jump);
 
     flow.possible.falls = endTarget(reading, target);
     // For dmd, a `break` with a label does not end the `switch`.
@@ -180,36 +198,59 @@ private bool hasEachMember(Reading)(
 
 
 // Gives each `goto case value;` of the `switch` at `index` its target. D also
-// takes a case that is before it in a `switch` around this one, whose node is
-// `node`. False when there is none.
-private bool resolveCaseJumps(Reading)(
+// takes a case that is before it in a `switch` around this one. The result has
+// the jumps to such a case that have values to end or a guard to run.
+private CaseJump[] resolveCaseJumps(Reading)(
     ref Reading reading,
     in uint index,
-    in NodeIndex node,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const own = elaboration.switches[index];
+    // `auto`: it gets the jumps.
+    auto result = (CaseJump[]).init;
     foreach (each; own.firstJump .. elaboration.caseJumps.length) {
-        const value = elaboration.caseJumps[each].value;
-        const found = findCase(reading, value, index);
-        if (found.isNull)
-            return false;
-        if (found.get.firstLive != own.firstLive)
-            reading.notImplemented(
-                node,
-                "a `goto case` out of a scope with a destructor",
+        // `auto`: it loses its jump.
+        auto jump = &elaboration.caseJumps[each];
+        const found = jump.place.isNull
+            ? findCase(reading, jump.value, index)
+            : FoundCase(jump.place.get, jump.switch_).nullable;
+        if (found.isNull) {
+            reading.invalid;
+            return null;
+        }
+        const target = found.get;
+        const isAtTarget = jump.switch_ == target.switch_
+            || elaboration.switches[target.switch_].firstLive == own.firstLive;
+        if (isAtTarget)
+            reading.resolve(jump.jump, target.place);
+        else
+            result ~= CaseJump(
+                jump.value,
+                target.switch_,
+                Nullable!size_t(target.place),
+                jump.jump,
             );
-        reading.resolve(elaboration.caseJumps[each].jump, found.get.place);
     }
-    return true;
+    return result;
 }
 
 
-// The case that a jump goes to, and the `Switch.firstLive` of its `switch`.
+// The jump `jump` out of a `switch` that ended goes on to its case in a
+// `switch` around that one. No path comes to the position before it.
+private void jumpToOuterCase(Reading)(ref Reading reading, CaseJump jump) {
+    reading.resolveHere(jump.jump);
+    jump.jump = CodeWriter.PendingJumps.init;
+    const number = reading.elaboration.caseJumps.put(jump);
+    jumpOn(reading, Way(Way.Kind.gotoCase, number));
+}
+
+
+// Where a jump goes: the first instruction of the case, and the number of its
+// `switch`.
 private struct FoundCase {
     private size_t place;
-    private uint firstLive;
+    private uint switch_;
 }
 
 
@@ -232,7 +273,7 @@ private Nullable!FoundCase findCase(Reading)(
                 if (elaboration.cases[i].value == value)
                     return FoundCase(
                         elaboration.cases[i].place,
-                        switch_.firstLive,
+                        each,
                     ).nullable;
         end = switch_.firstCase;
     }
@@ -456,29 +497,42 @@ package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         reading.invalid;
         return Flow.init;
     }
-    const isReached = reading.isReached(elaboration.switches[index].target);
-    size_t jump;
-    jumpOut(reading, node, elaboration.switches[index].firstLive, {
-        jump = reading.jump;
-    });
-    // `auto`: it gets the jump.
-    auto switch_ = &elaboration.switches[index];
     if (isDefault) {
-        if (isReached)
-            reading.addPending(switch_.toDefault, jump);
+        jumpOn(reading, Way(Way.Kind.gotoDefault, index));
         return jumping;
     }
     const valueNode = reading.firstChild(node);
     if (reading.isAbsent(valueNode)) {
-        switch_.awaitsNext = true;
-        if (isReached)
-            reading.addPending(switch_.toNext, jump);
+        elaboration.switches[index].awaitsNext = true;
+        jumpOn(reading, Way(Way.Kind.gotoNextCase, index));
         return jumping;
     }
-    // `auto`: it gets the jump.
-    auto wanted = CaseJump(valueAt(reading, valueNode, *switch_));
-    if (isReached)
-        reading.addPending(wanted.jump, jump);
-    elaboration.caseJumps.put(wanted);
+    const value = valueAt(reading, valueNode, elaboration.switches[index]);
+    const number = elaboration.caseJumps.put(CaseJump(value, index));
+    jumpOn(reading, Way(Way.Kind.gotoCase, number));
     return jumping;
+}
+
+
+// Control goes to a case or to the default of a `switch` in the way `way`.
+package void jumpToCase(Reading)(ref Reading reading, in Way way) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isOfValue = way.kind == Way.Kind.gotoCase;
+    const index =
+        isOfValue ? elaboration.caseJumps[way.target].switch_ : way.target;
+    if (!leave(reading, elaboration.switches[index].firstLive, way))
+        return;
+    const jump = reading.jump;
+    endExit(reading);
+    // `auto`: it gets the jump.
+    auto switch_ = &elaboration.switches[index];
+    if (!reading.isReached(switch_.target))
+        return;
+    if (isOfValue)
+        reading.addPending(elaboration.caseJumps[way.target].jump, jump);
+    else if (way.kind == Way.Kind.gotoDefault)
+        reading.addPending(switch_.toDefault, jump);
+    else
+        reading.addPending(switch_.toNext, jump);
 }

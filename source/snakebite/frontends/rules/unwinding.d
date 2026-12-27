@@ -2,8 +2,8 @@ module snakebite.frontends.rules.unwinding;
 
 
 // The code that runs when control leaves a scope before its end: when an
-// exception passes, and when a `return`, a `break` or a `continue` goes through
-// a scope guard or a `finally`.
+// exception passes, and when a `return` or a jump goes through a scope guard or
+// a `finally`.
 //
 // The VM knows from a range of instructions which cleanup an exception runs, so
 // a program pays nothing for one that does not come. The destructor of a value
@@ -18,9 +18,10 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Finding;
-import snakebite.frontends.rules.jumps: leaveInnermost;
+import snakebite.frontends.rules.jumps: jumpOn;
 import snakebite.frontends.rules.lifetimes: destroy, Live, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.rules.reading: FieldsSet;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: ScopeGuard;
@@ -30,14 +31,26 @@ import std.sumtype: match, SumType;
 import std.typecons: Flag, Nullable;
 
 
-// A way out of a scope that is not the end of it. The code writes the number of
-// one to `OpenGuard.selector`.
-package enum Exit : ubyte {
-    // Control gets to the end of the scope.
-    none,
-    return_,
-    break_,
-    continue_,
+// A way out of a scope that is not the end of it.
+package struct Way {
+    package enum Kind : ubyte {
+        return_,
+        break_,
+        continue_,
+        // A `goto` whose label comes before it, and one whose label comes after
+        // it.
+        backward,
+        forward,
+        gotoCase,
+        gotoNextCase,
+        gotoDefault,
+    }
+
+    package Kind kind;
+    // Where the jump goes, a number in a column of `Elaboration`: in `targets`
+    // for a `break` or a `continue`, in `labels`, in `gotos`, in `caseJumps`
+    // for `gotoCase`, and in `switches` for the last two.
+    package uint target;
 }
 
 
@@ -75,7 +88,8 @@ package struct ElementNames {
 }
 
 
-// A `finally` or a scope guard whose scope is being read.
+// A `finally` or a scope guard whose scope is being read. `synchronized` has
+// one too, whose statement is a call of druntime.
 package struct OpenGuard {
     // The statement that runs, and where its names have their meaning.
     package Scope source;
@@ -85,29 +99,47 @@ package struct OpenGuard {
     // Whether D read the statement before the scope, as it does for a scope
     // guard but not for a `finally`.
     package bool isRead;
+    // The fields that the constructor gave a value before a scope guard.
+    package FieldsSet fieldsSet;
     // Whether a statement comes after it in its scope. Without one, dmd drops
     // the guard for a failure.
     package bool hasRest;
+    // Where the code of a `synchronized` has the address of its critical
+    // section. Null for the other ones.
+    package Nullable!size_t section;
     // Of each `static foreach` around the guard that is in the same scope, the
     // innermost first.
     package ElementNames[] names;
-    // The frame slot for the way that control goes after the statement.
+    // The frame slot for the way that control goes after the statement: 0 when
+    // control got to the end of the scope, or else one more than the position
+    // of the way in `_ways`.
     package size_t selector;
     // The jumps to the statement.
     package CodeWriter.PendingJumps jumps;
-    // The ways out that go through the statement: a bit for each `Exit`.
-    private ubyte _exits;
+    // The ways out that go through the statement.
+    private Way[] _ways;
 
-    package bool hasExits() const @safe @nogc nothrow pure {
-        return _exits != 0;
+    package enum size_t atEnd = 0;
+
+    package bool hasWays() const @safe @nogc nothrow pure {
+        return _ways.length != 0;
     }
 
-    package bool has(in Exit exit) const @safe @nogc nothrow pure {
-        return (_exits >> exit & 1) != 0;
+    // Returns the value of the selector for `way`.
+    private size_t add(in Way way) @safe nothrow pure {
+        import std.algorithm.searching: countUntil;
+
+        const known = _ways.countUntil(way);
+        if (known != -1)
+            return selectorOf(known);
+        _ways ~= way;
+        return selectorOf(_ways.length - 1);
     }
 
-    private void add(in Exit exit) @safe @nogc nothrow pure {
-        _exits |= 1 << exit;
+    private static size_t selectorOf(in size_t position)
+        @safe @nogc nothrow pure
+    {
+        return position + 1;
     }
 }
 
@@ -478,8 +510,7 @@ package Result withNamesOf(Reading, Result)(
 }
 
 
-// Whether a `return`, a `break` or a `continue` runs a guard of the kind
-// `kind`.
+// Whether a `return` or a jump runs a guard of the kind `kind`.
 private bool runsOnExit(in ScopeGuard kind) @safe @nogc nothrow pure {
     final switch (kind) with (ScopeGuard) {
         case exit, success:
@@ -492,16 +523,9 @@ private bool runsOnExit(in ScopeGuard kind) @safe @nogc nothrow pure {
 
 // Whether a `return` goes through the statement of a guard.
 package bool returnsThroughGuard(Reading)(ref Reading reading) {
-    return goesThroughGuard(reading, reading.firstLive);
-}
-
-
-// Whether a way out of the scopes of the values from `first` on goes through
-// the statement of a guard.
-package bool goesThroughGuard(Reading)(ref Reading reading, in uint first) {
     if (!reading.hasUnwinding)
         return false;
-    foreach (i; first .. reading.numLives) {
+    foreach (i; reading.firstLive .. reading.numLives) {
         const guard = reading.live(i).guard;
         if (!guard.isNull && runsOnExit(reading.guard(guard.get).kind))
             return true;
@@ -511,21 +535,21 @@ package bool goesThroughGuard(Reading)(ref Reading reading, in uint first) {
 
 
 // Control goes out of each scope whose values to end have the numbers from
-// `first` on, in the way `exit`: the code ends them, the last one first. They
+// `first` on, in the way `way`: the code ends them, the last one first. They
 // stay for the code after it. False when a guard takes control: the code after
 // its statement then does the rest, and when the program is not valid. If not,
 // the caller writes the jump or the return, and then calls `endExit`.
 pragma(inline, true)
-package bool leave(Reading)(ref Reading reading, in uint first, in Exit exit) {
+package bool leave(Reading)(ref Reading reading, in uint first, in Way way) {
     // Most exits have nothing to end.
-    return reading.numLives == first || endValues(reading, first, exit);
+    return reading.numLives == first || endValues(reading, first, way);
 }
 
 
 private bool endValues(Reading)(
     ref Reading reading,
     in uint first,
-    in Exit exit,
+    in Way way,
 ) {
     foreach_reverse (i; first .. reading.numLives) {
         if (reading.isInvalid)
@@ -545,7 +569,7 @@ private bool endValues(Reading)(
                 if (!reading.isInvalid)
                     reading.unwinding.addEnding(reading, throwing);
         } else if (runsOnExit(reading.guard(live.guard.get).kind)) {
-            goThrough(reading, live.guard.get, exit);
+            goThrough(reading, live.guard.get, way);
             endExit(reading);
             return false;
         }
@@ -563,16 +587,15 @@ package void endExit(Reading)(ref Reading reading) {
 
 
 // Control goes to the statement of the guard with the number `guard` on its way
-// `exit`.
-private void goThrough(Reading)(
+// `way`.
+package void goThrough(Reading)(
     ref Reading reading,
     in uint guard,
-    in Exit exit,
+    in Way way,
 ) {
     // `auto`: it gets the jump.
     auto open = &reading.guard(guard);
-    open.add(exit);
-    reading.loadWord(open.selector, exit);
+    reading.loadWord(open.selector, open.add(way));
     reading.addPending(open.jumps, reading.jump);
 }
 
@@ -584,20 +607,14 @@ package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
     import snakebite.backends.bytecode.vm: Comparison, CompareKind;
     import snakebite.frontends.rules.value: Value;
     import snakebite.frontends.syntax.representation: BasicType;
-    import std.traits: EnumMembers;
 
     const open = reading.guard(guard);
-    // `auto`: each way takes one of them.
-    auto numLeft = 0;
-    foreach (exit; [EnumMembers!Exit])
-        numLeft += open.has(exit);
-    numLeft += falls;
-    foreach (exit; [EnumMembers!Exit]) {
-        if (!open.has(exit))
-            continue;
+    foreach (i, way; open._ways) {
+        const isLast = !falls && i + 1 == open._ways.length;
         CodeWriter.PendingJumps toNext;
-        if (--numLeft != 0) {
-            const number = Value.ofConstant(exit, BasicType.ulong_);
+        if (!isLast) {
+            const number =
+                Value.ofConstant(OpenGuard.selectorOf(i), BasicType.ulong_);
             const branch = reading.branchOnComparison(
                 Comparison.equal,
                 CompareKind.unsigned,
@@ -608,10 +625,10 @@ package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
             );
             reading.addPending(toNext, branch);
         }
-        if (exit == Exit.return_)
+        if (way.kind == Way.Kind.return_)
             returnResult(reading);
         else
-            leaveInnermost(reading, exit);
+            jumpOn(reading, way);
         reading.resolveHere(toNext);
     }
 }
@@ -619,7 +636,7 @@ package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
 
 // The function returns the result that waits for the guards.
 private void returnResult(Reading)(ref Reading reading) {
-    if (!leave(reading, reading.firstLive, Exit.return_))
+    if (!leave(reading, reading.firstLive, Way(Way.Kind.return_)))
         return;
     const result = reading.unwinding._result;
     if (result.isNull)

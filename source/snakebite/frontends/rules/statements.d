@@ -24,9 +24,8 @@ import snakebite.frontends.rules.returns:
 import snakebite.frontends.rules.switches: switchStatement;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.unwinding:
-    dropLast, ElementNames, endProtection, Exit, goOn, IsEnding, OpenGuard,
-    throwingOfWayOut, withNamesOf,
-    writeCatch, writeCleanup;
+    dropLast, ElementNames, endProtection, goOn, IsEnding, OpenGuard,
+    throwingOfWayOut, withNamesOf, writeCatch, writeCleanup;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -34,6 +33,7 @@ import snakebite.frontends.syntax.representation:
     ForParts, IfParts, isFloating, Node, OperandParts, Operator, ParameterParts,
     Qualifiers, ScopeGuard, StaticForeachParts, StaticIfParts, TryFinallyParts,
     VariableParts, WhileParts;
+import snakebite.language.call.druntimehook: DruntimeHook;
 import snakebite.language.control.protection: Exits = StatementExits;
 import std.typecons: Nullable;
 
@@ -105,18 +105,34 @@ package struct Flow {
 
     // Ends the last value or guard that the code has to end.
     private void endLast(Reading)(ref Reading reading) {
-        const live = reading.live(reading.numLives - 1);
-        if (live.guard.isNull)
-            return live.isResult
-                ? endResult(reading)
-                : endValue(reading, /*isProtected*/ true);
-        final switch (reading.guard(live.guard.get).kind) with (ScopeGuard) {
+        import snakebite.frontends.rules.jumps:
+            closeScopeOf, leaveValue, sendThroughEnd;
+
+        const index = reading.numLives - 1;
+        const live = reading.live(index);
+        if (!live.guard.isNull) {
+            closeScopeOf(reading, index);
+            if (reading.guard(live.guard.get).kind == ScopeGuard.failure)
+                leaveValue(reading, index);
+            endGuarded(reading, live.guard.get);
+        } else if (live.isResult)
+            endResult(reading);
+        else {
+            endValue(reading, /*isProtected*/ true);
+            if (!reading.isInvalid)
+                sendThroughEnd(reading, index, live.value, possible.falls);
+        }
+        leaveValue(reading, index);
+    }
+
+    private void endGuarded(Reading)(ref Reading reading, in uint guard) {
+        final switch (reading.guard(guard).kind) with (ScopeGuard) {
             case exit:
-                return endFinally(reading, live.guard.get);
+                return endFinally(reading, guard);
             case success:
-                return endSuccess(reading, live.guard.get);
+                return endSuccess(reading, guard);
             case failure:
-                return endFailure(reading, live.guard.get);
+                return endFailure(reading, guard);
         }
     }
 
@@ -194,7 +210,7 @@ package struct Flow {
     private void endFinally(Reading)(ref Reading reading, in uint guard) {
         const index = reading.numLives - 1;
         const end = reading.numInstructions;
-        startGuard(reading, guard);
+        startGuard(reading, index, guard);
         Flow flow;
         writeCleanup(
             reading,
@@ -218,15 +234,18 @@ package struct Flow {
     // The statement of a `scope(success)` runs on each way out of the scope but
     // an exception.
     private void endSuccess(Reading)(ref Reading reading, in uint guard) {
+        import snakebite.frontends.rules.jumps: hasGotoOutOf;
+
         const index = reading.numLives - 1;
-        const isReached = possible.falls || reading.guard(guard).hasExits;
+        const isReached = possible.falls || reading.guard(guard).hasWays
+            || hasGotoOutOf(reading, index);
         dropLast(reading, index);
         Flow flow;
         void read() {
             flow = cleanup(reading, guard);
         }
         if (isReached) {
-            startGuard(reading, guard);
+            startGuard(reading, index, guard);
             read;
         } else if (assumed.areOnlyHalting)
             reading.readUnreachable(&read);
@@ -238,12 +257,23 @@ package struct Flow {
     }
 
     // The statement of the guard `guard` comes: control gets there from the
-    // end of the scope and from the jumps to it.
-    private void startGuard(Reading)(ref Reading reading, in uint guard) {
+    // end of the scope and from the jumps to it. `live` is its number in
+    // `Elaboration.lives`.
+    private void startGuard(Reading)(
+        ref Reading reading,
+        in uint live,
+        in uint guard,
+    ) {
+        import snakebite.frontends.rules.jumps: hasGotoOutOf, sendThroughGuard;
+
         // `auto`: its jumps get their target.
         auto open = &reading.guard(guard);
-        if (possible.falls && open.hasExits)
-            reading.loadWord(open.selector, Exit.none);
+        const hasGoto = hasGotoOutOf(reading, live);
+        if (possible.falls && (open.hasWays || hasGoto))
+            reading.loadWord(open.selector, OpenGuard.atEnd);
+        if (possible.falls && hasGoto)
+            reading.addPending(open.jumps, reading.jump);
+        sendThroughGuard(reading, live, guard);
         reading.resolveHere(open.jumps);
     }
 
@@ -309,6 +339,7 @@ package struct Flow {
 // Reads the statement of the guard `guard`, one that runs at each end of its
 // scope: D permits no jump out of it.
 private Flow cleanup(Reading)(ref Reading reading, in uint guard) {
+    import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outerIsInCleanup = reading.unwinding.isInCleanup.setUntilEnd(true);
@@ -318,32 +349,50 @@ private Flow cleanup(Reading)(ref Reading reading, in uint guard) {
         reading.firstTarget.setUntilEnd(elaboration.targets.length);
     const outerSwitch =
         reading.firstSwitch.setUntilEnd(elaboration.switches.length);
-    return guarded(reading, guard);
+    const outerLabel =
+        reading.firstLabelOfGuard.setUntilEnd(elaboration.labels.length);
+    const outerGoto =
+        reading.firstGotoOfGuard.setUntilEnd(elaboration.gotos.length);
+    const flow = guarded(reading, guard);
+    endJumps(reading);
+    return flow;
 }
 
 
 // Reads the statement of the guard `guard`.
 private Flow guarded(Reading)(ref Reading reading, in uint guard) {
+    import snakebite.frontends.rules.jumps: closeGuard;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // `auto`: the names in it change places with those of now.
     auto open = reading.guard(guard);
+    if (!open.section.isNull)
+        return leaveSection(reading, open.section.get);
     const outerSource = reading.source.setUntilEnd(open.source);
-    const before = reading.fieldsSet;
+    const atEnd = reading.fieldsSet;
+    // dmd reads the statement of a scope guard where the guard is, and that of
+    // a `finally` here.
+    if (open.isRead)
+        reading.fieldsSet = open.fieldsSet;
+    const firstLabel = reading.elaboration.labels.length;
+    const outerGoto = reading.firstGotoOfGuard
+        .setUntilEnd(reading.elaboration.gotos.length);
     const flow = withNamesOf(
         reading,
         open,
         () => statement(reading, open.statement),
     );
-    // dmd reads the statement of a scope guard where the guard is, and that of
-    // a `finally` here.
-    const isFirstValue = open.isRead && reading.isOfConstructor
-        && reading.fieldsSet != before;
-    if (isFirstValue)
+    closeGuard(reading, firstLabel);
+    if (!open.isRead)
+        return flow;
+    // For dmd, the guard comes first, so the scope gives the field another
+    // value.
+    if (open.fieldsSet.sharesNewOf(reading.fieldsSet, atEnd))
         reading.notImplemented(
             open.statement,
-            "a scope guard that gives a field its first value",
+            "a scope that gives a field a value after a guard gave it one",
         );
+    reading.fieldsSet = atEnd.withFieldsOf(reading.fieldsSet);
     return flow;
 }
 
@@ -452,6 +501,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return guardStatement(reading, node);
         case tryFinally:
             return tryStatement(reading, node);
+        case synchronized_:
+            return synchronizedStatement(reading, node);
         case if_:
             return ifStatement(reading, node);
         case while_:
@@ -526,6 +577,7 @@ private Flow guardStatement(Reading)(ref Reading reading, in NodeIndex node) {
         reading.firstChild(node),
         kind,
         isRead: true,
+        fieldsSet: reading.fieldsSet,
         hasRest: kind != ScopeGuard.failure,
     );
     const needsCatch = kind != ScopeGuard.exit;
@@ -659,6 +711,84 @@ private Flow tryStatement(Reading)(ref Reading reading, in NodeIndex node) {
     auto flow = statement(reading, parts.body_);
     flow.endScope(reading, first);
     return flow;
+}
+
+
+// `synchronized` with no object. dmd reads it as this, with one section for
+// each statement:
+//   static shared void* section;
+//   void* unused;
+//   _d_criticalenter2(&section);
+//   try { ... } finally { _d_criticalexit(section); }
+// Its calls get no check, so they say nothing of the function.
+private Flow synchronizedStatement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.native.value: TypeFacts;
+
+    reading.findings.pure_ = Finding.broken;
+    // `unused` is there for the jumps: D permits none that skips it.
+    reading.addVariable(/*canCaseSkip*/ true);
+    const section = reading.temporary(BasicType.ulong_);
+    static if (Reading.hasCode) {
+        import snakebite.native.address: Address, Target;
+
+        const own = reading.elaboration.staticData(TypeFacts.pointer);
+        reading.loadFixedAddress(
+            section,
+            Address(Target.Kind.staticData, own.ptr, own.where),
+        );
+        callForSection(reading, DruntimeHook.criticalEnter, section);
+    }
+    const first = reading.numLives;
+    addGuard(reading, OpenGuard(
+        section: Nullable!size_t(section),
+        kind: ScopeGuard.exit,
+        hasRest: true,
+    ));
+    // `auto`: the end of the scope changes it.
+    auto flow = statement(reading, reading.firstChild(node));
+    flow.endScope(reading, first);
+    return flow;
+}
+
+
+// The body of a `synchronized` ends. The frame has the address of the section
+// at `section`.
+private Flow leaveSection(Reading)(ref Reading reading, in size_t section) {
+    import snakebite.native.value: TypeFacts;
+
+    static if (Reading.hasCode) {
+        const own = reading.reserveTemporary(TypeFacts.pointer);
+        reading.copyValue(
+            own,
+            CodeWriter.placeBehind(section),
+            TypeFacts.pointer.size,
+        );
+        callForSection(reading, DruntimeHook.criticalExit, own);
+    }
+    return Flow.of(falling);
+}
+
+
+// Calls `hook` with the pointer at `argument`. dmd does not run it while it
+// compiles.
+private void callForSection(Reading)(
+    ref Reading reading,
+    in DruntimeHook hook,
+    in size_t argument,
+) {
+    import snakebite.backends.bytecode.vm: Arg;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const start = reading.position;
+    // `auto`: it gets its item.
+    auto arguments = elaboration.arguments(/*numArguments*/ 1);
+    arguments[0] = Arg(argument, /*offset*/ 0, size_t.sizeof);
+    reading.callHook(elaboration.planOf(hook), arguments);
+    reading.skipWhileCompiling(start);
 }
 
 
@@ -839,7 +969,8 @@ private bool hasCode(Reading)(ref Reading reading, in NodeIndex node) {
     if (isBlock)
         return reading.children(node)
             .any!(child => hasCode(reading, child));
-    if (kind == Node.Kind.scopeGuard || kind == Node.Kind.tryFinally)
+    if (kind == Node.Kind.scopeGuard || kind == Node.Kind.tryFinally
+            || kind == Node.Kind.synchronized_)
         // dmd drops some of them.
         reading.notImplemented(
             node,
@@ -1090,11 +1221,10 @@ private void checkNames(Reading)(ref Reading reading, in NodeIndex body_) {
                 body_,
                 "a loop at compile time that declares a type or a template",
             );
-        else if (item.kind == Node.Kind.staticVariable
-                || item.kind == Node.Kind.label)
+        else if (item.kind == Node.Kind.staticVariable)
             reading.notImplemented(
                 body_,
-                "a loop at compile time with a label or a static variable",
+                "a loop at compile time with a static variable",
             );
 }
 
@@ -1198,7 +1328,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 default_, label, return_, break_, continue_, breakTo,
                 continueTo, goto_, gotoCase, gotoDefault, assert_, staticAssert,
                 importedName, fullImport, message, with_, missing, scopeGuard,
-                tryFinally:
+                tryFinally, synchronized_:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,

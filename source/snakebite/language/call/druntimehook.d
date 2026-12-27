@@ -35,6 +35,8 @@ public enum DruntimeHook {
     newArrayZeroed,
     newArrayInitialized,
     switchError,
+    criticalEnter,
+    criticalExit,
 }
 
 
@@ -120,7 +122,8 @@ private immutable Register[2] _fileLineRegisters = [
 
 // `_d_invariant(Object)`, `_d_callfinalizer(void*)` and
 // `_d_callinterfacefinalizer(void*)` all take one
-// pointer-sized argument and return nothing.
+// pointer-sized argument and return nothing. So do the hooks of a critical
+// section.
 private immutable Register[1] _pointerOnlyRegisters = [
     Register(Register.Kind.pointer, size_t.sizeof),
 ];
@@ -285,6 +288,13 @@ public DruntimeHookSpec specOf(in DruntimeHook hook) @safe @nogc nothrow pure {
             return newArraySpec("_d_newarrayiT");
         case switchError:
             return DruntimeHookSpec(_switchErrorSymbol, _switchErrorRegisters);
+        // `_d_criticalenter2(D_CRITICAL_SECTION**)` makes the section of a
+        // `synchronized` with no object when there is none yet, and
+        // `_d_criticalexit(D_CRITICAL_SECTION*)` takes the section.
+        case criticalEnter:
+            return DruntimeHookSpec("_d_criticalenter2", _pointerOnlyRegisters);
+        case criticalExit:
+            return DruntimeHookSpec("_d_criticalexit", _pointerOnlyRegisters);
     }
 }
 

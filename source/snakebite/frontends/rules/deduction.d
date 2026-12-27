@@ -97,7 +97,7 @@ package struct Parameters {
                     field, template_, templateParameter, aliasAssign,
                     staticVariable, staticIf, staticForeach, staticAssert,
                     assert_, lateName, expansion, templateMixin, scopeGuard,
-                    tryFinally:
+                    tryFinally, synchronized_:
                 return areInFrom(first, node);
         }
     }
@@ -421,7 +421,7 @@ private Match deduced(Lookup)(
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, fullImport, message,
                 lateName, mixedPart, expansion, templateMixin, scopeGuard,
-                tryFinally, typeid_, fileName, lineNumber, new_:
+                tryFinally, synchronized_, typeid_, fileName, lineNumber, new_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");

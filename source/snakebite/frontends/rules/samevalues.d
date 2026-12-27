@@ -104,7 +104,8 @@ private Nullable!NamedConstant namedAt(Lookup)(
                 enumConstant, enumType, enumMember, successor, aggregate, field,
                 template_, templateParameter, aliasAssign, staticVariable,
                 staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin, scopeGuard, tryFinally:
+                mixedPart, expansion, templateMixin, scopeGuard, tryFinally,
+                synchronized_:
             return Nullable!NamedConstant.init;
     }
 }

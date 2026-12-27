@@ -142,7 +142,7 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_, expansion, templateMixin, scopeGuard,
-                tryFinally:
+                tryFinally, synchronized_:
         case Node.Kind.expression:
             return false;
     }

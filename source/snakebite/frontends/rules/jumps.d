@@ -7,8 +7,8 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.statements: Flow, statement;
-import snakebite.frontends.rules.unwinding:
-    endExit, Exit, goesThroughGuard, leave;
+import snakebite.frontends.rules.lifetimes: StoredValue;
+import snakebite.frontends.rules.unwinding: endExit, goThrough, leave, Way;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
 import snakebite.language.control.protection: Exits = StatementExits;
@@ -70,7 +70,8 @@ package struct Label {
     package size_t place;
     package uint lastVariable;
     package uint firstLive;
-    // Whether the block has ended that `lastVariable` is in.
+    // Whether the block has ended that `lastVariable` is in, or the scope or
+    // the statement of a guard that the label is in.
     package bool isClosed;
     // Whether the code after it is written.
     package bool isWritten;
@@ -79,7 +80,9 @@ package struct Label {
 }
 
 
-// A `goto` whose label comes after it.
+// A `goto` whose label comes after it. The scopes that end before the label
+// comes take it with them: `numLives` is what the code has to end where `jump`
+// is now.
 package struct Goto {
     package IdentifierNumber name;
     package NodeIndex node;
@@ -140,21 +143,15 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
     const label = hasLabel
         ? reading.source.identifierOf(item.name)
         : IdentifierNumber.init;
-    const exit = isBreak ? Exit.break_ : Exit.continue_;
-    const target = targetOf(reading, exit, label);
+    const target = targetOf(reading, isBreak, label);
     if (target.isNull) {
         if (hasLabel)
             checkNoCleanup(reading, node);
         reading.invalid;
         return Flow.init;
     }
-    if (hasLabel)
-        checkNoGuard(
-            reading,
-            node,
-            reading.elaboration.targets[target.get].firstLive,
-        );
-    leaveInWay(reading, exit, target.get);
+    const kind = isBreak ? Way.Kind.break_ : Way.Kind.continue_;
+    leaveInWay(reading, Way(kind, target.get));
     if (isBreak && hasLabel)
         leaveLabel(reading, label);
     return Flow(Exits.init, Exits(
@@ -166,14 +163,13 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // The number in `Elaboration.targets` of what a `break` or a `continue`, as
-// `exit` says, leaves here. `label` is its label, or none. Null when D permits
-// no such statement.
+// `isBreak` says, leaves here. `label` is its label, or none. Null when D
+// permits no such statement.
 private Nullable!uint targetOf(Reading)(
     ref Reading reading,
-    in Exit exit,
+    in bool isBreak,
     in IdentifierNumber label,
 ) {
-    const isBreak = exit == Exit.break_;
     foreach_reverse (
         index;
         reading.firstTarget .. reading.elaboration.targets.length
@@ -193,29 +189,39 @@ private Nullable!uint targetOf(Reading)(
 }
 
 
-// Control goes out of the innermost loop or `switch` in the way `exit`.
-package void leaveInnermost(Reading)(ref Reading reading, in Exit exit) {
-    const target = targetOf(reading, exit, /*label*/ IdentifierNumber.init);
-    leaveInWay(reading, exit, target.get);
+// The jump `way` goes on: from its statement, or from the end of the statement
+// of a guard that it went through.
+package void jumpOn(Reading)(ref Reading reading, in Way way) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.switches: jumpToCase;
+
+    final switch (way.kind) with (Way.Kind) {
+        case break_, continue_:
+            return leaveInWay(reading, way);
+        case backward:
+            return jumpToLabel(reading, way);
+        case forward:
+            return waitForLabel(reading, way.target);
+        case gotoCase, gotoNextCase, gotoDefault:
+            return jumpToCase(reading, way);
+        case return_:
+            internalFailure("a `return` is not a jump");
+    }
 }
 
 
-// Control goes out of `target` in the way `exit`.
-private void leaveInWay(Reading)(
-    ref Reading reading,
-    in Exit exit,
-    in uint target,
-) {
-    const firstLive = reading.elaboration.targets[target].firstLive;
-    if (!leave(reading, firstLive, exit))
+// Control goes out of a loop or a `switch` in the way `way`.
+private void leaveInWay(Reading)(ref Reading reading, in Way way) {
+    const firstLive = reading.elaboration.targets[way.target].firstLive;
+    if (!leave(reading, firstLive, way))
         return;
     const jump = reading.jump;
     endExit(reading);
-    if (!reading.isReached(target))
+    if (!reading.isReached(way.target))
         return;
     // `auto`: it gets the jump.
-    auto left = &reading.elaboration.targets[target];
-    const isBreak = exit == Exit.break_;
+    auto left = &reading.elaboration.targets[way.target];
+    const isBreak = way.kind == Way.Kind.break_;
     reading.addPending(isBreak ? left.breaks : left.continues, jump);
     if (isBreak)
         left.isBroken = true;
@@ -224,18 +230,24 @@ private void leaveInWay(Reading)(
 }
 
 
-// Stops when a jump at `node` out of the scopes of the values from `first` on
-// goes through the statement of a guard.
-private void checkNoGuard(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in uint first,
-) {
-    if (goesThroughGuard(reading, first))
-        reading.notImplemented(
-            node,
-            "a jump to a label or a case out of a scope with a guard",
-        );
+private void jumpToLabel(Reading)(ref Reading reading, in Way way) {
+    const label = reading.elaboration.labels[way.target];
+    if (!leave(reading, label.firstLive, way))
+        return;
+    reading.jump(label.place);
+    endExit(reading);
+}
+
+
+// The `goto` with the number `number`, whose label comes later, jumps from
+// here.
+private void waitForLabel(Reading)(ref Reading reading, in uint number) {
+    const jump = reading.jump;
+    // `auto`: it gets the jump.
+    auto forward = &reading.elaboration.gotos[number];
+    forward.numLives = reading.numLives;
+    if (forward.isWritten)
+        reading.addPending(forward.jump, jump);
 }
 
 
@@ -247,21 +259,6 @@ package void checkNoCleanup(Reading)(ref Reading reading, in NodeIndex node) {
             node,
             "a jump to a label or a case out of the statement of a guard",
         );
-}
-
-
-// The code jumps from `node` to a place where it has only the values up to
-// `first` to end. `write` writes the jump.
-package void jumpOut(Reading, Write)(
-    ref Reading reading,
-    in NodeIndex node,
-    in uint first,
-    scope Write write,
-) {
-    checkNoGuard(reading, node, first);
-    leave(reading, first, Exit.none);
-    write();
-    endExit(reading);
 }
 
 
@@ -290,44 +287,57 @@ package Flow gotoStatement(Reading)(ref Reading reading, in NodeIndex node) {
         const label = elaboration.labels[index];
         if (label.name != name)
             continue;
-        // D: "`goto` skips declaration of variable".
-        if (label.isClosed) {
+        // D: "`goto` skips declaration of variable", or a jump out of the
+        // statement of a guard or into one.
+        if (label.isClosed || index < reading.firstLabelOfGuard) {
             reading.invalid;
             return Flow.init;
         }
         if (!label.isWritten && reading.isWritten)
             stopAtUnwritten(reading, node);
-        checkNoGuards(reading, node);
-        jumpOut(reading, node, label.firstLive, {
-            reading.jump(label.place);
-        });
+        if (label.firstLive > reading.numLives)
+            stopAtScope(reading, node);
+        jumpToLabel(reading, Way(Way.Kind.backward, index));
         return jumping;
     }
-    checkNoGuards(reading, node);
-    // `auto`: it gets the jump.
-    auto forward = Goto(
-        name: name,
-        node: node,
-        lastVariable: reading.visible.last,
-        numLives: reading.numLives,
-        isWritten: reading.isWritten,
-    );
-    const jump = reading.jump;
-    if (reading.isWritten)
-        reading.addPending(forward.jump, jump);
-    elaboration.gotos.put(forward);
+    waitForLabel(reading, numberOfGoto(reading, name, node));
     return jumping;
 }
 
 
-// Stops at a `goto` at `node` in a function that has a guard: D permits no jump
-// into the scope of one or out of its statement.
-private void checkNoGuards(Reading)(ref Reading reading, in NodeIndex node) {
-    if (reading.hasUnwinding && reading.unwinding.hasGuards)
-        reading.notImplemented(
-            node,
-            "a `goto` in a function with a scope guard or a `finally`",
-        );
+// The number of the `goto` at `node` to the label `name`, which comes later:
+// that of an earlier one for the same label when the code after both is the
+// same.
+private uint numberOfGoto(Reading)(
+    ref Reading reading,
+    in IdentifierNumber name,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (index; reading.firstGotoOfGuard .. elaboration.gotos.length) {
+        const other = elaboration.gotos[index];
+        // The variables of the earlier one are a part of those of this one, so
+        // D refuses this one where it refuses the earlier one.
+        if (other.name == name && !other.isResolved
+                && other.numLives == reading.numLives
+                && other.isWritten == reading.isWritten)
+            return index;
+    }
+    return elaboration.gotos.put(Goto(
+        name: name,
+        node: node,
+        lastVariable: reading.visible.last,
+        isWritten: reading.isWritten,
+    ));
+}
+
+
+private noreturn stopAtScope(Reading)(ref Reading reading, in NodeIndex node) {
+    reading.notImplemented(
+        node,
+        "a `goto` into the scope of a value with a destructor",
+    );
 }
 
 
@@ -369,18 +379,17 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
         if (forward.name != name || forward.isResolved)
             continue;
         forward.isResolved = true;
-        if (visible > forward.lastVariable) {
+        // D permits no jump into the statement of a guard or into its scope.
+        const isIntoGuard = index < reading.firstGotoOfGuard
+            || hasGuardFrom(reading, forward.numLives);
+        if (visible > forward.lastVariable || isIntoGuard) {
             reading.invalid;
             return Flow.init;
         }
         if (forward.isWritten && !reading.isWritten)
             stopAtUnwritten(reading, node);
-        checkNoGuards(reading, forward.node);
         if (forward.numLives != reading.numLives)
-            reading.notImplemented(
-                forward.node,
-                "a `goto` out of the scope of a variable with a destructor",
-            );
+            stopAtScope(reading, forward.node);
         reading.resolve(forward.jump, place);
     }
     reading.addLabel;
@@ -399,6 +408,16 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (elaboration.labels[own].isLeft)
         result.assumed.falls = true;
     return result;
+}
+
+
+// Whether one of the values to end from the one with the number `first` on is a
+// guard.
+private bool hasGuardFrom(Reading)(ref Reading reading, in uint first) {
+    foreach (i; first .. reading.numLives)
+        if (!reading.live(i).guard.isNull)
+            return true;
+    return false;
 }
 
 
@@ -433,12 +452,123 @@ package void endBlock(Reading)(ref Reading reading, in Visible outer) {
 }
 
 
+// The scope of the guard with the number `live` in `Elaboration.lives` ends: D
+// permits no jump into it.
+package void closeScopeOf(Reading)(ref Reading reading, in uint live) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (index; reading.firstLabel .. elaboration.labels.length)
+        if (elaboration.labels[index].firstLive > live)
+            elaboration.labels[index].isClosed = true;
+}
+
+
+// Whether a path of the program goes with a `goto` out of the scope of the
+// value `live`, to a label that comes later.
+package bool hasGotoOutOf(Reading)(ref Reading reading, in uint live) {
+    bool result;
+    eachOutOf(reading, live, (in uint number) { result = true; });
+    return result;
+}
+
+
+// Each such `goto` runs the statement of the guard `guard`, whose number in
+// `Elaboration.lives` is `live`, and then goes on.
+package void sendThroughGuard(Reading)(
+    ref Reading reading,
+    in uint live,
+    in uint guard,
+) {
+    eachOutOf(reading, live, (in uint number) {
+        land(reading, number);
+        goThrough(reading, guard, Way(Way.Kind.forward, number));
+    });
+    leaveValue(reading, live);
+}
+
+
+// Each such `goto` destroys `value`, whose number in `Elaboration.lives` was
+// `live`, and then goes on. `falls` says whether the code before the position
+// gets here.
+package void sendThroughEnd(Reading)(
+    ref Reading reading,
+    in uint live,
+    in StoredValue value,
+    in bool falls,
+) {
+    import snakebite.frontends.rules.lifetimes: destroy;
+
+    if (!hasGotoOutOf(reading, live))
+        return;
+    CodeWriter.PendingJumps over;
+    if (falls)
+        reading.addPending(over, reading.jump);
+    eachOutOf(reading, live, (in uint number) {
+        land(reading, number);
+        // The end of the scope counts what it throws.
+        reading.uncounted({ destroy(reading, value); });
+        waitForLabel(reading, number);
+    });
+    reading.resolveHere(over);
+}
+
+
+// The jump of the `goto` with the number `number` goes to the next instruction.
+private void land(Reading)(ref Reading reading, in uint number) {
+    // `auto`: it loses its jump.
+    auto forward = &reading.elaboration.gotos[number];
+    reading.resolveHere(forward.jump);
+}
+
+
+// No `goto` that waits for its label has to end the value `live` any more.
+package void leaveValue(Reading)(ref Reading reading, in uint live) {
+    import std.algorithm.comparison: min;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (index; reading.firstGoto .. elaboration.gotos.length) {
+        // `auto`: it changes.
+        auto forward = &elaboration.gotos[index];
+        forward.numLives = min(forward.numLives, live);
+    }
+}
+
+
+// Calls `each` with the number of each `goto` in the code that waits for its
+// label and that has the value `live` to end.
+private void eachOutOf(Reading)(
+    ref Reading reading,
+    in uint live,
+    scope void delegate(in uint) each,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (index; reading.firstGoto .. elaboration.gotos.length) {
+        const forward = elaboration.gotos[index];
+        if (!forward.isResolved && forward.isWritten && forward.numLives > live)
+            each(index);
+    }
+}
+
+
+// The statement of a guard ends. `firstLabel` is the number of the first label
+// in it. D permits no jump into it.
+package void closeGuard(Reading)(ref Reading reading, in uint firstLabel) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (index; firstLabel .. elaboration.labels.length)
+        elaboration.labels[index].isClosed = true;
+}
+
+
 // The body of a function ends: D refuses a `goto` to a label that it does not
-// have.
+// have. The statement of a guard that runs at each end of its scope is as such
+// a body.
 package void endJumps(Reading)(ref Reading reading) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    foreach (index; reading.firstGoto .. elaboration.gotos.length)
+    foreach (index; reading.firstGotoOfGuard .. elaboration.gotos.length)
         if (!elaboration.gotos[index].isResolved)
             reading.invalid;
 }
