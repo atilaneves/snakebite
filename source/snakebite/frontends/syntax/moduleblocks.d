@@ -89,17 +89,18 @@ package void moduleVersion(ref Parser parser) @safe {
         parser.missing("this condition of a `version`");
     const truth = parser.hasVersion(parser.identifier);
     parser.expect(Token.Kind.parenClose);
-    const Condition left = {
-        start: start,
-        state: Condition.State.left,
-        outer: parser.moduleCondition,
-        node: parser.nextNode,
-    };
     parser.branches((in isElse) {
         if (truth != isElse)
-            branchDeclarations(parser);
-        else
-            moduleBranch(parser, parser.addCondition(left));
+            return branchDeclarations(parser);
+        // The conditions are in the order of their nodes, so this one comes
+        // after those in the first branch.
+        const Condition left = {
+            start: start,
+            state: Condition.State.left,
+            outer: parser.moduleCondition,
+            node: parser.nextNode,
+        };
+        moduleBranch(parser, parser.addCondition(left));
     });
 }
 
