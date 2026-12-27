@@ -225,6 +225,8 @@ private Value checkedCast(Reading)(
     in Value value,
     in Type type,
 ) {
+    // It is a call of druntime.
+    reading.addHidden;
     static if (!Reading.hasCode)
         return Value.ofPlace(reading.temporary(type), type);
     else {
