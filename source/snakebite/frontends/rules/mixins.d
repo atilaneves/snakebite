@@ -94,6 +94,15 @@ package NodeIndex unmixed(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Stops when the type at `node`, one of a parameter, has a mixin. dmd reads the
+// text before the parameters of the template have their meanings.
+package void checkNoMixin(in Scope scope_, in NodeIndex node) @safe {
+    foreach (item; scope_.tree(node))
+        if (item.kind == Node.Kind.mixedPart)
+            scope_.notImplemented(node, "a `mixin` in the type of a parameter");
+}
+
+
 // What the rule `read` gives for the expression or the type that the text of
 // the mixin at `node` has, or `invalid` when the mixin is not valid.
 package Result ofPart(alias read, Lookup, Result, Arguments...)(
@@ -148,16 +157,27 @@ private NodeIndex partOfMixin(Lookup)(
     // The rules that call it for each node stay small without its code.
     pragma(inline, false);
 
-    // A text can be a mixin of itself, without an end.
-    enum maxInEachOther = 500;
+    import snakebite.frontends.rules.nesting: checkMixins;
 
+    // A text can be a mixin of itself, without an end.
     uint numDone;
     while (!node.isNone && scope_.node(node).kind == Node.Kind.mixedPart) {
-        if (++numDone > maxInEachOther)
-            scope_.notImplemented(node, "so many mixins in each other");
+        checkMixins(scope_, node, ++numDone);
         node = mixedAt(elaboration, scope_, node).node;
     }
     return node;
+}
+
+
+// The innermost instance that is no mixin, from `instance` on to the outside,
+// or none: the code of a mixin in a function is code of the function.
+package InstanceIndex outsideMixins(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    InstanceIndex instance,
+) {
+    while (!instance.isNone && !elaboration.instance(instance).mixin_.isNone)
+        instance = elaboration.instance(instance).outer;
+    return instance;
 }
 
 
@@ -420,6 +440,7 @@ private InstanceIndex addedInstance(Lookup)(
     in InstanceIndex definition = InstanceIndex.init,
 ) {
     import snakebite.frontends.rules.instances: Mixin;
+    import snakebite.frontends.rules.nesting: originAround;
 
     made.outer = scope_.instance;
     made.mixin_ = elaboration.addMixin(
@@ -432,7 +453,10 @@ private InstanceIndex addedInstance(Lookup)(
     );
     const template_ =
         elaboration.scopeOf(made.module_).template_(made.template_);
-    const instance = elaboration.addInstance(made, template_.numSlots);
+    // dmd does not count a mixin as an instance.
+    const origin = originAround(elaboration, scope_.instance);
+    const instance =
+        elaboration.addInstance(made, template_.numSlots, origin);
     elaboration.finish(instance, Meaning(instance));
     addNames(elaboration, instance);
     return instance;
@@ -999,10 +1023,9 @@ package Meaning hidingMeaning(Lookup)(
     in uint position,
 ) {
     const template_ = elaboration.instance(scope_.instance).template_;
-    const record = scope_.template_(template_);
     // The body of a function is a block inside the one of its parameters.
     const isParameter =
-        own.slot.value < record.numParameters + record.numCalledWith;
+        scope_.template_(template_).isBeforeBody(own.slot);
     return foundIn!((slot, member) =>
         !elaboration.templateOf(member).isMixedText
         && slot.isVisibleAt(position) && own.start < slot.start
@@ -1069,8 +1092,10 @@ private bool declareIn(Lookup)(
     in InstanceIndex instance,
 ) {
     import snakebite.frontends.rules.declarations: declare;
+    import snakebite.frontends.rules.nesting: countedMixin;
 
     const inner = elaboration.scopeOf(instance);
+    const outerCount = countedMixin(elaboration, instance);
     const open = elaboration.openBlock(inner);
     return declare(
         elaboration,

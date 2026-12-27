@@ -407,9 +407,11 @@ string moveTree(in string path, in string from, in string to) {
     return path.startsWith(from) ? to ~ path[from.length .. $] : path;
 }
 
-// A copy of the pinned package with the patch applied, and the modules that
-// the patch imports. Made again only when its inputs change, so that the
-// time stamps of the sources stay and ninja does not rebuild the frontend.
+// A copy of the pinned package with two patches applied, and the modules that
+// the first one imports: LDC's additions, and the `Observer` that tells when
+// dmd takes a value from a position in the source (ADR 0023). Made again only
+// when its inputs change, so that the time stamps of the sources stay and
+// ninja does not rebuild the frontend.
 string patchedFrontendDirectory(in string packageDirectory, in string patchDirectory, in string pin) {
     import std.digest.sha: sha256Of;
     import std.digest: toHexString;
@@ -417,11 +419,13 @@ string patchedFrontendDirectory(in string packageDirectory, in string patchDirec
     import std.process: execute;
 
     const root = buildPath(options.projectPath, ".reggae", "ldc-frontend", pin);
-    const patchFile = buildPath(patchDirectory, patchDirectory.baseName ~ ".patch");
+    // The second one applies to the result of the first one.
+    const patchFiles = [patchDirectory.baseName ~ ".patch", "observer.patch"]
+        .map!(name => buildPath(patchDirectory, name)).array;
     const generatedSources = dirEntries(buildPath(patchDirectory, "gen"), "*.d", SpanMode.shallow)
         .map!(entry => entry.name).array.sort.release;
 
-    ubyte[] inputs = cast(ubyte[]) (packageDirectory ~ readText(patchFile));
+    ubyte[] inputs = cast(ubyte[]) (packageDirectory ~ patchFiles.map!readText.join);
     foreach (source; generatedSources)
         inputs ~= cast(ubyte[]) (source ~ readText(source));
     const stamp = sha256Of(inputs).toHexString.idup;
@@ -441,9 +445,11 @@ string patchedFrontendDirectory(in string packageDirectory, in string patchDirec
                 copy(entry.name, target);
             }
         }
-    const applied = execute(["patch", "-p1", "-d", buildPath(root, "compiler", "src"), "-i", patchFile]);
-    enforce(applied.status == 0, "the patch " ~ patchFile ~ " does not apply to "
-        ~ packageDirectory ~ ": " ~ applied.output);
+    foreach (patchFile; patchFiles) {
+        const applied = execute(["patch", "-p1", "-d", buildPath(root, "compiler", "src"), "-i", patchFile]);
+        enforce(applied.status == 0, "the patch " ~ patchFile ~ " does not apply to "
+            ~ packageDirectory ~ ": " ~ applied.output);
+    }
     const generatedDirectory = buildPath(root, "compiler", "src", "gen");
     mkdirRecurse(generatedDirectory);
     foreach (source; generatedSources)

@@ -35,6 +35,15 @@ package(snakebite) struct Identifiers {
         "nogc", "property", "safe", "system", "trusted",
         "object",
         "__ctfe",
+        "disable",
+        // The names that dmd gives to `this(...)`, `~this()` and `this(this)`.
+        "__ctor", "__dtor", "__postblit",
+        // The functions of a struct that an operator calls.
+        "opApply", "opApplyReverse", "opAssign", "opBinary", "opBinaryRight",
+        "opCall", "opCast", "opCmp", "opDispatch", "opDollar", "opEquals",
+        "opIndex", "opIndexAssign", "opIndexOpAssign", "opIndexUnary",
+        "opOpAssign", "opSlice", "opSliceAssign", "opSliceOpAssign",
+        "opSliceUnary", "opUnary", "opUnaryRight",
     ];
     // The number of each, after the keywords, with a `_` after its spelling:
     // `sizeof` and others cannot be the name of a member.
@@ -52,6 +61,14 @@ package(snakebite) struct Identifiers {
             );
         return code ~ "}";
     }());
+
+    // Whether an operator calls the member of a struct with this name.
+    package(snakebite.frontends) static bool isOperator(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
+        return identifier.value >= WellKnown.opApply_.value
+            && identifier.value <= WellKnown.opUnaryRight_.value;
+    }
 
     @disable this(this);
 

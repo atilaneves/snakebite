@@ -5,10 +5,12 @@ private:
 
 
 import snakebite.frontends.rules.aggregates:
-    Aggregate, demandFields, hasFixedField, readFields;
+    Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField,
+    readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
@@ -103,6 +105,7 @@ package Aggregate.LayoutState measure(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.native.value: alignUp;
     import std.algorithm.comparison: max;
 
@@ -111,7 +114,26 @@ package Aggregate.LayoutState measure(Lookup)(
         return Aggregate.LayoutState.endless;
     if (state != Aggregate.LayoutState.unread)
         return state;
+    demandDeclared(
+        elaboration,
+        elaboration.scopeOfDeclared(type),
+        elaboration.declaredType(type).node,
+        type,
+    );
 
+    // The condition of a `static if` can say what the aggregate declares, and
+    // it can need the layout itself.
+    // `auto`: the fields change it.
+    auto isOfFunctions = !hasCopyConstructor(elaboration, type);
+    // `auto`: the fields change it.
+    auto hasDestructor =
+        declares(elaboration, type, Identifiers.WellKnown.__dtor_);
+    // `auto`: the fields change it.
+    auto hasPostblit =
+        declares(elaboration, type, Identifiers.WellKnown.__postblit_);
+    if (elaboration.aggregateOf(type).layoutState
+            != Aggregate.LayoutState.unread)
+        return elaboration.aggregateOf(type).layoutState;
     elaboration.aggregateOf(type).layoutState =
         Aggregate.LayoutState.inProgress;
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
@@ -127,11 +149,16 @@ package Aggregate.LayoutState measure(Lookup)(
             scope_.notImplemented(node, "a layout with so many bytes");
         return offset;
     }
-    // `auto`: as `alignment`.
-    auto isOfFunctions = true;
-    bool canHoldAddress;
+    const isNested = !elaboration.aggregateOf(type).contextFunction.isNone;
+    // Not `auto`, which is `const` here: a field can change it.
+    bool hasContext = isNested;
+    // Not `auto`, as `hasContext`.
+    bool canHoldAddress = isNested;
     bool hasFixedField;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+    // Whether a field before the present one is an array whose elements have a
+    // destructor and a postblit.
+    bool hasArrayToUndo;
     foreach (index; elaboration.aggregateOf(type).indices) {
         const field = elaboration.field(index).type;
         const inner = innermost(elaboration.types, field);
@@ -140,6 +167,20 @@ package Aggregate.LayoutState measure(Lookup)(
             if (measure(elaboration, inner) != Aggregate.LayoutState.known)
                 return elaboration.aggregateOf(type).layoutState =
                     Aggregate.LayoutState.endless;
+            const own = &elaboration.aggregateOf(inner);
+            // `buildPostBlit` in `clone.d` of dmd makes code that destroys the
+            // elements when the copy of this field throws. It takes them as
+            // values of the type of this field.
+            if (hasArrayToUndo && own.hasPostblit)
+                scope_.notImplemented(
+                    elaboration.field(index).node,
+                    "a field with a postblit after an array of such values",
+                );
+            hasArrayToUndo = hasArrayToUndo || (inner != field
+                && own.hasPostblit && own.hasDestructor);
+            hasDestructor = hasDestructor || own.hasDestructor;
+            hasPostblit = hasPostblit || own.hasPostblit;
+            hasContext = hasContext || own.hasContext;
         }
         const layout = layoutOf(elaboration, scope_, node, field);
         const offset = isUnion ? 0 : offsetAfter(end, layout.alignment);
@@ -153,12 +194,68 @@ package Aggregate.LayoutState measure(Lookup)(
     }
     // `auto`: it gets what was found.
     auto aggregate = &elaboration.aggregateOf(type);
+    if (isNested) {
+        enum uint contextAlignment = size_t.alignof;
+        aggregate.contextOffset = offsetAfter(end, contextAlignment);
+        end = aggregate.contextOffset + size_t.sizeof;
+        alignment = max(alignment, contextAlignment);
+    }
+    aggregate.hasContext = hasContext;
     // One with no fields has one byte.
     aggregate.layout = Layout(offsetAfter(max(end, 1), alignment), alignment);
-    aggregate.isOfFunctions = isOfFunctions;
+    // Nothing says which field of a union to copy or to destroy.
+    aggregate.isOfFunctions =
+        isOfFunctions && !(isUnion && (hasDestructor || hasPostblit));
+    aggregate.hasDestructor = hasDestructor;
+    aggregate.hasPostblit = hasPostblit;
     aggregate.canHoldAddress = canHoldAddress;
     aggregate.hasFixedField = hasFixedField;
     return aggregate.layoutState = Aggregate.LayoutState.known;
+}
+
+
+// What the rules know, with the layout, of the struct or the union `type`, or
+// of the one that the elements of the static array `type` are. It is null for
+// another type. The rules ask this for most values, and most have a basic type,
+// so that case has no call.
+pragma(inline, true)
+package const(Aggregate)* aggregateIn(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    return type.isBasic ? null : aggregateOfElements(elaboration, type);
+}
+
+
+// As `aggregateIn`, for a type that is not basic.
+private const(Aggregate)* aggregateOfElements(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const inner = innermost(elaboration.types, type);
+    if (!elaboration.kindOf(inner).isAggregate)
+        return null;
+    if (elaboration.aggregateOf(inner).layoutState
+            != Aggregate.LayoutState.known) {
+        demandFields(elaboration, inner);
+        measure(elaboration, inner);
+    }
+    return &elaboration.aggregateOf(inner);
+}
+
+
+// Whether a function gets the address of a value of `type` and not the value.
+// This is a struct that is no plain data (`isPOD` in `dsymbolsem.d` of dmd),
+// but not an array of such structs.
+package bool isPassedInMemory(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    if (type.isBasic || !elaboration.kindOf(type).isAggregate)
+        return false;
+    const aggregate = aggregateIn(elaboration, type);
+    return aggregate.hasPostblit || aggregate.hasDestructor
+        || aggregate.hasContext;
 }
 
 
@@ -220,6 +317,29 @@ package bool isOfFunctions(Lookup)(
         case associativeArray, enum_, functionLiteral, placeholder:
             return false;
     }
+}
+
+
+// The construct for which the rules for functions have no values of `type`.
+package string missingFor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const inner = innermost(elaboration.types, type);
+    const kind = elaboration.kindOf(inner);
+    if (kind == TypeTable.Kind.enum_)
+        return "a value of an `enum` type in a function";
+    if (!kind.isAggregate || readFields(elaboration, inner)
+            != Aggregate.State.known)
+        return valueOfOtherType;
+    if (hasCopyConstructor(elaboration, inner))
+        return "a struct with a copy constructor";
+    foreach (index; elaboration.aggregateOf(inner).indices) {
+        const field = elaboration.field(index).type;
+        if (!isOfFunctions(elaboration, field))
+            return missingFor(elaboration, field);
+    }
+    return "a union of values with a destructor or a postblit";
 }
 
 
@@ -298,7 +418,7 @@ package noreturn stopAtValue(Lookup)(
 }
 
 
-package enum valueOfOtherType = "a value of this type in a function";
+private enum valueOfOtherType = "a value of this type in a function";
 
 
 // The layout of what a call gives the parameter of the function of `scope_`:
@@ -311,7 +431,7 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
 ) {
     import snakebite.native.value: TypeFacts;
 
-    return parameter.isRef
+    return parameter.hasAddress
         ? TypeFacts.pointer
         : factsOf(elaboration, scope_, parameter.type);
 }

@@ -15,10 +15,10 @@ import snakebite.frontends.rules.operators:
 import snakebite.frontends.rules.pointers: isPointer, moved;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading:
-    Code, CodeTurn, placeAt, unplaced;
+    Code, CodeTurn, placeAt, unplaced, Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf, promoted;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Assignment, Value;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.value: Addressable, Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
@@ -29,19 +29,28 @@ import std.typecons: nullable, Nullable;
 // The variable or the element that an assignment to the expression at `node`
 // changes, or no value when D refuses the assignment. `assigned` is the value
 // that the target gets, or none for an operator that changes the target.
+// `isFirst` says that it gives a field its first value.
 private Value targetOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in NodeIndex assigned = NodeIndex.init,
+    in bool isFirst = false,
 ) {
-    import snakebite.frontends.rules.mixins: readPart;
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.lifetimes: hasLifetime, isPlainLiteral;
+    import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
         case mixedPart:
-            return readPart!targetOf(reading, node, Value.init, assigned);
+            return readPart!targetOf(
+                reading,
+                node,
+                /*invalid*/ Value.init,
+                assigned,
+                isFirst,
+            );
         case binary: {
             // `size_t* p = null;` looks like an assignment to a product.
             const left = reading.parts!OperandParts(node).left;
@@ -58,7 +67,7 @@ private Value targetOf(Reading)(
             if (item.operator != Operator.plus)
                 break;
             const operand = reading.firstChild(node);
-            const target = targetOf(reading, operand, assigned);
+            const target = targetOf(reading, operand, assigned, isFirst);
             if (reading.isInvalid)
                 return Value.init;
             if (target.basic == target.basic.promoted)
@@ -68,11 +77,10 @@ private Value targetOf(Reading)(
         case integer, boolean, comma, andAnd, orOr, not, postfixStep:
             break;
         case name, lateName, slot, dot, moduleScope, index, slice, instance,
-                call, null_,
-                otherLiteral, string_, dollar, functionLiteral, missing,
-                addressOf,
-                dereference, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector: {
+                call, null_, otherLiteral, string_, dollar, functionLiteral,
+                missing, addressOf, dereference, arrayLiteral, is_, traits,
+                basicType, obsoleteType, namedArgument, qualified, pointer,
+                typeof_, vector: {
             reading.target = node;
             reading.assigned = assigned;
             const target = valueOperand(reading, node);
@@ -82,21 +90,34 @@ private Value targetOf(Reading)(
             const canBeOther = canCallOrChangeMore(item)
                 || reading.elaboration.kindOf(target.type)
                     == TypeTable.Kind.staticArray;
+            // D gives a struct with a destructor or a postblit the function
+            // `opAssign`, and calls it on any value.
+            const isNew = !target.isShared && !canBeOther
+                && hasLifetime(reading, target.type)
+                && !isPlainLiteral(reading, target);
+            if (isNew)
+                return targetOfNew(reading, target, node);
             if (canBeOther && !target.hasAddress)
                 reading.notImplemented(
                     node,
                     "an assignment to a member or to elements",
                 );
-            if (!target.hasAddress || !canChange(reading, target.type, node))
+            if (isFirst)
+                return target;
+            if (!canChange(reading, target.type, node))
+                break;
+            if (target.isAddressUnknown)
+                reading.notImplemented(node, "an assignment to this place");
+            if (!target.hasAddress)
                 break;
             return target;
         }
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, expansion,
+                compound, if_, while_, do_, for_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, fullImport, message,
+                foreachForm, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
@@ -107,6 +128,24 @@ private Value targetOf(Reading)(
 
 private enum assignmentToValue =
     "an assignment to an expression that is no variable";
+
+
+// The new value `value` of the expression at `node` as what an assignment
+// changes. It stays until the end of the full expression.
+private Value targetOfNew(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: kept;
+
+    if (!canChange(reading, value.type, node))
+        return reading.invalid;
+    // `auto`: it gets an address.
+    auto target = kept(reading, value, node);
+    target.addressable = Addressable.yes;
+    return target;
+}
 
 
 // Whether the assignment at `node` can change a variable or an element of
@@ -141,7 +180,11 @@ private bool canCallOrChangeMore(in Node item) @safe @nogc nothrow pure {
 
 // As `targetOf`, for an operator on integers and pointers.
 private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
-    const target = targetOf(reading, node);
+    import snakebite.frontends.rules.constructors: canSetFirst;
+
+    const isFirst = canSetFirst(reading, node);
+    const target =
+        targetOf(reading, node, /*assigned*/ NodeIndex.init, isFirst);
     if (!reading.isInvalid && !target.isInteger && !isPointer(reading, target))
         reading.notImplemented(
             node,
@@ -151,6 +194,23 @@ private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (target.type.qualifiers & Qualifiers.shared_)
         return reading.invalid;
     return target;
+}
+
+
+// An operator changes `target`, the value of the expression at `node`. For D,
+// the first change of a field in a constructor gives the field its first value,
+// also when it reads the field: only a later one needs a type that can change.
+private void changeNumber(Reading)(
+    ref Reading reading,
+    in Value target,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.constructors: setsFirst;
+
+    if (reading.isInvalid || !reading.isOfConstructor)
+        return;
+    if (!setsFirst(reading, node) && !canChange(reading, target.type, node))
+        reading.invalid;
 }
 
 
@@ -187,36 +247,70 @@ package Value assignment(Reading)(
     in Kept kept,
 ) {
     import snakebite.frontends.rules.arrays:
-        ArrayTarget, isForEachElement, storeArray;
-
+        ArrayTarget, hasStructs, isForEachElement, storeArray;
+    import snakebite.frontends.rules.constructors: canSetFirst, setsFirst;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+    import snakebite.frontends.rules.lifetimes:
+        construct, hasLifetime, replace;
+    import snakebite.frontends.rules.returns: builtAt;
     const parts = reading.parts!AssignParts(node);
     // A function can take the value, so the target depends on it.
-    Value target(ref Reading reading, in NodeIndex targetNode) {
+    Value targetFor(ref Reading reading, in NodeIndex targetNode) {
         return targetOf(reading, targetNode, parts.value);
     }
+    const isFirst = canSetFirst(reading, parts.target);
     // `auto`: it gets the target.
-    auto timed = startTarget!target(reading, node, kept);
+    auto timed = isFirst
+        ? startFirst(reading, node, kept)
+        : startTarget!targetFor(reading, node, kept);
     if (reading.isInvalid)
         return Value.init;
+    if (isFirst)
+        reading.wanted = Wanted(Wanted.Taker.field, timed.target.place);
+    const isInitial = isFirst ? IsInitial.yes : IsInitial.no;
     const value = timed.finish(
         reading,
-        valueFor(reading, parts.value, timed.target.type, IsInitial.no),
+        valueFor(reading, parts.value, timed.target.type, isInitial),
     );
+    // dmd reads the new value before it asks whether the field has one.
+    if (setsFirst(reading, parts.target) != isFirst && !reading.isInvalid)
+        reading.notImplemented(
+            node,
+            "an assignment in the value of a field of a constructor",
+        );
     if (reading.isInvalid)
         return Value.init;
-    const isArray = Reading.hasCode && !timed.target.type.isBasic
-        && reading.elaboration.kindOf(timed.target.type)
+    const target = timed.target;
+    const isArray = Reading.hasCode && !target.type.isBasic
+        && reading.elaboration.kindOf(target.type)
             == TypeTable.Kind.staticArray;
+    const isCopy = isArray
+        && !isForEachElement(reading, parts.value, target.type)
+        && !hasLifetime(reading, target.type);
+    // This frontend does not know what else has the array then.
+    const isUnknown = isFirst && isCopy && (value.isResult
+        || hasStructs(reading.elaboration.types, target.type));
+    if (isUnknown)
+        stopNext(reading, node, StoppedOperation.sharedArray);
     // One value for each element changes the array that is there.
-    if (isArray && !isForEachElement(reading, parts.value, timed.target.type))
+    if (isFirst && (isUnknown || !isCopy))
+        construct(
+            reading,
+            builtAt(reading, value, target.place),
+            target.place,
+            node,
+        );
+    else if (isCopy)
         storeArray(
             reading,
             value,
             parts.value,
-            ArrayTarget(timed.target.place, parts.target),
+            ArrayTarget(target.place, parts.target),
         );
-    else
-        reading.store(value, timed.target.place);
+    else {
+        reading.guardWhole(target);
+        replace(reading, target, value, node);
+    }
     reading.addEffect;
     timed.runAgain(reading, kept);
     // Not `auto`, which is `const` here: it gets what D knows of the
@@ -246,6 +340,35 @@ package Value usedAssignment(Reading)(
             "the value of an assignment to each element",
         );
     return result;
+}
+
+
+// The target of the assignment at `node`, which gives a field of `this` or a
+// part of one its first value. D makes a new struct or array there.
+private TimedTarget startFirst(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Kept kept,
+) {
+    import snakebite.frontends.rules.order: isOrderSeen;
+
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target =
+        targetOf(reading, parts.target, parts.value, /*isFirst*/ true);
+    if (reading.isInvalid)
+        return TimedTarget.init;
+    const code = reading.codeSince(start);
+    if (code.first == code.end
+            || !isOrderSeen(reading, parts.target, parts.value))
+        return TimedTarget(target, code);
+    const kind = reading.elaboration.kindOf(target.type);
+    if (kind.isAggregate || kind == TypeTable.Kind.staticArray)
+        reading.notImplemented(
+            node,
+            "a first value for a part of a field that has an index",
+        );
+    return timedTarget(reading, node, target, start, kept);
 }
 
 
@@ -306,15 +429,37 @@ package TimedTarget startTarget(alias read, Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
+    const parts = reading.parts!AssignParts(node);
+    const start = reading.mark;
+    const target = read(reading, parts.target);
+    return reading.isInvalid
+        ? TimedTarget.init
+        : timedTarget(reading, node, target, start, kept);
+}
+
+
+// `value`, whose code came since `start`, as the target of the assignment at
+// `node`.
+private TimedTarget timedTarget(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Reading.Mark start,
+    in Kept kept,
+) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.order:
         isOrderSeen, placedBefore, withOwnAddress;
 
     const parts = reading.parts!AssignParts(node);
-    const start = reading.mark;
+    // Such an assignment is a call of a function of the target, which returns
+    // the target: the program finds it one time, before the value.
+    if (hasLifetime(reading, value.type)) {
+        const once = Code(CodeWriter.Part.init, /*runsOnce*/ true);
+        return TimedTarget(placedBefore(reading, value, parts.value), once);
+    }
     // `auto`: it can get an address of its own.
-    auto target = reading.settled(read(reading, parts.target));
-    if (reading.isInvalid)
-        return TimedTarget.init;
+    auto target = reading.settled(value);
     const isSeen = isOrderSeen(reading, parts.target, parts.value);
     if (!isSeen && kept != Kept.newValue)
         return TimedTarget(target);
@@ -345,6 +490,7 @@ package Value compoundAssignment(Reading)(
         return Value.init;
     if (!timed.target.isInteger) {
         const index = timed.finish(reading, lastOperand(reading, parts.value));
+        changeNumber(reading, timed.target, parts.target);
         const target = movedTarget(reading, node, timed.target, index);
         timed.runAgain(reading, kept);
         return target;
@@ -358,6 +504,8 @@ package Value compoundAssignment(Reading)(
         ? reading.settled(converted(reading, parts.value, type))
         : lastOperand(reading, parts.value);
     const right = timed.finish(reading, operand);
+    // dmd reads the operand before it asks whether the field has a value.
+    changeNumber(reading, timed.target, parts.target);
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
@@ -521,8 +669,9 @@ package Value step(Reading)(
     in Kept kept,
 ) {
     const start = reading.mark;
-    const target =
-        reading.settled(numberTargetOf(reading, reading.firstChild(node)));
+    const operand = reading.firstChild(node);
+    const target = reading.settled(numberTargetOf(reading, operand));
+    changeNumber(reading, target, operand);
     if (reading.isInvalid)
         return Value.init;
     if (target.basic == BasicType.bool_)

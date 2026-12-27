@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ModuleIndex, NodeIndex,
@@ -349,40 +350,71 @@ private bool isConflict(
 }
 
 
-// Checks the body of each function of the module that is no template, and then
-// each body that something asked for. The result says whether all are valid.
+// Checks the body of each function of the module that is no template, and each
+// body that something asks for. The result says whether all are valid.
 private bool checkFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    import snakebite.frontends.rules.functions: demandBody, readNow;
-    import snakebite.frontends.rules.meanings: Symbol;
-    import snakebite.frontends.rules.plainfunctions: isRepeated;
-    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.rules.functions: readNow;
+    import snakebite.frontends.rules.names: moduleMeaning;
+    import snakebite.frontends.rules.requests: demandPlain;
 
     foreach (index; scope_.declarationIndices) {
         const template_ = functionAt(elaboration, scope_, index);
         if (template_.isNone)
             continue;
         const record = scope_.template_(template_);
-        const set = Symbol(scope_.module_, template_, scope_.instance);
-        const meaning = plainFunction(
+        const symbol = moduleMeaning(
             elaboration,
             scope_,
-            record.calledWith,
-            set,
-            template_,
+            record.name,
+            record.nameNode,
         );
-        if (!meaning.isValid || !demandBody(elaboration, meaning.function_))
+        if (!symbol.isValid)
             return false;
-        if (isRepeated(elaboration, scope_, set, meaning.function_))
+        // An alias of the same name can be the one that is chosen.
+        if (!symbol.isSymbol)
+            scope_.notImplemented(
+                record.nameNode,
+                "an alias and a function with one name",
+            );
+        const function_ = demandPlain(elaboration, scope_, symbol, template_);
+        if (!function_.isValid)
+            return false;
+        if (!record.block.isNone && !readNow(elaboration, function_.function_))
+            return false;
+        // dmd reads what the body asks for before the next function: what asks
+        // for an instance first counts for the limit of `Nesting`.
+        if (!checkAsked(elaboration, scope_))
             return false;
     }
+    return checkAsked(elaboration, scope_);
+}
+
+
+// Checks each body that something asked for. The result says whether all are
+// valid.
+private bool checkAsked(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+
+    // dmd reads such a function in the order of the text.
+    bool hasOwnTurn(in FunctionIndex index) {
+        const instance = elaboration.functionAt(index).instance;
+        return elaboration.instance(instance).module_ == scope_.module_
+            && elaboration.instance(instance).outer.isNone
+            && elaboration.templateOf(instance).form == Template.Form.function_
+            && !isInferred(elaboration, index);
+    }
+
     while (true) {
         const next = elaboration.dequeue;
         if (next.isNone)
             return true;
-        if (!readNow(elaboration, next))
+        if (!hasOwnTurn(next) && !readNow(elaboration, next))
             return false;
     }
 }
@@ -541,7 +573,8 @@ private bool isValidNow(Lookup)(
         case basicType, name, parameter, integer, boolean, absent, break_,
                 continue_, slot, plainName, null_, otherLiteral, string_,
                 dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, missing, variable, uninitialized,
+                functionLiteral, fullImport, message, foreachForm,
+                namedArgument, with_, missing, variable, uninitialized,
                 compound, expression, if_, while_, do_, for_, return_, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,

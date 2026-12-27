@@ -4,7 +4,8 @@ module snakebite.frontends.rules.enums;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.members: membersOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -75,7 +76,7 @@ private void checkNames(Lookup)(
     in NodeIndex valueNode,
 ) {
     foreach (item; scope_.tree(valueNode)) {
-        if (item.kind != Node.Kind.name && item.kind != Node.Kind.slot)
+        if (!item.isIdentifier)
             continue;
         const identifier = scope_.identifierOf(item.name);
         foreach (member; members.save) {
@@ -182,10 +183,20 @@ private Meaning valueWhere(Lookup, IsWanted)(
     // the type of the values. A member with no value has the ones of the member
     // before it, and the first member has none.
     Qualifiers qualifiers;
+    size_t numDone;
     foreach (member; members.nodes) {
+        const number = numDone++;
+        const known = elaboration.declaredType(enum_).values;
+        const isKnown = number < known.length;
         const valueNode = scope_.parts!EnumMemberParts(member).value;
-        if (!scope_.isAbsent(valueNode)) {
+        if (isKnown) {
+            next = known[number].bits;
+            qualifiers = known[number].type.qualifiers;
+        } else if (!scope_.isAbsent(valueNode)) {
             checkNames(elaboration, scope_, members.nodes, valueNode);
+            // dmd reads only the member that the other enum asks for.
+            if (elaboration.setReadingValue(enum_, /*isReading*/ true))
+                scope_.notImplemented(valueNode, orderOfAnalysis);
             const value = convertedMeaning(
                 elaboration,
                 scope_,
@@ -193,6 +204,7 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 base,
                 valueNode,
             );
+            elaboration.setReadingValue(enum_, /*isReading*/ false);
             if (!value.isValue)
                 return Meaning.invalid;
             next = elaboration.valueOf(value).bits;
@@ -202,10 +214,12 @@ private Meaning valueWhere(Lookup, IsWanted)(
                 member,
                 "an enum member whose value does not follow from another one",
             );
-        if (isWanted(nameOfMember(scope_, member))) {
-            const type = elaboration.qualified(enum_.unqualified, qualifiers);
-            return elaboration.ofValue(TypedValue(type, next.get));
-        }
+        const type = elaboration.qualified(enum_.unqualified, qualifiers);
+        const value = TypedValue(type, next.get);
+        if (!isKnown)
+            elaboration.addValue(enum_, number, value);
+        if (isWanted(nameOfMember(scope_, member)))
+            return elaboration.ofValue(value);
         next = following(base, next.get);
     }
     return Meaning.unset;

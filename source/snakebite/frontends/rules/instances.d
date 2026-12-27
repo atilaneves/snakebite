@@ -6,6 +6,7 @@ private:
 
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.nesting: Origin;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, ModuleIndex, NodeIndex, Number, TemplateIndex;
@@ -47,6 +48,7 @@ package struct Instance {
     package Meaning result = Meaning.inProgress;
     // Of a mixin, or none.
     package MixinIndex mixin_;
+    private Origin _origin;
     // The first request that it is for, or none.
     private RequestIndex _request;
     // The first of its slots in `Instances`, and how many it has.
@@ -99,12 +101,21 @@ package struct Instances {
         _symbols = HashIndex!RequestIndex(/*numExpected*/ 1);
     }
 
-    // The `pragma` is as for `Column.items`.
+    // The instance stays where it is only until a new one comes. It is one
+    // read, so there is no call for it.
     pragma(inline, true)
     package ref const(Instance) instance(in InstanceIndex index) const return
         @nogc
     {
         return _items[index];
+    }
+
+    package Origin originOf(in InstanceIndex index) const @nogc {
+        return _items[index]._origin;
+    }
+
+    package void setOrigin(in InstanceIndex index, in Origin origin) @nogc {
+        _items[index]._origin = origin;
     }
 
     // The instance that is `depth` instances out of `instance`.
@@ -117,7 +128,12 @@ package struct Instances {
     }
 
     // Adds `instance` with `numSlots` slots, which have no meaning.
-    package InstanceIndex addInstance(Instance instance, in uint numSlots) {
+    package InstanceIndex addInstance(
+        Instance instance,
+        in uint numSlots,
+        in Origin origin,
+    ) {
+        instance._origin = origin;
         instance._firstSlot = _slots.length;
         instance._numSlots = numSlots;
         const index = _items.put(instance);
@@ -186,7 +202,7 @@ package struct Instances {
         addSlots(numSlots - numOld);
     }
 
-    // The `pragma` is as for `Column.items`.
+    // It is a few reads, so there is no call for it.
     pragma(inline, true)
     package Meaning meaningOf(in InstanceIndex index, in MemberSlot slot)
         const @nogc
@@ -229,8 +245,11 @@ package struct Instances {
     ) const @nogc {
         return _index.find(
             hash,
-            (in RequestIndex index) => _requests[index]._symbol == symbol
-                && argumentsOf(index) == arguments,
+            (in RequestIndex index) {
+                pragma(inline, true);
+                return _requests[index]._symbol == symbol
+                    && argumentsOf(index) == arguments;
+            },
         );
     }
 

@@ -13,7 +13,7 @@ import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isDeclaredByName, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    ParameterUse, Template, TemplateParameterParts;
+    ParameterUse, TemplateParameterParts;
 import std.typecons: nullable, Nullable;
 
 
@@ -32,6 +32,8 @@ package struct Argument {
         // Each argument that a parameter with a specialisation can have.
         // `meaning` does not say which.
         specialised,
+        // What an argument before it gave the parameter.
+        deduced,
     }
 
     private bool isAny() const @safe @nogc nothrow pure {
@@ -40,6 +42,10 @@ package struct Argument {
 
     private bool isSpecialised() const @safe @nogc nothrow pure {
         return kind == Kind.specialised;
+    }
+
+    private bool isDeduced() const @safe @nogc nothrow pure {
+        return kind == Kind.deduced;
     }
 }
 
@@ -63,10 +69,24 @@ package Nullable!Match defaultMatch(Lookup)(
             : Nullable!Match.init;
     }
     const slot = scope_.node(node).parameterUse.slot;
-    const known = elaboration.meaningIn(scope_, slot);
-    return known == Meaning.open
+    return elaboration.meaningIn(scope_, slot) == Meaning.open
         ? Match.none.nullable
-        : argumentMatch(elaboration, parameters, node, Argument(known));
+        : deducedMatch(elaboration, parameters, node);
+}
+
+
+// How well the parameter at `node` matches the meaning that an argument before
+// it gave.
+package Nullable!Match deducedMatch(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+) {
+    const scope_ = parameters.scope_;
+    const slot = scope_.node(node).parameterUse.slot;
+    const known = elaboration.meaningIn(scope_, slot);
+    const argument = Argument(known, Argument.Kind.deduced);
+    return argumentMatch(elaboration, parameters, node, argument);
 }
 
 
@@ -144,15 +164,17 @@ private Match typeMatch(Lookup)(
     const type = argument.meaning.type;
     const pattern = scope_.parts!TemplateParameterParts(node).specialisation;
     if (scope_.isAbsent(pattern)) {
+        if (elaboration.meaningIn(scope_, slot) != Meaning.open)
+            return boundTo(
+                elaboration,
+                scope_,
+                node,
+                argument.meaning,
+                Match.exact,
+            );
+        elaboration.bind(scope_, slot, argument.meaning);
         // A specialisation is better.
-        const isKnown = elaboration.meaningIn(scope_, slot) != Meaning.open;
-        return boundTo(
-            elaboration,
-            scope_,
-            node,
-            argument.meaning,
-            isKnown ? Match.exact : Match.converts,
-        );
+        return Match.converts;
     }
     if (argument.isAny)
         return Match.none;
@@ -207,20 +229,6 @@ private Match boundTo(Lookup)(
 }
 
 
-// Whether what the symbol `meaning` starts with is a function that is no
-// template.
-private bool isPlainFunction(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Meaning meaning,
-) {
-    const symbol = elaboration.symbolOf(meaning);
-    const template_ =
-        elaboration.scopeOf(symbol.module_).template_(symbol.template_);
-    return template_.isFunction
-        && template_.form != Template.Form.functionTemplate;
-}
-
-
 private Nullable!Match valueMatch(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -228,16 +236,15 @@ private Nullable!Match valueMatch(Lookup)(
     in Argument argument,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime:
+        oneMeaningOf, typeAt, valueOfFunction;
 
-    // D calls it, if it needs no argument.
-    const isCallable = argument.meaning.isFunction
-        || (argument.meaning.isSymbol
-            && isPlainFunction(elaboration, argument.meaning));
-    if (isCallable)
-        scope_.notImplemented(node, "a function as the argument for a value");
-    if (!argument.meaning.isValue)
+    if (!argument.meaning.isValue) {
+        // D calls the function.
+        if (isFunction(elaboration, argument))
+            scope_.notImplemented(node, valueOfFunction);
         return Match.none.nullable;
+    }
     const parts = scope_.parts!TemplateParameterParts(node);
     const type = typeAt(elaboration, scope_, parts.type);
     if (type.isNull)
@@ -276,6 +283,20 @@ private Nullable!Match valueMatch(Lookup)(
 }
 
 
+// Whether `argument` is a function that is no template.
+package bool isFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Argument argument,
+) {
+    import snakebite.frontends.rules.compiletime: isPlainFunction;
+
+    // The meaning of the other arguments names no declaration.
+    const isOne = !argument.isAny && !argument.isSpecialised;
+    return argument.meaning.isFunction
+        || (isOne && isPlainFunction(elaboration, argument.meaning));
+}
+
+
 private Nullable!Match aliasMatch(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Parameters parameters,
@@ -288,17 +309,60 @@ private Nullable!Match aliasMatch(Lookup)(
     const match = aliasMatchOf(elaboration, argument);
     if (match == Match.none)
         return Match.none.nullable;
-    if (scope_.isAbsent(pattern))
-        return boundTo(elaboration, scope_, node, meaning, match).nullable;
+    if (scope_.isAbsent(pattern)) {
+        const isBound =
+            bindSameObject(elaboration, parameters, node, argument);
+        return Nullable!Match(isBound ? match : Match.none);
+    }
     if (argument.isAny)
         return Match.none.nullable;
 
     const isMatch = matchesPattern(elaboration, parameters, pattern, meaning);
     if (isMatch.isNull)
         return Nullable!Match.init;
-    return isMatch.get
-        ? boundTo(elaboration, scope_, node, meaning, match).nullable
-        : Match.none.nullable;
+    if (!isMatch.get)
+        return Match.none.nullable;
+    // D does not look at what the parameter meant before.
+    elaboration
+        .bind(scope_, scope_.node(node).parameterUse.slot, meaning);
+    return Nullable!Match(match);
+}
+
+
+// Gives the `alias` parameter at `node` the meaning of `argument`. False when
+// it has another one: dmd then compares the two objects that it has for them,
+// and not what they mean (`matchArgAlias`).
+private bool bindSameObject(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Argument argument,
+) {
+    const scope_ = parameters.scope_;
+    const slot = scope_.node(node).parameterUse.slot;
+    const meaning = argument.meaning;
+    const known = elaboration.meaningIn(scope_, slot);
+    if (known == Meaning.open) {
+        elaboration.bind(scope_, slot, meaning);
+        return true;
+    }
+    if (known != meaning)
+        return false;
+    if (meaning.isType) {
+        // A pattern gives the parameter the type, and dmd compares that with
+        // the declaration of the type.
+        if (elaboration.kindOf(meaning.type).isDeclaredByName)
+            return false;
+        checkOnce(elaboration, scope_, node, meaning.type);
+    }
+    // Each value in the source is an object, and dmd makes more of them. The
+    // rules do not know which ones are the same.
+    if (meaning.isValue && !argument.isDeduced)
+        scope_.notImplemented(
+            node,
+            "an `alias` parameter that gets one value from two places",
+        );
+    return true;
 }
 
 
@@ -406,7 +470,7 @@ private Match aliasMatchOf(Lookup)(
     in Argument argument,
 ) {
     // An enum is a symbol for D, and it takes a struct as a type.
-    if (!argument.meaning.isType || argument.kind != Argument.Kind.one)
+    if (!argument.meaning.isType || argument.isAny || argument.isSpecialised)
         return Match.exact;
     final switch (elaboration.kindOf(argument.meaning.type))
             with (TypeTable.Kind) {

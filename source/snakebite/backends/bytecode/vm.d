@@ -4790,6 +4790,11 @@ package(snakebite) enum AddressOf : ubyte {
     reference,
     // All of what another address refers to.
     pointee,
+    // The value that the function is called on: `this`.
+    object,
+    // The value that the function calls another one on, when that value is no
+    // variable. The called function can take the address of it.
+    receiver,
 }
 
 // The frame slot of the index of `instruction`, or `size_t.max` when it is not

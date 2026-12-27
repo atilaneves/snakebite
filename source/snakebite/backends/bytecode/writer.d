@@ -371,12 +371,36 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
-    // Gives the next instruction a guard: it returns, by `ref`, the parameter
-    // that has its argument at `place`.
-    package(snakebite) void guardReference(in size_t place) {
+    // Gives the next instruction a guard: it compares the pointers to structs
+    // at `left` and `right`.
+    package(snakebite) void guardObjects(in size_t left, in size_t right) {
         Guard guard = {
-            kind: Guard.Kind.reference,
+            kind: Guard.Kind.objects,
             instruction: cast(uint) numInstructions,
+            target: left,
+            value: Guard.Operand(/*isConstant*/ false, right),
+        };
+        _guards ~= guard;
+    }
+
+    // Gives the next instruction a guard of the kind `kind` for the address in
+    // the frame slot `slot`.
+    package(snakebite) void guardAddress(in Guard.Kind kind, in size_t slot) {
+        Guard guard = {
+            kind: kind,
+            instruction: cast(uint) numInstructions,
+            target: slot,
+        };
+        _guards ~= guard;
+    }
+
+    // Gives the next instruction a guard: a function gets the address of the
+    // temporary at `place`, which has `size` bytes.
+    package(snakebite) void guardTemporary(in size_t place, in size_t size) {
+        Guard guard = {
+            kind: Guard.Kind.temporary,
+            instruction: cast(uint) numInstructions,
+            numBytes: cast(uint) size,
             target: place,
         };
         _guards ~= guard;
@@ -563,8 +587,7 @@ package(snakebite) struct CodeWriter {
         _guards ~= guard;
     }
 
-    // The code since `start` finds a part of an expression again. dmd does not
-    // do that while it compiles.
+    // dmd does not run the code since `start` while it compiles.
     package(snakebite) void skipWhileCompiling(in Position start) {
         const first = start._numInstructions;
         if (numInstructions == first)
@@ -1234,6 +1257,20 @@ package(snakebite) struct CodeWriter {
         );
     }
 
+    // The place where the caller wants the result, for a function that makes it
+    // there. The caller always gives storage: see `ReturnPlace.bind`.
+    package(snakebite) size_t returnPlace() {
+        if (_returnSlot == size_t.max)
+            _returnSlot = code.reserveTemp(pointerFacts);
+        return placeBehind(_returnSlot);
+    }
+
+    // Whether `place` is in that place.
+    package(snakebite) bool isInReturnPlace(in size_t place) const {
+        return _returnSlot != size_t.max && !isInFrame(place)
+            && addressSlotOf(place) == _returnSlot;
+    }
+
     // Returns the value at `place`, or nothing.
     package(snakebite) void returnValue(in size_t place, in size_t width) {
         emit(&opReturn, unused, place, width);
@@ -1374,9 +1411,14 @@ package(snakebite) struct CodeWriter {
             return;
         // A call takes the address 0 for a result that nothing uses, and a
         // write through a null pointer has to fail. An instruction before the
-        // last one can run before the frame has the address.
+        // last one can run before the frame has the address. The frame has the
+        // address of the result of the function from the start, and it is not
+        // 0.
+        const isOfFunction = _returnSlot != size_t.max
+            && destination == placeBehind(_returnSlot);
         const isDirect = isInFrame(destination)
             || destination == discardResult
+            || isOfFunction
             || (instruction == lastInstruction
                 && code.instructions.data[instruction].handler
                     !is windowCallHandler(noPlace));
@@ -1386,6 +1428,18 @@ package(snakebite) struct CodeWriter {
             copyValue(destination, result, facts.size);
             return;
         }
+        placeResultThere(instruction, destination);
+    }
+
+    // As above, for a `destination` that the instruction can write itself: one
+    // in the frame, or one behind a pointer that is not null and that the frame
+    // has before the instruction runs.
+    package(snakebite) void placeResultThere(
+        in size_t instruction,
+        in size_t destination,
+    ) {
+        if (_isAbandoned)
+            return;
         // `auto`: it gets its destination.
         auto waiting = &code.instructions.data[instruction];
         if (waiting.destination != noPlace)
@@ -1415,8 +1469,9 @@ package(snakebite) struct CodeWriter {
 
     // A place in the code: the instructions before it, and their records.
     package(snakebite) struct Position {
-        private size_t _numInstructions;
-        private size_t _numRelocs;
+        // `uint`, as in a guard: the rules copy positions often.
+        private uint _numInstructions;
+        private uint _numRelocs;
 
         private Position opBinary(string op)(in Position other) const
         if (op == "+" || op == "-")
@@ -1428,7 +1483,10 @@ package(snakebite) struct CodeWriter {
     }
 
     package(snakebite) Position position() const @safe @nogc nothrow pure {
-        return Position(numInstructions, code.relocs.length);
+        return Position(
+            cast(uint) numInstructions,
+            cast(uint) code.relocs.length,
+        );
     }
 
     // The code of one part of an expression.

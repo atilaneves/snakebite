@@ -9,9 +9,9 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Node, ParameterUse, SlotUse, Template, TemplateName;
+    AggregateParts, Node, ParameterUse, SlotUse, Template, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
-import snakebite.frontends.syntax.types: aliased;
+import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
 
 // Reads the block of `template_`, or the body of the function that it is.
@@ -81,33 +81,52 @@ package void finish(ref Parser parser) @safe {
 // and the template.
 package void bindLaterNames(
     ref Parser parser,
-    NodeIndex index,
+    in NodeIndex index,
     in NodeIndex end,
     in uint depth,
 ) @safe {
-    // The end of the type whose declaration the node is in, or none.
-    NodeIndex endOfType;
+    bindLaterNames(parser, index, end, depth, /*canRepeat*/ depth != 0);
+}
+
+
+// As above. `canRepeat` is as for `boundUse`.
+private void bindLaterNames(
+    ref Parser parser,
+    NodeIndex index,
+    in NodeIndex end,
+    in uint depth,
+    in bool canRepeat,
+) @safe {
     while (index != end) {
         const node = parser.node(index);
-        if (node.kind == Node.Kind.template_) {
+        const isInner = node.kind == Node.Kind.template_
+            || node.kind == Node.Kind.aggregate
+            || node.kind == Node.Kind.enumType;
+        if (isInner) {
             bindLaterNames(
                 parser,
                 parser.firstChild(index),
                 node.end,
-                depth + 1,
+                depth + isScope(parser, index),
+                /*canRepeat*/ true,
             );
             index = node.end;
             continue;
         }
-        if (node.kind == Node.Kind.aggregate || node.kind == Node.Kind.enumType)
-            endOfType = node.end;
-        if (node.kind == Node.Kind.name || node.kind == Node.Kind.slot) {
-            const canRepeat = depth != 0
-                || (!endOfType.isNone && index.value < endOfType.value);
+        if (node.kind == Node.Kind.name || node.kind == Node.Kind.slot)
             parser.setNode(index, boundUse(parser, index, depth, canRepeat));
-        }
         index = NodeIndex(index.value + 1);
     }
+}
+
+
+// Whether the names that the node at `index` has in it are those of a scope of
+// its own: a template, and the members of some structs.
+private bool isScope(ref Parser parser, in NodeIndex index) @safe {
+    const kind = parser.node(index).kind;
+    return kind == Node.Kind.template_
+        || (kind == Node.Kind.aggregate
+            && !parser.isAbsent(parser.parts!AggregateParts(index).record));
 }
 
 
@@ -123,7 +142,8 @@ private Node boundUse(
 ) @safe {
     const use = parser.node(node);
     const isOther =
-        use.kind == Node.Kind.slot && (!canRepeat || use.slotUse.depth != depth);
+        use.kind == Node.Kind.slot
+            && (!canRepeat || use.slotUse.depth != depth);
     if (isOther)
         return use;
     const identifier = parser.identifierOf(use.name);
@@ -166,7 +186,7 @@ private void delayNames(
 ) @safe {
     while (index != end) {
         const node = parser.node(index);
-        if (node.kind == Node.Kind.template_) {
+        if (isScope(parser, index)) {
             delayNames(
                 parser,
                 parser.firstChild(index),
@@ -186,6 +206,20 @@ private void delayNames(
 }
 
 
+// The nodes from `first` on are now in the template that the text is in, a new
+// one in the template that they were in.
+package void moveInto(ref Parser parser, in NodeIndex first) @safe {
+    foreach (i; first.value .. parser.nextNode.value) {
+        const index = NodeIndex(i);
+        const node = parser.node(index);
+        if (node.kind != Node.Kind.slot)
+            continue;
+        const use = SlotUse(node.slotUse.depth + 1, node.slotUse.slot);
+        parser.setNode(index, useOf(use, node.name));
+    }
+}
+
+
 // Adds the node of a use of `identifier` in a template.
 package void addName(
     ref Parser parser,
@@ -198,24 +232,67 @@ package void addName(
         parser.add(Node.ofLateName(nameIndex), position);
         return;
     }
-    if (name.isNull) {
+    if (name.isNull)
         parser.add(Node.ofName(nameIndex), position);
-        return;
-    }
-    const depth = parser.templatePosition.level - name.get.level;
-    parser.add(useOf(SlotUse(depth, name.get.slot), nameIndex), position);
+    else
+        addUse(parser, name.get, nameIndex, position);
 }
+
+
+// Adds the node of a use of `name`, which is the name at `nameIndex`.
+private void addUse(
+    ref Parser parser,
+    in TemplateName name,
+    in NameIndex nameIndex,
+    in uint position,
+) @safe {
+    const depth = parser.templatePosition.level - name.level;
+    // `auto`: it gets what is known of the name.
+    auto node = useOf(SlotUse(depth, name.slot), nameIndex);
+    node.assigns = depth != 0 || name.kind != TemplateName.Kind.variable;
+    parser.add(node, position);
+}
+
+
+// Adds the node of the `this` at the position, a parameter that the text does
+// not declare. A function literal and a mixin of statements use the one of the
+// function around them.
+package void addThis(ref Parser parser) @safe {
+    bool isPart(in TemplateIndex template_) {
+        const form = parser.template_(template_).form;
+        return form == Template.Form.literal
+            || form == Template.Form.mixedStatements;
+    }
+
+    // `auto`: it goes out to the function.
+    auto template_ = parser.templatePosition.template_;
+    while (!template_.isNone && isPart(template_))
+        template_ = parser.template_(template_).outer;
+    const name = parser.templateNameOf(thisIdentifier);
+    const isInFunction = !template_.isNone && !name.isNull
+        && parser.template_(template_).level == name.get.level;
+    if (!isInFunction)
+        parser.missing("`this` in this place");
+    // No mixin can declare it.
+    const nameIndex = parser.nameOf(thisIdentifier);
+    addUse(parser, name.get, nameIndex, parser.token.start);
+    parser.advance;
+}
+
+
+package enum thisIdentifier = IdentifierNumber(Keyword.this_);
 
 
 // The slot of `identifier`, which the text declares at the position. Two
 // declarations of one name are in two branches of a `static if`, so they can
-// have one slot.
+// have one slot. `kindInFunction` is the kind of the name in a function.
 package MemberSlot declaredSlot(
     ref Parser parser,
     in IdentifierNumber identifier,
+    in TemplateName.Kind kindInFunction = TemplateName.Kind.other,
 ) @safe {
     if (parser.templatePosition.isFunction)
-        return slotInFunction(parser, identifier);
+        return slotInFunction(parser, identifier, kindInFunction);
     const own = parser.ownSlotOf(identifier);
     if (!own.isNone) {
         // In the block it hides the parameter.
@@ -244,8 +321,9 @@ package MemberSlot declaredSlot(
 private MemberSlot slotInFunction(
     ref Parser parser,
     in IdentifierNumber identifier,
+    in TemplateName.Kind kindOfName,
 ) @safe {
-    const kind = kindHere(parser);
+    const kind = kindHere(parser, kindOfName);
     const around = parser.templateNameOf(identifier);
     if (around.isNull || around.get.level != parser.templatePosition.level)
         return newSlot(parser, identifier, kind);
@@ -264,11 +342,13 @@ private MemberSlot slotInFunction(
 }
 
 
-// The kind of a name that a declaration at the position declares.
-private TemplateName.Kind kindHere(in ref Parser parser) @safe {
-    return parser.isConditional
-        ? TemplateName.Kind.conditional
-        : TemplateName.Kind.other;
+// The kind of a name that a declaration at the position declares, which is
+// `kind` when each instance has the declaration.
+private TemplateName.Kind kindHere(
+    in ref Parser parser,
+    in TemplateName.Kind kind = TemplateName.Kind.other,
+) @safe {
+    return parser.isConditional ? TemplateName.Kind.conditional : kind;
 }
 
 
@@ -412,9 +492,10 @@ package TemplateIndex templateDeclaration(
             parser.missing("a function whose type is `enum`");
         parser.expect(Token.Kind.assign);
         record.value = parser.nextNode;
-        if (form == Template.Form.alias_)
+        if (form == Template.Form.alias_) {
+            checkQualifiers(parser);
             parser.aliased;
-        else
+        } else
             parser.wholeAssignment;
         endOfDeclaration(parser);
     }
@@ -550,10 +631,12 @@ private ParameterUse parameter(alias slotOf)(
 
     const identifier = parser.identifier;
     use.slot = slotOf(parser, identifier);
-    // Only a parameter with a name alone can be a sequence.
-    if (use.kind == ParameterUse.Kind.type
-            && parser.accept(Token.Kind.ellipsis))
+    if (parser.accept(Token.Kind.ellipsis)) {
+        // `alias a...` and `int a...` are no parameters.
+        if (use.kind != ParameterUse.Kind.type)
+            parser.fail;
         use.kind = ParameterUse.Kind.sequence;
+    }
     if (use.kind != ParameterUse.Kind.sequence
             && parser.accept(Token.Kind.colon))
         specialisation(parser, use.kind);

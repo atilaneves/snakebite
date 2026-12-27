@@ -80,23 +80,31 @@ package Value heldBefore(Reading)(
 
 
 // Whether the program can show which of the expressions at `first` and `later`
-// runs first. The code uses a variable and a number where they are.
+// runs first. The code uses a variable and a number where they are, but the
+// name of a variable can mean a function in a `with`.
 package bool isOrderSeen(Reading)(
     ref Reading reading,
     in NodeIndex first,
     in NodeIndex later,
 ) {
     const kind = reading.node(unmixed(reading, first)).kind;
+    const isCode = kind != Node.Kind.integer
+        && (!kind.isOwnName || meansFunction(reading, first));
+    return isCode && canBeSeen(reading, later);
+}
+
+
+// Whether the program can show that the code of the expression at `node` runs.
+package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
     return Reading.hasCode
-        && !kind.isOwnName && kind != Node.Kind.integer
-        && (canAssign(reading, later)
-            || canStop(reading, later, Division.inOrder));
+        && (canAssign(reading, node)
+            || canStop(reading, node, Division.inOrder));
 }
 
 
 // Whether a node of the kind `kind` is a name that can be a variable of the
 // function.
-package bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
+private bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
     return kind == Node.Kind.slot || kind == Node.Kind.lateName;
 }
 
@@ -172,7 +180,9 @@ package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
 package bool isStorage(Reading)(ref Reading reading, in NodeIndex written) {
     const node = unmixed(reading, written);
     switch (reading.node(node).kind) with (Node.Kind) {
-        case slot, lateName, dereference:
+        case slot, lateName:
+            return !meansFunction(reading, node);
+        case dereference:
             return true;
         case index:
             return isStorage(reading, reading.firstChild(node));
@@ -218,18 +228,65 @@ package Value placedBefore(Reading)(
 }
 
 
+// The operand `value`, whose place counts, for use after any other code.
+package Value withOwnPlace(Reading)(ref Reading reading, in Value value) {
+    return value.access == Access.behindVariable
+        ? withOwnAddress(reading, value)
+        : reading.settled(value);
+}
+
+
 // Whether the code of the expression at `node` can change a variable.
 package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
     const node = unmixed(reading, written);
     if (reading.isInvalid)
         return false;
     const item = reading.node(node);
-    if (!item.assigns)
+    // In a `with`, the name of a variable can mean a function too.
+    if (!item.assigns && !reading.elaboration.isInWith)
         return false;
-    if (item.kind == Node.Kind.dot)
-        return partType(reading, node).isNull;
-    // The parts of an operator say it for the operator.
-    return !item.isOperator || anyChild!canAssign(reading, node);
+    if (isName(item.kind))
+        return meansFunction(reading, node);
+    final switch (item.kind) with (Node.Kind) {
+        // An instance can be a call with no parentheses.
+        case assign, prefixStep, postfixStep, call, instance, missing:
+            return true;
+        case dot:
+            return partType(reading, node).isNull;
+        // Nothing of these runs here.
+        case basicType, qualified, pointer, typeof_, vector, is_, traits,
+                functionLiteral, obsoleteType, integer, boolean, null_,
+                otherLiteral, string_, dollar:
+            return false;
+        // The parts of another expression say it for the expression.
+        case slot, name, moduleScope, binary, unary, conditional, cast_,
+                andAnd, orOr, not, addressOf, dereference, index, slice, comma,
+                arrayLiteral, namedArgument, lateName, mixedPart:
+        // None of these is an expression.
+        case parameter, absent, break_, continue_, variable, uninitialized,
+                compound, if_, while_, do_, for_, with_, return_, plainName,
+                typeKeyword, templateRecord, importedName, fullImport, message,
+                foreachForm, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_, expansion,
+                templateMixin:
+        case Node.Kind.expression:
+            return anyChild!canAssign(reading, node);
+    }
+}
+
+
+private bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
+    return kind.isOwnName || kind == Node.Kind.name;
+}
+
+
+// Whether the name at `node` means a function, which the name alone calls.
+private bool meansFunction(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
+    return meaning.isFunction || meaning.isSymbol;
 }
 
 
@@ -248,7 +305,10 @@ private bool canStop(Reading)(
         return false;
     }
 
-    final switch (reading.node(node).kind) with (Node.Kind) {
+    const kind = reading.node(node).kind;
+    if (isName(kind))
+        return meansFunction(reading, node);
+    final switch (kind) with (Node.Kind) {
         case mixedPart:
             return readPart!canStop(
                 reading,
@@ -256,7 +316,7 @@ private bool canStop(Reading)(
                 /*invalid*/ false,
                 division,
             );
-        case integer, boolean, null_, otherLiteral, string_, slot, dollar,
+        case integer, boolean, null_, otherLiteral, string_, dollar,
                 basicType:
             return false;
         case binary, assign:
@@ -268,16 +328,17 @@ private bool canStop(Reading)(
         case dot:
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
-        case name, lateName, moduleScope, instance, index, slice, call, comma,
-                functionLiteral, missing, arrayLiteral, is_, traits,
-                obsoleteType, qualified, pointer, typeof_, vector:
+        case slot, name, lateName, moduleScope, instance, index, slice, call,
+                comma, functionLiteral, missing, arrayLiteral, is_, traits,
+                obsoleteType, qualified, pointer, typeof_, vector,
+                namedArgument:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, return_, plainName,
-                typeKeyword, templateRecord, importedName, foreachForm,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, expansion,
+                compound, if_, while_, do_, for_, with_, return_, plainName,
+                typeKeyword, templateRecord, importedName, fullImport, message,
+                foreachForm, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_, expansion,
                 templateMixin:
         case Node.Kind.expression:
             return true;
@@ -326,7 +387,7 @@ private Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex written,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldNamed;
+    import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.syntax.identifiers: Identifiers;
 
@@ -338,6 +399,8 @@ private Nullable!Type partType(Reading)(
     const kind = reading.node(node).kind;
     if (kind.isOwnName) {
         const meaning = meaningOf(*elaboration, reading.source, node);
+        if (meaning.isField)
+            return Nullable!Type(elaboration.field(meaning.field).type);
         return meaning.isLocal
             ? Nullable!Type(elaboration.locals[meaning.local].type)
             : Nullable!Type.init;
@@ -355,10 +418,11 @@ private Nullable!Type partType(Reading)(
     const name = reading.source.identifierAt(parts.name);
     const holderKind = elaboration.kindOf(holder);
     if (holderKind.isAggregate) {
-        const field = fieldNamed(*elaboration, holder, name);
-        return field.isNone
-            ? Nullable!Type.init
-            : Nullable!Type(elaboration.field(field).type);
+        const member =
+            memberOf(*elaboration, holder, name, reading.source, node);
+        return member.isField
+            ? Nullable!Type(elaboration.field(member.field).type)
+            : Nullable!Type.init;
     }
     const isArray = holderKind == TypeTable.Kind.dynamicArray
         || holderKind == TypeTable.Kind.staticArray;

@@ -20,13 +20,17 @@ package(snakebite.frontends) alias InstanceIndex = Number!"instance";
 package(snakebite.frontends) alias FunctionIndex = Number!"function";
 
 
+// The place of a field in `Elaboration.fields`. The fields of an aggregate
+// follow each other there.
+package alias FieldIndex = Number!"field";
+
+
 // The place in `Elaboration` of a parameter or a variable of a function.
 package alias LocalIndex = Number!"local";
 
 
-// The place of a field in `Elaboration.fields`. The fields of an aggregate
-// follow each other there.
-package alias FieldIndex = Number!"field";
+// The place in `Elaboration` of the value of a default argument.
+package alias DefaultIndex = Number!"default";
 
 
 // What a name or an expression stands for: see `Kind`. Two meanings are the
@@ -62,6 +66,7 @@ package(snakebite.frontends) struct Meaning {
         invalid,
         open,
         inProgress,
+        ended,
     }
 
     private enum uint numIndexBits = 28;
@@ -85,6 +90,8 @@ package(snakebite.frontends) struct Meaning {
     package enum Meaning open = Meaning(Kind.none, Absence.open);
     // The meaning is not known before something that asks for it ends.
     package enum Meaning inProgress = Meaning(Kind.none, Absence.inProgress);
+    // A parameter or a variable of a function that the rules read before.
+    package enum Meaning ended = Meaning(Kind.none, Absence.ended);
 
     package this(in Type type) @safe @nogc nothrow pure {
         this(Kind.type, type.number);
@@ -150,7 +157,7 @@ package(snakebite.frontends) struct Meaning {
 
     package this(
         in FieldIndex field,
-        in Qualifiers qualifiers,
+        in Qualifiers qualifiers = Qualifiers.none,
     ) @safe @nogc nothrow pure {
         this(Kind.field, field.value << numQualifierBits | qualifiers);
     }
@@ -178,7 +185,7 @@ package(snakebite.frontends) struct Meaning {
         return kind == Kind.field;
     }
 
-    package auto field() const @safe @nogc nothrow pure
+    package FieldIndex field() const @safe @nogc nothrow pure
     in (isField)
     {
         return FieldIndex(index >> numQualifierBits);

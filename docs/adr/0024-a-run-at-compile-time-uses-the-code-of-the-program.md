@@ -43,6 +43,17 @@ address into a variable is **by object**: dmd keeps the value in it.
 8. The place of a static array in a struct or in another array is fixed, because
    the layout is that of native code. When such an array gets the array of a
    variable, the array moves there, and the variables that had it find it there.
+9. In a run, a function that gives a struct or a static array has a variable of
+   its own for it, and the caller gets the value when the call ends. Native code
+   writes the result directly to the place of the caller, so the caller could
+   see a result that is not complete. In dmd it cannot.
+10. In a run, the address that a function takes of its `this` has a mark. dmd
+    takes that address for one of the value and not of the variable: it is not
+    equal to `&s`, and dmd refuses to give `s` a new value through it. Reads,
+    and writes to fields, go to the variable.
+11. dmd destroys a value that no variable has only in code for a program that
+    runs. A run thus skips that destructor call, and it does the postblits and
+    the other destructor calls.
 
 ## Where a run stops for now
 
@@ -75,6 +86,11 @@ runs when the program does.
   addresses.
 - A comparison of two pointers to fields that have equal values. dmd says that
   the pointers are equal, also when the fields are of two variables.
+- A comparison of the address of a `this` that is a field with a pointer to that
+  field. dmd says that they are equal.
+- A second value in a temporary while the program has an address in the first
+  one. In dmd each value has storage of its own.
+- A struct in a function that uses variables of that function.
 - The value of an assignment to the elements of a slice that is a variable. In
   dmd the value is new elements, and not those of the variable.
 

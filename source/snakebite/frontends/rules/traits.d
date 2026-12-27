@@ -92,13 +92,18 @@ package Meaning traitsMeaning(Lookup)(
                 node,
                 arguments,
             );
-        // No function that the rules have is a member of a class, and the
-        // parser stops at `@disable`.
+        // No function that the rules have is a member of a class.
         case isAbstractFunction_.value, isFinalFunction_.value,
                 isOverrideFunction_.value, isVirtualFunction_.value,
-                isVirtualMethod_.value, isDisabled_.value: {
+                isVirtualMethod_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             return meaning.isValid ? Meaning.ofBool(false) : meaning;
+        }
+        case isDisabled_.value: {
+            const meaning = onlyOf(elaboration, scope_, arguments);
+            return meaning.isValid
+                ? Meaning.ofBool(isDisabled(elaboration, meaning))
+                : meaning;
         }
         case isLazy_.value, isOut_.value, isRef_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
@@ -125,21 +130,46 @@ package Meaning traitsMeaning(Lookup)(
                 isNested(elaboration, scope_, node, meaning),
             );
         }
-        case isCopyable_.value, isPOD_.value: {
-            const type = onlyTypeOf(elaboration, scope_, arguments);
-            if (type.isNull)
-                return Meaning.invalid;
-            demandMembers(elaboration, type.get);
-            return Meaning.ofBool(true);
-        }
-        case hasCopyConstructor_.value, hasPostblit_.value,
-                needsDestruction_.value: {
-            const type = onlyTypeOf(elaboration, scope_, arguments);
-            if (type.isNull)
-                return Meaning.invalid;
-            demandMembers(elaboration, type.get);
-            return Meaning.ofBool(false);
-        }
+        case isCopyable_.value:
+            return lifetime(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+                Lifetime.copy,
+            );
+        case isPOD_.value:
+            return lifetime(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+                Lifetime.plain,
+            );
+        case hasCopyConstructor_.value:
+            return lifetime(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+                Lifetime.copyConstructor,
+            );
+        case hasPostblit_.value:
+            return lifetime(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+                Lifetime.postblit,
+            );
+        case needsDestruction_.value:
+            return lifetime(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+                Lifetime.destruction,
+            );
         case getAttributes_.value:
             return attributes(elaboration, scope_, node, arguments);
         case isZeroInit_.value: {
@@ -164,17 +194,19 @@ private Meaning compiles(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.checking: checkedMeaning;
+    import snakebite.frontends.rules.checking: checkedMeaning, uncalledMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    const inside = scope_.reading(Reads.all);
+    const inside = scope_.reading(Reads.all).inTest;
     foreach (written; arguments.save) {
         const argument = unmixed(elaboration, inside, written);
         if (argument.isNone)
             return Meaning.ofBool(false);
+        if (uncalledMeaning(elaboration, inside, argument) != Meaning.unset)
+            continue;
         // The operands need no value that is known at compile time.
         const isLogical = scope_.node(argument).isLogical;
         const meaning = isLogical
@@ -236,23 +268,53 @@ private Nullable!Type onlyTypeOf(Lookup)(
 }
 
 
-// Stops when a value of `type` has a struct or a union in it with a member
-// that is not a field: such a member can say how to copy or to destroy it.
-private void demandMembers(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    import snakebite.frontends.rules.aggregates: demandFields;
-    import snakebite.frontends.rules.layouts: innermost;
+// What dmd does to copy or to destroy a value.
+private enum Lifetime {
+    destruction,
+    postblit,
+    copyConstructor,
+    copy,
+    plain,
+}
 
-    // `auto`: a loop changes it.
-    auto inner = innermost(elaboration.types, type);
-    while (elaboration.kindOf(inner) == TypeTable.Kind.enum_)
-        inner = innermost(elaboration.types, elaboration.nextOf(inner));
-    if (!elaboration.kindOf(inner).isAggregate)
-        return;
-    foreach (index; demandFields(elaboration, inner).indices)
-        demandMembers(elaboration, elaboration.field(index).type);
+
+// Whether D has `asked` for a value of the type that is the one argument.
+private Meaning lifetime(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Children arguments,
+    in Lifetime asked,
+) {
+    import snakebite.frontends.rules.aggregates: hasDisabledPostblit, isPlain;
+    import snakebite.frontends.rules.completeness: demandDeclared;
+    import snakebite.frontends.rules.layouts:
+        aggregateIn, isOfFunctions, missingFor;
+
+    const type = onlyTypeOf(elaboration, scope_, arguments);
+    if (type.isNull)
+        return Meaning.invalid;
+    demandDeclared(elaboration, scope_, node, type.get);
+    const isSimple = isPlain(elaboration, type.get);
+    if (!isSimple && !isOfFunctions(elaboration, type.get))
+        scope_.notImplemented(node, missingFor(elaboration, type.get));
+    final switch (asked) with (Lifetime) {
+        case destruction:
+            return Meaning.ofBool(!isSimple
+                && aggregateIn(elaboration, type.get).hasDestructor);
+        case postblit:
+            return Meaning.ofBool(!isSimple
+                && aggregateIn(elaboration, type.get).hasPostblit);
+        // The functions have no value of a type with one.
+        case copyConstructor:
+            return Meaning.ofBool(false);
+        case copy:
+            return Meaning.ofBool(
+                isSimple || !hasDisabledPostblit(elaboration, type.get),
+            );
+        case plain:
+            return Meaning.ofBool(isSimple);
+    }
 }
 
 
@@ -290,6 +352,27 @@ private bool isFunction(Lookup)(
     const symbol = elaboration.symbolOf(meaning);
     return elaboration.scopeOf(symbol.module_).template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether the source declares the function `meaning` with `@disable`. For a
+// name with overloads D asks about the first one, and a template is no
+// function.
+private bool isDisabled(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    if (meaning.isFunction) {
+        const instance = elaboration.functionAt(meaning.function_).instance;
+        return elaboration.templateOf(instance).attributes.isDisabled;
+    }
+    if (!meaning.isSymbol)
+        return false;
+    const symbol = elaboration.symbolOf(meaning);
+    const template_ = &elaboration.scopeOf(symbol.module_)
+        .template_(symbol.template_);
+    return template_.form == Template.Form.function_
+        && template_.attributes.isDisabled;
 }
 
 

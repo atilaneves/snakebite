@@ -189,6 +189,11 @@ private struct Skimmer {
                 advance;
                 if (token == template_)
                     return named(own, start);
+                const isText = token == Token.Kind.parenOpen;
+                skipOptionalParentheses;
+                // The text can be the type of a function or a variable.
+                if (isText && token != Token.Kind.semicolon)
+                    return functionOrVariables(own, functionStart);
                 hideNames;
                 return skipTo(Token.Kind.semicolon);
             case template_, struct_, class_, union_, interface_:
@@ -469,7 +474,7 @@ private struct Skimmer {
         const name = token;
         advance;
         if (name.isName) with (Token.Kind) switch (token.kind) {
-            case assign, parenOpen:
+            case assign:
                 declareName(context, name.identifier, start);
                 return skipTo(semicolon);
             case braceOpen, colon, semicolon:
@@ -477,7 +482,8 @@ private struct Skimmer {
                 return skipToBlock;
             default:
         }
-        // `enum Type name = value;`
+        // `enum Type name = value;`, `enum name(T) = value;` or
+        // `enum name() { }`, which is a function.
         backTo(name);
         functionOrVariables(context, start);
     }

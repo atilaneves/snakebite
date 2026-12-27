@@ -69,9 +69,14 @@ private Nullable!NamedConstant namedAt(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.rules.withs: memberOfWith;
+
     const item = scope_.node(node);
     if (item.isOperator)
         return NamedConstant.nothing.nullable;
+    if (memberOfWith(elaboration, scope_, node) != Meaning.unset)
+        return Nullable!NamedConstant.init;
     // Another expression that has a value can name something.
     final switch (item.kind) with (Node.Kind) {
         case integer, boolean, null_, is_, traits:
@@ -86,16 +91,16 @@ private Nullable!NamedConstant namedAt(Lookup)(
             return namedByInstance(elaboration, scope_, node);
         case basicType, parameter, absent, break_, continue_, plainName,
                 otherLiteral, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                missing, variable, uninitialized, compound, expression, if_,
-                while_, do_, for_, return_, comma, assign, conditional, andAnd,
-                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, dot, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixedPart, expansion,
-                templateMixin:
+                templateRecord, importedName, functionLiteral, fullImport,
+                message, foreachForm, missing, variable, uninitialized,
+                compound, expression, if_, while_, do_, for_, return_, comma,
+                assign, conditional, andAnd, with_, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                dot, index, slice, arrayLiteral, namedArgument, qualified,
+                pointer, typeof_, vector, alias_, enumConstant, enumType,
+                enumMember, aggregate, field, template_, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                lateName, mixedPart, expansion, templateMixin:
             return Nullable!NamedConstant.init;
     }
 }
@@ -186,7 +191,7 @@ private Nullable!NamedConstant namedByInstance(Lookup)(
             return NamedConstant(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
-        case functionTemplate, function_, literal, mixinTemplate,
+        case functionTemplate, function_, literal, members, mixinTemplate,
                 mixedStatements, mixedDeclarations:
             return Nullable!NamedConstant.init;
         case block, struct_, union_:

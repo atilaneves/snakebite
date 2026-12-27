@@ -25,13 +25,42 @@ package Meaning slotMeaning(Lookup)(
 ) {
     const use = scope_.node(node).slotUse;
     const meaning = elaboration.meaningOfUse(scope_, use);
+    // The function around a struct is not there when a function of the struct
+    // runs.
+    if (meaning.isLocal && use.depth != 0) {
+        const owner = elaboration.ownerOf(scope_, use);
+        if (isInStruct(elaboration, scope_, owner))
+            scope_.notImplemented(node, variableInStruct);
+    }
     if (meaning.isValid)
         return meaning;
     if (meaning == Meaning.inProgress)
         scope_.notImplemented(node, orderOfAnalysis);
+    // The rules read the functions of a struct after the function around it.
+    if (meaning == Meaning.ended)
+        scope_.notImplemented(node, variableInStruct);
     return meaning == Meaning.unset
         ? laterMeaning(elaboration, scope_, use, node)
         : meaning;
+}
+
+
+private enum variableInStruct = "a variable of a function in a struct";
+
+
+// Whether a struct is between the instance of `scope_` and `outer`, an instance
+// around it.
+private bool isInStruct(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in InstanceIndex outer,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex instance = scope_.instance;
+    for (; instance != outer; instance = elaboration.instance(instance).outer)
+        if (elaboration.templateOf(instance).hasMembers)
+            return true;
+    return false;
 }
 
 
@@ -93,6 +122,10 @@ private Meaning meaningOutside(Lookup)(
             position,
         );
         if (meaning != Meaning.unset) {
+            const isOutside = meaning.isLocal
+                && isInStruct(elaboration, scope_, place.instance);
+            if (isOutside)
+                scope_.notImplemented(node, variableInStruct);
             if (!isReadLater(elaboration, scope_, node, innermost, outer))
                 checkOrder(elaboration, outer, identifier, position);
             return meaning;
@@ -198,7 +231,7 @@ private bool isAfterDeclarations(
 
     const template_ = scope_.template_(index);
     final switch (template_.form) with (Template.Form) {
-        case literal, mixedStatements, mixedDeclarations:
+        case literal, members, mixedStatements, mixedDeclarations:
             return isInsideLater;
         case function_:
             return !template_.block.isNone
@@ -412,6 +445,9 @@ private Meaning namedMeaning(Lookup)(
         if (hiding != Meaning.unset)
             return hiding;
         const known = elaboration.meaningIn(scope_, name.slot);
+        // `position` can be after the text of a mixin, so it has no line.
+        if (known == Meaning.ended)
+            scope_.notImplementedAt(name.start, variableInStruct);
         const meaning = known == Meaning.unset
             ? demandMember(elaboration, scope_, name.slot)
             : known;
@@ -510,6 +546,7 @@ package Meaning moduleMeaningAt(Lookup)(
         scope_.notImplementedAt(position, orderOfAnalysis);
     if (known != Meaning.unset)
         return known;
+    elaboration.checkStackAt(scope_, position);
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const meaning = found(elaboration, scope_, name, position);
     // The text after a mixin can use the names that this declares. A name that

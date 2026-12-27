@@ -50,16 +50,15 @@ package bool isMerged(
         case name, parameter, integer, boolean, absent, break_, continue_, slot,
                 plainName, null_, otherLiteral, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, missing, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, arrayLiteral, typeof_, vector, is_, traits,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, lateName, mixedPart,
-                expansion,
-                templateMixin:
+                fullImport, message, foreachForm, namedArgument, with_, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, moduleScope, dot, instance, arrayLiteral, typeof_,
+                vector, is_, traits, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_, lateName,
+                mixedPart, expansion, templateMixin:
             return false;
     }
 }
@@ -130,16 +129,15 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
         case name, parameter, integer, boolean, absent, break_, continue_, slot,
                 plainName, null_, otherLiteral, string_, dollar, obsoleteType,
                 typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, missing, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, arrayLiteral, typeof_, vector, is_, traits,
-                alias_, enumConstant, enumType, enumMember, aggregate, field,
-                template_, templateParameter, aliasAssign, staticIf,
-                staticForeach, staticAssert, assert_, lateName, mixedPart,
-                expansion,
-                templateMixin:
+                fullImport, message, foreachForm, namedArgument, with_, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, return_, comma, assign, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, moduleScope, dot, instance, arrayLiteral, typeof_,
+                vector, is_, traits, alias_, enumConstant, enumType, enumMember,
+                aggregate, field, template_, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_, lateName,
+                mixedPart, expansion, templateMixin:
             return false;
     }
 }
@@ -178,16 +176,16 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
             case basicType, name, parameter, integer, boolean, absent, break_,
                     continue_, slot, plainName, null_, otherLiteral, string_,
                     dollar, obsoleteType, typeKeyword, templateRecord,
-                    importedName, functionLiteral, foreachForm, missing,
-                    variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, return_, comma, assign, conditional, andAnd,
-                    orOr, binary, unary, not, prefixStep, postfixStep, cast_,
-                    call, addressOf, dereference, moduleScope, dot, instance,
-                    arrayLiteral, typeof_, vector, is_, traits, alias_,
-                    enumConstant, enumType, enumMember, aggregate, field,
-                    template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, lateName, mixedPart,
-                    expansion,
+                    importedName, functionLiteral, fullImport, message,
+                    foreachForm, namedArgument, with_, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    return_, comma, assign, conditional, andAnd, orOr, binary,
+                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, moduleScope, dot, instance, arrayLiteral,
+                    typeof_, vector, is_, traits, alias_, enumConstant,
+                    enumType, enumMember, aggregate, field, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, lateName, mixedPart, expansion,
                     templateMixin:
                 return;
         }

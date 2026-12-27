@@ -326,6 +326,10 @@ package void storeTexts(Reading)(
     const kind = elaboration.kindOf(type);
     void storePart(in Type part, in size_t start) {
         const facts = reading.factsOf(part);
+        const canHaveText = !part.isBasic
+            && (facts.isDynamicArray || facts.canHoldAddress);
+        if (!canHaveText)
+            return;
         storeTexts(
             reading,
             part,
@@ -347,11 +351,9 @@ package void storeTexts(Reading)(
         }
         case staticArray: {
             const element = elaboration.nextOf(type);
-            const facts = reading.factsOf(element);
-            if (!element.isBasic
-                    && (facts.isDynamicArray || facts.canHoldAddress))
-                foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
-                    storePart(element, i * facts.size);
+            const size = reading.factsOf(element).size;
+            foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
+                storePart(element, i * size);
             return;
         }
         case struct_, union_:
