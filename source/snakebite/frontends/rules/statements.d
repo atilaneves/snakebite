@@ -136,7 +136,7 @@ package struct Flow {
             write;
         else if (throwing.isNull)
             reading.uncoded(&write);
-        else
+        else if (throwing.get != Finding.kept)
             reading.addThrow(throwing.get);
         const canThrow = reading.hasThrowSince(start);
         if (isProtected) {
