@@ -1263,6 +1263,16 @@ private Entity memberAt(Reading)(
             node,
             "the length of an array literal with a side effect",
         );
+    if (name == Identifiers.WellKnown.length_) {
+        const length =
+            constantLength(reading, value, named.base, baseNode);
+        if (reading.isInvalid)
+            return Entity(Value.init);
+        if (!length.isNull) {
+            reading.discardSince(start);
+            return Entity(Value.ofConstant(length.get, BasicType.ulong_));
+        }
+    }
     if (elaboration.kindOf(value.type) == TypeTable.Kind.enum_) {
         const values = elaboration.valuesOf(value.type);
         if (isProperty(reading, value.reinterpreted(values), name, node))
@@ -1290,6 +1300,40 @@ private Entity memberAt(Reading)(
         functionFor(reading, named.nameNode),
         Nullable!Value(value),
     ));
+}
+
+
+// The length of `array`, the value at `node`, when D takes it for a constant,
+// or null when the type or the text of the array says it. `named` is the same expression in the source, which
+// can be a mixin.
+private Nullable!size_t constantLength(Reading)(
+    ref Reading reading,
+    in Value array,
+    in NodeIndex named,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.variables: numElementsOf;
+    import snakebite.frontends.syntax.representation: CastParts;
+    import std.range: walkLength;
+
+    if (reading.node(node).kind == Node.Kind.arrayLiteral)
+        return Nullable!size_t(reading.children(node).walkLength);
+    // Not `auto`, which is `const` here: it goes to what the casts are of.
+    NodeIndex inner = node;
+    while (reading.node(inner).kind == Node.Kind.cast_)
+        inner = unmixed(reading, reading.parts!CastParts(inner).operand);
+    if (inner != node && reading.node(inner).kind == Node.Kind.arrayLiteral)
+        reading.notImplemented(node, "the length of a cast of a literal");
+    if (array.isConstant && !array.isText && isSliceValue(reading, array))
+        return Nullable!size_t(0);
+    const last = reading.namedConstant;
+    const isLast = !last.node.isNone && last.node == named;
+    const isSlice = isLast && reading.elaboration.kindOf(
+        reading.elaboration.variableAt(last.variable).type,
+    ) == TypeTable.Kind.dynamicArray;
+    return isSlice
+        ? numElementsOf(reading, last.variable, node)
+        : Nullable!size_t.init;
 }
 
 

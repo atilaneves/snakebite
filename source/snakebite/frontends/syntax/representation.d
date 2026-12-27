@@ -1464,6 +1464,8 @@ package(snakebite.frontends) struct VariableRecord {
     // Whether all threads have one storage of it, although its type does not
     // say so.
     package(snakebite.frontends) bool isGshared;
+    // Whether the source says `static`, there or around it.
+    package(snakebite.frontends) bool isStatic;
     // Whether it has `extern` with no language: another object has it.
     package(snakebite.frontends) bool isExtern;
     // Whether its value is `void`.

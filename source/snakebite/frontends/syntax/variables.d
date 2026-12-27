@@ -75,6 +75,7 @@ private void variable(
         return;
     const VariableRecord record = {
         isGshared: attributes.isGshared,
+        isStatic: attributes.isStatic,
         isExtern: attributes.isExtern,
         linkage: attributes.linkage,
         symbolName: attributes.symbolName,

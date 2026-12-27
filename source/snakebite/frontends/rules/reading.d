@@ -9,7 +9,8 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
 import snakebite.frontends.rules.jumps: Visible;
 import snakebite.frontends.rules.lifetimes: Live;
-import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, LocalIndex, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
@@ -22,6 +23,13 @@ import snakebite.backends.bytecode.vm: AddressOf;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
+
+
+// The variable that the expression at `node` names.
+package struct NamedVariable {
+    package VariableIndex variable;
+    package NodeIndex node;
+}
 
 
 // A use `S(a, b).f` of a field of a literal. dmd takes the field for its value
@@ -279,6 +287,8 @@ package struct Reading(Lookup, Writer) {
     package uint numConditional;
     // The last such use.
     package FieldOfLiteral fieldOfLiteral;
+    // The last name of a variable whose length D takes for a constant.
+    package NamedVariable namedConstant;
     // The last operand of `&`.
     package NodeIndex addressed;
     // The last `?:` whose constant arms lose something when code stores them.

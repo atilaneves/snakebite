@@ -8,6 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue, VariableIndex;
+import snakebite.frontends.rules.reading: NamedVariable;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
@@ -17,6 +18,7 @@ import snakebite.frontends.syntax.representation:
     BasicType, isNumberOrVoid, Node, Qualifiers, StaticVariableParts,
     VariableRecord;
 import snakebite.native.address: Address;
+import std.typecons: Nullable;
 
 
 // A variable that is not in the frame of a function: one of a module, or a
@@ -417,6 +419,9 @@ package Value storedVariable(Reading)(
 
     const variable = reading.elaboration.variableAt(index);
     noteUse(reading, variable);
+    if (variable.record.isStatic
+            && (variable.type.qualifiers & Qualifiers.immutable_))
+        reading.namedConstant = NamedVariable(index, node);
     const place = reading.reserveTemporary(TypeFacts.pointer);
     // `auto`: it gets the access.
     auto value =
@@ -435,6 +440,42 @@ package Value storedVariable(Reading)(
             reading.loadFixedAddress(place, address);
     }
     return value;
+}
+
+
+// The number of elements of the slice that the `static immutable` variable at
+// `index` gets, or null when the source gives it none. D takes the length of
+// such a variable for a constant (`visitArrayLength` in `optimize.d` of dmd).
+package Nullable!size_t numElementsOf(Reading)(
+    ref Reading reading,
+    in VariableIndex index,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import std.range: walkLength;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const variable = elaboration.variableAt(index);
+    if (variable.record.isExtern || !hasInitializer(*elaboration, variable))
+        return Nullable!size_t.init;
+    if (!demandInitial(*elaboration, index)) {
+        reading.invalid;
+        return Nullable!size_t.init;
+    }
+    const initial = elaboration.variableAt(index).initial;
+    if (initial == Meaning.unset) {
+        const scope_ = elaboration.scopeOf(variable);
+        const parts = scope_.parts!StaticVariableParts(variable.node);
+        return Nullable!size_t(scope_.children(parts.initializer).walkLength);
+    }
+    const value = valueOfTyped(elaboration.valueOf(initial));
+    if (value.isText)
+        return Nullable!size_t(reading.lengthOfText(value));
+    if (!value.isConstant)
+        reading.notImplemented(node, "the length of this variable");
+    // The one constant that is a slice and no string is `null`.
+    return Nullable!size_t(0);
 }
 
 
