@@ -40,6 +40,25 @@ package bool isInConstructor(Reading)(ref Reading reading) {
 }
 
 
+// Whether the function is a constructor that dmd gives a `catch`, which
+// destroys the fields when an exception comes (the constructors in
+// `semantic3.d`).
+package bool hasCatchForFields(Reading)(ref Reading reading) {
+    import snakebite.frontends.rules.lifetimes: isDestroyed;
+    import std.algorithm.searching: any;
+
+    if (!reading.isOfConstructor || reading.promises.isNothrow)
+        return false;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const type = elaboration
+        .parametersOf(elaboration.functionAt(reading.function_))[0].type;
+    return elaboration.aggregateOf(type).indices.any!(
+        index => isDestroyed(reading, elaboration.field(index).type),
+    );
+}
+
+
 // The field of `this` that an expression in a constructor changes as a whole or
 // in a part.
 private struct Changed {

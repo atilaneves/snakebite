@@ -186,6 +186,7 @@ package(snakebite.frontends) struct Scope {
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `arguments(numArguments)`: storage for the arguments of a call;
+//   `throwableInfo`: the class information of `Throwable`;
 //   `planOf(hook)`: how to call a hook of druntime;
 //   `planOf(signature, symbol, declaredBy)`: how to call the compiled function
 //     that the linker knows as `symbol`; `declaredBy` is for a message;
@@ -386,6 +387,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package auto arguments(in size_t numArguments) {
         return _lookup.arguments(numArguments);
+    }
+
+    // The class information of what each cleanup catches.
+    package auto throwableInfo() {
+        return _lookup.throwableInfo;
     }
 
     package auto planOf(in DruntimeHook hook) {

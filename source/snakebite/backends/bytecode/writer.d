@@ -10,7 +10,7 @@ private:
 
 
 import snakebite.backends.bytecode.emitted: CompileBuffer, EmittedCode,
-    FinishedCode, pointerFacts, writesReturnPlace;
+    FinishedCode, PendingExceptionHandler, pointerFacts, writesReturnPlace;
 import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
@@ -18,6 +18,7 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.ffi.callplan: CallPlan;
+import snakebite.ffi.names: Linked;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.operators.integral: CompoundRule, ShiftPlan;
@@ -1500,6 +1501,13 @@ package(snakebite) struct CodeWriter {
         private uint _numInstructions;
         private uint _numRelocs;
 
+        // How many instructions are before it.
+        package(snakebite) size_t numInstructions() const
+            @safe @nogc nothrow pure
+        {
+            return _numInstructions;
+        }
+
         private Position opBinary(string op)(in Position other) const
         if (op == "+" || op == "-")
         {
@@ -1653,6 +1661,86 @@ package(snakebite) struct CodeWriter {
         return _guards.data[first .. end];
     }
 
+    // The code of an exception.
+
+    // Throws the object whose reference is in the frame at `place`.
+    package(snakebite) void throwObject(in size_t place) {
+        emit(&opThrow, place, unused, unused);
+    }
+
+    // Ends the code of a cleanup. A path that comes here with no exception
+    // goes on.
+    package(snakebite) void endRange() {
+        emit(&opRangeEnd, unused, unused, unused);
+    }
+
+    // An exception that the class `type` or a class under it has, and that
+    // passes the instructions from `first` to `end`, runs the instructions from
+    // `cleanup` to the `endRange` at `cleanupEnd`, and then goes on. The first
+    // handler that has the instruction is the innermost one.
+    package(snakebite) void addCleanup(
+        ThrownClass type,
+        in size_t first,
+        in size_t end,
+        in size_t cleanup,
+        in size_t cleanupEnd,
+    ) {
+        code.exceptionHandlers ~= PendingExceptionHandler(
+            type,
+            first,
+            end,
+            cleanup,
+            /*catchOffset*/ size_t.max,
+            cleanupEnd,
+        );
+    }
+
+    // As above, for a handler that ends the exception. The code from `handler`
+    // on gets the reference to it in the frame at `exception`.
+    package(snakebite) void addCatch(
+        ThrownClass type,
+        in size_t first,
+        in size_t end,
+        in size_t handler,
+        in size_t exception,
+    ) {
+        code.exceptionHandlers ~=
+            PendingExceptionHandler(type, first, end, handler, exception);
+    }
+
+    package alias ThrownClass = Linked!TypeInfo_Class;
+
+    // The handlers of the exceptions for the complete function. `targetOf` says
+    // what the word of a class information points at.
+    package ExceptionHandler[] takeHandlers(TargetOf)(
+        scope TargetOf targetOf,
+    ) {
+        if (code.exceptionHandlers.length == 0)
+            return null;
+        // `auto`: they get their values.
+        auto handlers = new ExceptionHandler[code.exceptionHandlers.length];
+        foreach (index, pending; code.exceptionHandlers) {
+            handlers[index] = ExceptionHandler(
+                classAt(pending._type.word),
+                pending._catchOffset,
+                pending._bodyStart,
+                pending._bodyEnd,
+                pending._handler,
+                pending._cleanupEnd,
+            );
+            const target = targetOf(pending._type);
+            if (recordsAddress(target))
+                recordRelocs(code.relocs, index, handlers[index], target);
+        }
+        return handlers;
+    }
+
+    // The class information, or the name of one, whose address is `word`: the
+    // record of the word says which.
+    private static TypeInfo_Class classAt(in size_t word) @trusted {
+        return cast(TypeInfo_Class) cast(void*) word;
+    }
+
     // How much code there is, to take back what comes after it.
     package(snakebite) struct Mark {
         package(snakebite) Position position;
@@ -1753,7 +1841,7 @@ package(snakebite) struct CodeWriter {
     }
 
     // Completes a function that no other function copies and that has no
-    // exception handler, no closure and no context, and makes it ready to run
+    // closure and no context, and makes it ready to run
     // on `runner`. The rules wrote each instruction with its final operands,
     // so no pass moves or removes one. `returnFacts` is of the value that it
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
@@ -1785,6 +1873,10 @@ package(snakebite) struct CodeWriter {
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
+        shape.exceptionHandlers = takeHandlers(
+            (ThrownClass type) =>
+                Target(Target.Kind.hostSymbol, type.word),
+        );
         code.instructions.data = arrays.instructions.keep(code.instructions);
         code.constants.data = arrays.constants.keep(code.constants);
         code.callSites.data = arrays.callSites.keep(code.callSites);

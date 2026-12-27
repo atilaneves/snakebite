@@ -1367,7 +1367,7 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, with_,
                     namedArgument, lateName, mixedPart, expansion,
-                    templateMixin:
+                    templateMixin, scopeGuard, tryFinally:
                 return false;
         }
     return true;

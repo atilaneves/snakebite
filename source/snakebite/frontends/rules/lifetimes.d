@@ -17,7 +17,7 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
-import std.typecons: Nullable;
+import std.typecons: Flag, Nullable;
 
 
 // A value in storage. `node` is of the code that makes it, for an error.
@@ -40,8 +40,20 @@ package struct StoredValue {
 }
 
 
-// A value that the function has to destroy.
+// A value that the function has to destroy, or the statement of a scope guard
+// that it has to run at the end of the scope.
 package struct Live {
+    package enum Kind : ubyte {
+        value,
+        // The variable that is the result of the function: the caller destroys
+        // it, and the function only for an exception.
+        result,
+        // A `finally` or a `scope(exit)`.
+        finally_,
+        success,
+        failure,
+    }
+
     package enum State : ubyte {
         // It ends with the scope or with the full expression that has it.
         owned,
@@ -54,6 +66,17 @@ package struct Live {
 
     package StoredValue value;
     package State state;
+    package Kind kind;
+    // Whether dmd takes the end of a variable as code that can throw.
+    package bool canThrow;
+    // The number of the guard in `Unwinding.guards`.
+    package uint guard;
+    // An exception from this instruction on ends the value.
+    package size_t firstProtected = noInstruction;
+    // An exception from this instruction on does not, for a value that is an
+    // argument of a call.
+    package size_t endProtected = noInstruction;
+    package enum size_t noInstruction = size_t.max;
     // The instruction that makes the value while it has no place.
     private Nullable!size_t _instruction;
 
@@ -120,6 +143,10 @@ package bool isDestroyed(Reading)(ref Reading reading, in Type type) {
 }
 
 
+// Whether the code up to here made the whole value.
+package alias IsComplete = Flag!"IsComplete";
+
+
 // The code at `node` made `value`, which nothing has yet. dmd destroys the
 // values of a full expression in the opposite order of these calls. Its
 // semantic pass (`addDtorHook` in `expressionsem.d`) gives each value a
@@ -127,11 +154,13 @@ package bool isDestroyed(Reading)(ref Reading reading, in Type type) {
 // temporary to the values to destroy after the code of its initial value. So a
 // literal comes after what is in it. The temporary for a constructor starts
 // with the initial value of the type, so it comes before the arguments of the
-// constructor.
+// constructor. The value needs no end before the code up to
+// `Reading.startProtection` made it.
 package void addUnowned(Reading)(
     ref Reading reading,
     in Value value,
     in NodeIndex node,
+    in IsComplete isComplete = IsComplete.yes,
 ) {
     if (reading.isInvalid || value.isShared || value.isConstant
             || !isDestroyed(reading, value.type))
@@ -141,6 +170,8 @@ package void addUnowned(Reading)(
         StoredValue(value.type, /*place*/ 0, node),
         Live.State.unowned,
     );
+    if (isComplete)
+        live.firstProtected = reading.numInstructions;
     if (value.isResult)
         live._instruction = value.instruction;
     else
@@ -311,6 +342,7 @@ package void replace(Reading)(
 // the function has to destroy now.
 package void beginExpression(Reading)(ref Reading reading) {
     reading.firstTemporary = reading.numLives;
+    reading.startThrowing;
 }
 
 
@@ -327,11 +359,54 @@ package void endExpression(Reading)(
         if (reading.live(i).state == Live.State.unowned)
             stopAtUse(reading, node);
     const start = reading.position;
-    leave(reading, first);
-    reading.dropLives(first);
+    endTemporaries(reading, first, node);
     // The code for this comes from the glue code of dmd, so dmd does not
     // destroy the values of an expression while it compiles.
     reading.skipWhileCompiling(start);
+}
+
+
+// Destroys the values from the one with the number `first` on, the last one
+// first. An exception in the expression at `node` destroys those that it made
+// before.
+private void endTemporaries(Reading)(
+    ref Reading reading,
+    in uint first,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.functions: Finding;
+    import snakebite.frontends.rules.unwinding: protectTemporary;
+    import snakebite.language.control.protection: areTemporariesProtected;
+
+    const numHandlers =
+        reading.hasUnwinding ? reading.unwinding.numHandlers : 0;
+    foreach_reverse (i; first .. reading.numLives) {
+        if (reading.isInvalid)
+            return;
+        const live = reading.live(i);
+        const isTaken = live.state == Live.State.moved;
+        static if (Reading.hasCode) {
+            const end = isTaken ? live.endProtected : reading.numInstructions;
+            if (end != Live.noInstruction)
+                protectTemporary(reading, live, end);
+        }
+        if (!isTaken)
+            destroy(reading, live.value);
+    }
+    reading.dropLives(first);
+    if (!reading.hasUnwinding
+            || reading.unwinding.numHandlers == numHandlers)
+        return;
+    const throwing = reading.throwingOfExpression;
+    if (throwing == Finding.unknown)
+        reading.notImplemented(
+            node,
+            "a value to destroy in an expression that calls a function whose"
+                ~ " attributes are not certain",
+        );
+    const canThrow = throwing == Finding.broken;
+    if (!areTemporariesProtected(canThrow))
+        reading.unwinding.truncateHandlers(numHandlers);
 }
 
 
@@ -370,48 +445,24 @@ package Value resultAtEnd(Reading)(
 }
 
 
-// Control leaves each scope whose values to destroy have the numbers from
-// `first` on: the code destroys them, the last one first. They stay for the
-// code after it.
-package void leave(Reading)(ref Reading reading, in uint first) {
-    foreach_reverse (i; first .. reading.numLives) {
-        if (reading.isInvalid)
-            return;
-        const live = reading.live(i);
-        if (live.state != Live.State.moved)
-            destroy(reading, live.value);
-    }
-}
-
-
 // The function has the parameter or the variable `value` from here on.
-package void begin(Reading)(ref Reading reading, in StoredValue value) {
-    if (reading.isInvalid || !isDestroyed(reading, value.type))
-        return;
-    reading.addLive(Live(value));
-    // D checks the destructor here and gives the function its attributes, also
-    // when nothing gets to the end of the scope.
-    reading.readUnreachable({ destroy(reading, value); });
-}
-
-
-// D checks the destructor of `value`, the variable that is the result of the
-// function, and gives the function its attributes, but the caller destroys the
-// value. dmd counts what the destructor throws when control leaves the scope of
-// the variable. The rules know that at a `return`; another exit makes the
-// answer uncertain.
-package void addEndOfResult(Reading)(
+package void begin(Reading)(
     ref Reading reading,
     in StoredValue value,
+    in Live.Kind kind = Live.Kind.value,
 ) {
     if (reading.isInvalid || !isDestroyed(reading, value.type))
         return;
-    const start = reading.mark;
-    destroy(reading, value);
-    const canThrow = reading.canThrowSince(start);
-    reading.discardSince(start);
-    if (canThrow)
-        reading.addThrow;
+    // D checks the destructor here and gives the function its attributes, also
+    // when nothing gets to the end of the scope.
+    const canThrow = reading.canThrowIn({ destroy(reading, value); });
+    const Live live = {
+        value: value,
+        kind: kind,
+        canThrow: canThrow,
+        firstProtected: reading.numInstructions,
+    };
+    reading.addLive(live);
 }
 
 
@@ -423,18 +474,104 @@ package void finishCopy(Reading)(ref Reading reading, in StoredValue copy) {
     auto elaboration = reading.elaboration;
     if (elaboration.kindOf(copy.type) == TypeTable.Kind.staticArray)
         return eachElement!finishCopy(reading, copy, Order.first);
+    CopiedFields copied;
     foreach (index; elaboration.aggregateOf(copy.type).indices) {
         const field = elaboration.field(index);
-        if (lifetimeOf(reading, field.type).isCopied)
-            finishCopy(reading, copy.ofField(field));
+        const lifetime = lifetimeOf(reading, field.type);
+        if (!lifetime.isCopied)
+            continue;
+        const part = copy.ofField(field);
+        static if (Reading.hasCode)
+            copied.protectFrom(reading, part);
+        finishCopy(reading, part);
+        if (lifetime.isDestroyed)
+            copied.add(part);
     }
+    static if (Reading.hasCode)
+        copied.end(reading);
     callOwn(reading, copy, Identifiers.WellKnown.__postblit_);
+}
+
+
+// The fields of a copy whose postblits ran. When the one of a later field
+// throws, D destroys them (`buildPostBlit` in `clone.d` of dmd).
+private struct CopiedFields {
+    // The fields that an exception from the instruction `first` on destroys.
+    private static struct Protected {
+        private StoredValue[] fields;
+        private size_t first;
+    }
+
+    // Those that an exception does not destroy yet.
+    private StoredValue[] _waiting;
+    private Protected[] _protected;
+
+    private void add(in StoredValue field) @safe nothrow pure {
+        _waiting ~= field;
+    }
+
+    // The postblit of `next` comes. dmd looks at its attributes only: when it
+    // is `nothrow`, an `Error` from it destroys nothing.
+    private void protectFrom(Reading)(
+        ref Reading reading,
+        in StoredValue next,
+    ) {
+        if (_waiting.length == 0 || !canCopyThrow(reading, next))
+            return;
+        _protected ~= Protected(_waiting, reading.numInstructions);
+        _waiting = null;
+    }
+
+    // The postblits of all the fields ran.
+    private void end(Reading)(ref Reading reading) {
+        import snakebite.frontends.rules.unwinding: writePostblitCatch;
+
+        if (_protected.length == 0)
+            return;
+        CodeWriter.PendingJumps over;
+        reading.addPending(over, reading.jump);
+        foreach_reverse (each; _protected)
+            writePostblitCatch(reading, each.first, {
+                foreach_reverse (field; each.fields)
+                    destroy(reading, field);
+            });
+        reading.resolveHere(over);
+    }
+}
+
+
+// Whether dmd takes the postblit of `value` as one that can throw. One that dmd
+// makes for the fields has the attributes of their destructors too.
+private bool canCopyThrow(Reading)(ref Reading reading, in StoredValue value) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(value.type) == TypeTable.Kind.staticArray)
+        return canCopyThrow(
+            reading,
+            StoredValue(
+                elaboration.nextOf(value.type),
+                value.place,
+                value.node,
+            ),
+        );
+    const findings = reading.findings;
+    const canThrow = reading.canThrowIn({
+        finishCopy(reading, value);
+        foreach (index; elaboration.aggregateOf(value.type).indices) {
+            const field = elaboration.field(index);
+            const lifetime = lifetimeOf(reading, field.type);
+            if (lifetime.isCopied && lifetime.isDestroyed)
+                destroy(reading, value.ofField(field));
+        }
+    });
+    reading.findings = findings;
+    return canThrow;
 }
 
 
 // Runs the destructor of the struct `value`, and then those of its fields, the
 // last one first.
-private void destroy(Reading)(ref Reading reading, in StoredValue value) {
+package void destroy(Reading)(ref Reading reading, in StoredValue value) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     if (elaboration.kindOf(value.type) == TypeTable.Kind.staticArray)
@@ -450,14 +587,9 @@ private void destroy(Reading)(ref Reading reading, in StoredValue value) {
 
 // Whether dmd takes the end of `value` as code that can throw.
 package bool canEndThrow(Reading)(ref Reading reading, in StoredValue value) {
-    bool result;
-    const start = reading.mark;
     // Only the question whether it can throw counts here.
     const findings = reading.findings;
-    reading.readUnreachable({
-        destroy(reading, value);
-        result = reading.canThrowSince(start);
-    });
+    const result = reading.canThrowIn({ destroy(reading, value); });
     reading.findings = findings;
     return result;
 }

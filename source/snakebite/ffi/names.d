@@ -288,6 +288,14 @@ public struct Names {
     // lock.
     private SymbolDefinition[string] _definedHere;
 
+    // The class information of `Throwable`: what a cleanup and a handler of
+    // each exception catch.
+    public Linked!TypeInfo_Class throwableInfo() {
+        enum symbol = "_D" ~ Throwable.mangleof[1 .. $] ~ "7__ClassZ";
+
+        return Linked!TypeInfo_Class.named(named(symbol));
+    }
+
     // The name of the symbol `symbol`, `distance` bytes after its start.
     // `declaredBy` is the declaration of the symbol, kept with a new name. A
     // new name keeps a `string` as it is, and a copy of any other text: it

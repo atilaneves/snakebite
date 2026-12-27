@@ -58,7 +58,7 @@ package bool isMerged(
                 vector, is_, traits, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin:
+                mixedPart, expansion, templateMixin, scopeGuard, tryFinally:
             return false;
     }
 }
@@ -137,7 +137,7 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 vector, is_, traits, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin:
+                mixedPart, expansion, templateMixin, scopeGuard, tryFinally:
             return false;
     }
 }
@@ -186,7 +186,7 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     enumType, enumMember, aggregate, field, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, lateName, mixedPart, expansion,
-                    templateMixin:
+                    templateMixin, scopeGuard, tryFinally:
                 return;
         }
         part = scope_.firstChild(part);

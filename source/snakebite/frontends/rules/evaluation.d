@@ -171,6 +171,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     targetWithEffect,
     context,
     compiledFunction,
+    guardedResult,
 }
 
 
@@ -211,6 +212,9 @@ package(snakebite.frontends) void stopAt(
                 return "a struct of a function with a `this` at compile time";
             case compiledFunction:
                 return "a call of a compiled function at compile time";
+            case guardedResult:
+                return "this result of a `return` through a scope guard at"
+                    ~ " compile time";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:

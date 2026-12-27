@@ -9,13 +9,15 @@ private:
 
 
 import snakebite.frontends.rules.arrays: noteReturnedArray;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
-    addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
-    resultAtEnd, StoredValue;
+    construct, endExpression, isCopied, isDestroyed, resultAtEnd;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.unwinding:
+    Exit, leave, placeOfResult, returnsThroughGuard;
 import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, SlotUse;
@@ -189,7 +191,8 @@ private void readReturns(Reading)(
             );
             break;
         }
-        case compound, if_, while_, do_, for_, with_, staticIf:
+        case compound, if_, while_, do_, for_, with_, staticIf, scopeGuard,
+                tryFinally:
             foreach (child; reading.children(node))
                 readReturns(
                     reading,
@@ -292,8 +295,35 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 private void returnNothing(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
-    reading.returnVoid;
+    leaveFunction(reading, { reading.returnVoid; });
+}
+
+
+// Control leaves the function after a `return`: `write` writes the
+// instruction for that.
+private void leaveFunction(Reading, Write)(
+    ref Reading reading,
+    scope Write write,
+) {
+    leave(reading, reading.firstLive, Exit.return_, write);
+}
+
+
+// The result at `node`, which has the layout `facts`, waits for the guards that
+// the `return` goes through. `store` writes it to its place there.
+private void returnThroughGuard(Reading, Store)(
+    ref Reading reading,
+    in NodeIndex node,
+    in imported!"snakebite.native.value".TypeFacts facts,
+    in bool hasOwner,
+    scope Store store,
+) {
+    store(placeOfResult(reading, facts));
+    // The return after the statements of the guards does not know what the
+    // value came from, and a run asks for that.
+    if (hasOwner)
+        stopNext(reading, node, StoppedOperation.guardedResult);
+    leaveFunction(reading, {});
 }
 
 
@@ -337,13 +367,23 @@ private void returnValue(Reading)(
         FullExpressionEnd.Position.returnOperand,
         reading.firstChild(node),
     );
+    const isArray = isStaticArray(reading, result.type);
+    if (returnsThroughGuard(reading))
+        return returnThroughGuard(
+            reading,
+            node,
+            reading.factsOf(result.type),
+            isArray,
+            (in size_t place) { reading.store(result, place); },
+        );
     // The destructor of a variable can change what the value is a part of.
     const canChange = reading.numLives != reading.firstLive;
     const returned = canChange ? reading.owned(result) : result;
-    leave(reading, reading.firstLive);
-    if (isStaticArray(reading, returned.type))
-        noteReturnedArray(reading, returned, reading.firstChild(node));
-    reading.returnValue(returned);
+    leaveFunction(reading, {
+        if (isArray)
+            noteReturnedArray(reading, returned, reading.firstChild(node));
+        reading.returnValue(returned);
+    });
 }
 
 
@@ -395,16 +435,15 @@ private void returnInMemory(Reading)(
         : value;
     if (!isThere)
         construct(reading, result, reading.returnPlace, node);
-    else
-        addEndOfResult(
-            reading,
-            StoredValue(value.type, reading.returnPlace, node),
-        );
     endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
-    if (isStaticArray(reading, value.type))
-        noteReturnedArray(reading, value, operandNode);
-    reading.returnVoid;
+    const isArray = isStaticArray(reading, value.type);
+    if (isArray && returnsThroughGuard(reading))
+        stopNext(reading, node, StoppedOperation.guardedResult);
+    leaveFunction(reading, {
+        if (isArray)
+            noteReturnedArray(reading, value, operandNode);
+        reading.returnVoid;
+    });
 }
 
 
@@ -468,7 +507,18 @@ private void returnPlace(Reading)(
         reading.findings.safe = Finding.unknown;
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
-    reading.noteReturned(value);
-    reading.returnLast(address, TypeFacts.pointer.size);
+    if (returnsThroughGuard(reading))
+        return returnThroughGuard(
+            reading,
+            node,
+            TypeFacts.pointer,
+            /*hasOwner*/ true,
+            (in size_t place) {
+                reading.copyValue(place, address, TypeFacts.pointer.size);
+            },
+        );
+    leaveFunction(reading, {
+        reading.noteReturned(value);
+        reading.returnLast(address, TypeFacts.pointer.size);
+    });
 }

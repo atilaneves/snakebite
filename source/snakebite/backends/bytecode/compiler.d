@@ -1271,29 +1271,14 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         );
         const finished = _code.finish!(() => selfSite)(plan);
 
-        ExceptionHandler[] exceptionHandlers;
-        foreach (pending; _code.exceptionHandlers) {
-            ExceptionHandler handler;
-            // The word of the class information, or of its name, which the
-            // record of the handler names (below).
-            handler.type = cast(TypeInfo_Class) cast(void*) pending._type.word;
-            handler.catchOffset = pending._catchOffset;
-            handler.bodyStartIndex = pending._bodyStart;
-            handler.bodyEndIndex = pending._bodyEnd;
-            handler.handlerIndex = pending._handler;
-            handler.cleanupEndIndex = pending._cleanupEnd;
-            exceptionHandlers ~= handler;
-        }
-
         if (_bytecode.compiledProgram.recordsAddresses)
             foreach (index, ref site; _code.callSites)
                 recordRelocs(_code.relocs, index, site);
-        foreach (index, ref handler; exceptionHandlers) {
-            const type = _bytecode._staticWorld.data.addressOfData(
-                _code.exceptionHandlers[index]._type).target;
-            if (_code.recordsAddress(type))
-                recordRelocs(_code.relocs, index, handler, type);
-        }
+        // `auto`: the function keeps them.
+        auto exceptionHandlers = _code.takeHandlers(
+            (CodeWriter.ThrownClass type) =>
+                _bytecode._staticWorld.data.addressOfData(type).target,
+        );
 
         ClosureSlot[] closureSlots;
         if (_closureOffset != size_t.max)

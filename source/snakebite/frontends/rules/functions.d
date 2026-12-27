@@ -831,7 +831,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.frontends.rules.constructors:
         checkFieldsSet, isInConstructor;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.rules.lifetimes: begin, leave, StoredValue;
+    import snakebite.frontends.rules.lifetimes: begin, StoredValue;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -890,14 +890,48 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
             elaboration.fileNameOf(reading.source, name),
             elaboration.lineOf(reading.source, name),
         );
-    } else if (flow.possible.falls) {
-        leave(reading, reading.firstLive);
-        reading.returnVoid;
+        flow.possible.falls = false;
     }
+    // dmd decides from the body without the end of the parameters.
+    const exits = flow.assumed;
+    flow.endParameters(reading, reading.firstLive);
+    if (flow.possible.falls)
+        reading.returnVoid;
+    if (reading.hasUnwinding)
+        finishUnwinding(reading, exits.ofBody, canEndThrow);
     if (canEndThrow)
         flow.addThrow;
     settleNothrow(reading, flow);
     return !reading.isInvalid;
+}
+
+
+// Writes the code that exceptions run in the function. Its body has the exits
+// `body_`, and the end of a parameter can throw if `canEndThrow`.
+private void finishUnwinding(Reading)(
+    ref Reading reading,
+    in imported!"snakebite.language.control.protection".StatementExits body_,
+    in bool canEndThrow,
+) {
+    import snakebite.frontends.rules.constructors: hasCatchForFields;
+    import snakebite.frontends.rules.unwinding: finish;
+    import snakebite.language.control.protection: FunctionFacts, runsCleanups;
+
+    if (reading.isInvalid || reading.unwinding.numHandlers == 0)
+        return;
+    const hasCatch =
+        reading.unwinding.hasCatch || hasCatchForFields(reading);
+    const facts = FunctionFacts(body_, hasCatch, canEndThrow);
+    const isDecided = body_.halts || hasCatch
+        || reading.findings.nothrow_ != Finding.unknown
+        || reading.throwing == Finding.broken || !runsCleanups(facts);
+    if (!isDecided)
+        reading.notImplemented(
+            reading.body_,
+            "a value to destroy in a function that calls one whose attributes"
+                ~ " are not certain",
+        );
+    finish(reading, runsCleanups(facts));
 }
 
 
@@ -907,7 +941,7 @@ private void settleNothrow(Reading)(
     ref Reading reading,
     in imported!"snakebite.frontends.rules.statements".Flow flow,
 ) {
-    if (reading.findings.nothrow_ != Finding.broken || flow.assumed.canThrow)
+    if (reading.findings.nothrow_ != Finding.broken || flow.assumed.throws)
         return;
     reading.findings.nothrow_ =
         reading.canThrow ? Finding.unknown : Finding.kept;

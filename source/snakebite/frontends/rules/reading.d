@@ -6,12 +6,14 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
+import snakebite.frontends.rules.functions:
+    DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.unwinding: OpenGuard, Unwinding;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -108,6 +110,23 @@ package struct FieldsSet {
         if (other._hasHalt)
             return !has(field);
         return _hasHalt ? !other.has(field) : true;
+    }
+}
+
+
+// How many calls some code has that can throw.
+private struct Throwing {
+    private uint numCertain;
+    // Those of functions of which nothing says yet whether they can.
+    private uint numUnknown;
+
+    // Whether the code after `before` can throw.
+    private Finding since(in Throwing before) const @safe @nogc nothrow pure {
+        if (numCertain != before.numCertain)
+            return Finding.broken;
+        return numUnknown == before.numUnknown
+            ? Finding.kept
+            : Finding.unknown;
     }
 }
 
@@ -245,9 +264,13 @@ package struct Reading(Lookup, Writer) {
     // effect, and the last one.
     private size_t _numPureCalls;
     private NodeIndex _pureCall;
-    // How many calls the code has that dmd takes as able to throw. It takes a
-    // call of a function in its own body as one that cannot.
-    private size_t _numThrowing;
+    // The calls that the code has and that dmd takes as able to throw. It takes
+    // a call of a function in its own body as one that cannot.
+    private Throwing _throwing;
+    // Those before the full expression.
+    private Throwing _throwingBefore;
+    // Null in a function that has nothing to do for an exception.
+    private Unwinding* _unwinding;
     // How many operations the code has for which dmd makes a call or an
     // assignment that the source does not show.
     private size_t _numHidden;
@@ -314,6 +337,72 @@ package struct Reading(Lookup, Writer) {
     // The code has to destroy only the first `numKept` values.
     package void dropLives(in uint numKept) {
         elaboration.lives.truncate(numKept);
+    }
+
+    // Whether the function has a value to destroy or a scope guard up to now.
+    package bool hasUnwinding() const @safe @nogc nothrow pure {
+        return _unwinding !is null;
+    }
+
+    // What the function does for an exception.
+    package ref Unwinding unwinding() @safe nothrow pure {
+        if (_unwinding is null)
+            _unwinding = new Unwinding;
+        return *_unwinding;
+    }
+
+    // The code that makes the new value `value` of the full expression ends
+    // here.
+    package void startProtection(in Value value) {
+        static if (hasCode)
+            foreach_reverse (i; firstTemporary .. numLives)
+                if (live(i).isNewOne(value)) {
+                    elaboration.lives[i].firstProtected = numInstructions;
+                    return;
+                }
+    }
+
+    // What takes the new value `value` of the full expression destroys it, but
+    // an exception in the code up to here ends it.
+    package void protectUntilHere(in Value value) {
+        static if (hasCode)
+            foreach_reverse (i; firstTemporary .. numLives)
+                if (live(i).isNewOne(value)) {
+                    elaboration.lives[i].endProtected = numInstructions;
+                    return;
+                }
+    }
+
+    // As `CodeWriter.exchange`. What the full expression has to destroy keeps
+    // the code that an exception can come from.
+    package CodeWriter.Position exchange(
+        in CodeWriter.Position first,
+        in CodeWriter.Position middle,
+    ) {
+        const boundary = writer.exchange(first, middle);
+        static if (hasCode) {
+            const start = first.numInstructions;
+            const numEarly = middle.numInstructions - start;
+            const numLate = numInstructions - middle.numInstructions;
+            // Where the end of an instruction is after the exchange.
+            size_t movedEnd(in size_t end) {
+                if (end <= start || end > numInstructions)
+                    return end;
+                return end <= start + numEarly
+                    ? end + numLate
+                    : end - numEarly;
+            }
+            foreach (ref live; elaboration.lives.items[firstTemporary .. $]) {
+                live.firstProtected = movedEnd(live.firstProtected);
+                live.endProtected = movedEnd(live.endProtected);
+            }
+            enum oneInstruction = 1;
+            if (hasUnwinding)
+                _unwinding.moveHandlers((in size_t instruction) =>
+                    movedEnd(instruction + oneInstruction) - oneInstruction
+                );
+        }
+        return boundary;
     }
 
     // The new value `value` of the full expression gets the state `state`.
@@ -466,7 +555,7 @@ package struct Reading(Lookup, Writer) {
         private CodeWriter.Mark _code;
         private size_t _numEffects;
         private size_t _numPureCalls;
-        private size_t _numThrowing;
+        private Throwing _throwing;
         private uint _numLives;
         private size_t _numHidden;
 
@@ -481,7 +570,7 @@ package struct Reading(Lookup, Writer) {
             writer.mark,
             _numEffects,
             _numPureCalls,
-            _numThrowing,
+            _throwing,
             numLives,
             _numHidden,
         );
@@ -492,9 +581,11 @@ package struct Reading(Lookup, Writer) {
         writer.discardSince(mark._code);
         _numEffects = mark._numEffects;
         _numPureCalls = mark._numPureCalls;
-        _numThrowing = mark._numThrowing;
+        _throwing = mark._throwing;
         dropLives(mark._numLives);
         _numHidden = mark._numHidden;
+        if (hasUnwinding)
+            _unwinding.discardSince(mark._code.position.numInstructions);
     }
 
     package CodeTurn turn() const @safe @nogc nothrow pure {
@@ -566,17 +657,52 @@ package struct Reading(Lookup, Writer) {
 
     // Whether dmd says that the code since `mark` can throw.
     package bool canThrowSince(in Mark mark) const @safe @nogc nothrow pure {
-        return _numThrowing != mark._numThrowing;
+        return _throwing != mark._throwing;
+    }
+
+    // Reads code that is taken back. Returns whether dmd says that it can
+    // throw.
+    package bool canThrowIn(Read)(scope Read read) {
+        const before = _throwing;
+        bool result;
+        readUnreachable({
+            read();
+            result = _throwing != before;
+        });
+        return result;
+    }
+
+    // A full expression starts.
+    package void startThrowing() @safe @nogc nothrow pure {
+        _throwingBefore = _throwing;
+    }
+
+    // Whether dmd says that the full expression up to now can throw. Unknown
+    // when only functions decide it that the rules did not read to the end.
+    package Finding throwingOfExpression() const @safe @nogc nothrow pure {
+        return _throwing.since(_throwingBefore);
     }
 
     // As above, for all the code that is not taken back.
     package bool canThrow() const @safe @nogc nothrow pure {
-        return _numThrowing != 0;
+        return _throwing != Throwing.init;
     }
 
-    // The code gets a call of a function that can throw.
-    package void addThrow() @safe @nogc nothrow pure {
-        ++_numThrowing;
+    // As above. Unknown as for `throwingOfExpression`.
+    package Finding throwing() const @safe @nogc nothrow pure {
+        return _throwing.since(Throwing.init);
+    }
+
+    // The code gets a call of a function that can throw, or of one of which
+    // nothing says yet whether it can.
+    package void addThrow(in Finding nothrow_)
+        @safe @nogc nothrow pure
+    in (nothrow_ != Finding.kept)
+    {
+        if (nothrow_ == Finding.unknown)
+            ++_throwing.numUnknown;
+        else
+            ++_throwing.numCertain;
     }
 
     // The code gets an operation for which dmd makes a call or an assignment
@@ -606,9 +732,15 @@ package struct Reading(Lookup, Writer) {
         const start = mark;
         // `auto`: it goes back into the reading.
         auto outer = loop;
+        // Not `auto`: most functions have none.
+        OpenGuard[] guards;
+        if (hasUnwinding && _unwinding.guards.length != 0)
+            guards = _unwinding.guards.dup;
         read();
         discardSince(start);
         loop = outer;
+        if (hasUnwinding)
+            _unwinding.guards = guards;
     }
 
     // Reads a part of an expression that dmd drops when it folds the

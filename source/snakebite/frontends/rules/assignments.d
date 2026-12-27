@@ -123,7 +123,7 @@ private Value targetOf(Reading)(
                 foreachForm, alias_, enumConstant, enumType, enumMember,
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin:
+                templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

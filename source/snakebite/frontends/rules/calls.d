@@ -193,7 +193,8 @@ private Value constructedWith(Reading, PutArguments)(
     scope PutArguments putArguments,
 ) {
     import snakebite.frontends.rules.contexts: giveContexts;
-    import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
+    import snakebite.frontends.rules.lifetimes:
+        checkEnd, IsComplete, StoredValue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     // `auto`: the rules change it.
@@ -205,7 +206,7 @@ private Value constructedWith(Reading, PutArguments)(
     giveContexts(reading, StoredValue(type, place, node));
     // `auto`: it gets the owner of what the arguments refer to.
     auto result = Value.ofNew(place, type);
-    addUnowned(reading, result, node);
+    addUnowned(reading, result, node, IsComplete.no);
     const firstCalled = elaboration.callArguments.length;
     const called = Callee(constructor, HasReceiver.yes);
     const truncated = elaboration.startCallArguments;
@@ -220,6 +221,7 @@ private Value constructedWith(Reading, PutArguments)(
     if (!wanted.isOfVariable)
         reading.guardTemporary(result);
     callOf(reading, node, called, elaboration.numHeld, firstCalled);
+    reading.startProtection(result);
     // dmd gives the value a variable before it calls the constructor, and
     // checks the destructor of that also when something takes the value.
     checkEnd(reading, StoredValue(type, place, node));
@@ -552,9 +554,15 @@ private bool readArguments(Reading)(
             && hasLifetime(reading, value.type)
             && takenBy(*elaboration, callee.meaning, number, value)
                 == Taken.value;
-        hasDestroyed = hasDestroyed
-            || isDestroyedByCall(reading, callee.meaning, number, value);
+        const isDestroyed =
+            isDestroyedByCall(reading, callee.meaning, number, value);
+        hasDestroyed = hasDestroyed || isDestroyed;
         ++number;
+        // An exception in a later argument destroys it in its place.
+        if (isDestroyed && value.isConstant) {
+            value = reading.owned(value);
+            addUnowned(reading, value, argument);
+        }
         // D copies it before it evaluates the next one.
         if (isCopied) {
             value = argumentOf(reading, value, argument);
@@ -570,12 +578,14 @@ private bool readArguments(Reading)(
         foreach (i; firstArgument .. elaboration.callArguments.length - 1) {
             const earlier = elaboration.callArguments[i];
             const index = i - firstArgument;
-            if (isDestroyedByCall(
+            if (!isDestroyedByCall(
                     reading, callee.meaning, index, earlier.value))
-                checkEnd(
-                    reading,
-                    StoredValue(earlier.value.type, /*place*/ 0, argument),
-                );
+                continue;
+            reading.protectUntilHere(earlier.value);
+            checkEnd(
+                reading,
+                StoredValue(earlier.value.type, /*place*/ 0, argument),
+            );
         }
         if (!codeBefore.isNull)
             codeBefore.get.moveToEnd(reading, node, firstCalled);
@@ -1047,7 +1057,7 @@ private Value invoked(Reading)(
     // dmd takes a call of a function in its own body as one that cannot throw.
     if (function_.findings.nothrow_ != Finding.kept
             && index != reading.function_)
-        reading.addThrow;
+        reading.addThrow(function_.findings.nothrow_);
 
     const type = withActual(*elaboration, function_.returnType, actual);
     const given = GivenArguments(
@@ -1732,7 +1742,7 @@ private Value callOfLiteral(Reading)(
     reading.findings.addCall(called.findings);
     reading.addPureCall(node);
     if (called.findings.nothrow_ != Finding.kept)
-        reading.addThrow;
+        reading.addThrow(called.findings.nothrow_);
     if (called.type.isAny(BasicType.void_))
         return Value.init;
     return called.returnsPlace

@@ -88,7 +88,7 @@ package struct Parameters {
                     enumConstant, enumType, enumMember, aggregate, field,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, lateName, expansion,
-                    templateMixin:
+                    templateMixin, scopeGuard, tryFinally:
                 return areInFrom(first, node);
         }
     }
@@ -403,7 +403,7 @@ private Match deduced(Lookup)(
                 enumType, enumMember, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
                 staticAssert, assert_, lateName, mixedPart, expansion,
-                templateMixin:
+                templateMixin, scopeGuard, tryFinally:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
