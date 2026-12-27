@@ -215,11 +215,13 @@ package struct TokenReader {
 
     // Moves after an attribute of the source, whose `@` is before the token.
     package void skipAttribute() {
-        // Not `auto`, which is `const` here: it moves too.
-        Token next = _token;
-        if (!_lexer.skipAttribute(next))
-            return failInLexer;
-        moveTo(next.start);
+        if (isInvalid)
+            return;
+        // The lexer moves the token too, so that it reads no token twice.
+        const isInText = _lexer.skipAttribute(_token);
+        _isAfterBareName = false;
+        if (!isInText || _token == Token.Kind.malformed)
+            failInLexer;
     }
 
     // Moves after an expression that no other one follows but with a comma.
