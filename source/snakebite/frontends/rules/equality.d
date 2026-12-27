@@ -12,7 +12,8 @@ import snakebite.frontends.rules.operators: isIdentity, Operands;
 import snakebite.frontends.rules.order: canAssign;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.types: factsOf;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -357,7 +358,7 @@ package bool needsParts(Lookup)(
             innermost(elaboration.types, elaboration.field(index).type);
         const kind = elaboration.kindOf(field);
         const isIn = kind == TypeTable.Kind.dynamicArray
-            || field.basicOfValues.isFloating
+            || kind.isClassOrInterface || field.basicOfValues.isFloating
             || (kind.isAggregate && needsParts(elaboration, field));
         if (isIn)
             return true;
@@ -405,6 +406,8 @@ private size_t fieldsEqual(Reading)(
         }
         const each = Operands(fieldAt(left), fieldAt(right));
         const kind = elaboration.kindOf(field.type);
+        if (kind.isClassOrInterface)
+            reading.notImplemented(node, "a comparison of two objects");
         const hasParts = kind == TypeTable.Kind.dynamicArray
             || kind == TypeTable.Kind.staticArray || kind.isAggregate;
         const isTrivial = true;
