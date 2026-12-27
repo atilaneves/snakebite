@@ -230,6 +230,7 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
 
 // The value of the operators of `chain`. The first one is no `~` and has the
 // operands `operands`.
+pragma(inline, true)
 private Value valueOfChain(Reading)(
     ref Reading reading,
     ref LeftChain chain,

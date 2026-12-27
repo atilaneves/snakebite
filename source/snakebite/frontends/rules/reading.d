@@ -39,6 +39,15 @@ package struct FixedSlice {
     // Whether it is a `~` of strings that cannot change.
     package bool isJoined;
 
+    // The expression at `to` has the slice of the one at `from` for its value.
+    pragma(inline, true)
+    package void follow(in NodeIndex from, in NodeIndex to)
+        @safe @nogc nothrow pure
+    {
+        if (node == from)
+            node = to;
+    }
+
     package static FixedSlice ofJoined(in NodeIndex node)
         @safe @nogc nothrow pure
     {

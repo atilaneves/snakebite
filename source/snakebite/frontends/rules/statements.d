@@ -1238,7 +1238,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
-    import snakebite.frontends.rules.variables: numElementsOfLocal;
+    import snakebite.frontends.rules.variables: lengthOfLocal;
 
     const start = reading.mark;
     const startOfCode = reading.position;
@@ -1357,7 +1357,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
     }
     if (value.isText && !isInitial && (type.qualifiers & fixed))
-        declared.numElements = numElementsOfLocal(reading, value);
+        declared.range = lengthOfLocal(reading, value);
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);

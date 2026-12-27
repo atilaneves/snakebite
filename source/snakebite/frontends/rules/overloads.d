@@ -19,7 +19,7 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Node, ParameterUse, Template, TemplateParameterParts;
-import std.algorithm.comparison: min;
+import std.algorithm.comparison: max, min;
 import std.typecons: nullable, Nullable;
 
 
@@ -149,8 +149,6 @@ private struct Matches {
     // The best match that something can have which matches as well as this or
     // as `other`, which is possible.
     private Matches orBetter(in Matches other) const {
-        import std.algorithm.comparison: max;
-
         const pattern = bestOf(other.ofPattern);
         if (other.ofTemplate != ofTemplate)
             return other.ofTemplate < ofTemplate
@@ -831,9 +829,12 @@ private Nullable!Matches matchedCall(Lookup)(
                         numGiven,
                         numDone,
                     );
-                if (numCalled < numDone + numRest.get)
+                // The parameters before the sequence can have their default
+                // arguments.
+                const numFilled = max(numCalled, numDone);
+                if (numFilled < numDone + numRest.get)
                     return Matches.none.nullable;
-                const end = numCalled - numRest.get;
+                const end = numFilled - numRest.get;
                 deduceSequence(
                     elaboration,
                     parameters,

@@ -14,11 +14,12 @@ import snakebite.frontends.rules.typetable:
 import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, LeftChain, Node, OperandParts, Operator, Qualifiers, SliceParts;
+    BasicType, DotParts, IndexParts, LeftChain, Node, OperandParts, Operator,
+    Qualifiers, SliceParts;
 import std.typecons: nullable, Nullable;
 
 
-private enum ofNullAndElement = "a `~` of a constant `null` and an element";
+private enum ofConstant = "a `~` of an array that D can know";
 
 
 // What is on the left of a `~`.
@@ -151,16 +152,17 @@ private Left afterOperator(Reading)(
     if (isLeftLiteral && isRightLiteral)
         reading.notImplemented(node, "a `~` of two array literals");
 
-    void checkConstant(in Value value) {
+    void checkBesideLiteral(in Value value) {
         // dmd makes one literal of these two, which can still get another type.
-        if (value.isText)
-            reading.notImplemented(node, "a `~` of a literal and a string");
+        if (value.isText || value.isConstant)
+            reading.notImplemented(node, "a `~` of a literal and a constant");
     }
 
     // Not `auto`, which is `const` here: it gets the operand.
     Left left = before.get(Left.init);
     if (before.isNull && !isLeftLiteral) {
         const value = operandAt(reading, leftNode);
+        checkKnown(reading, value, leftNode);
         const isKnown = isFixed(reading, value, leftNode);
         left = Left(Nullable!Value(value), value.type, isKnown);
     }
@@ -176,8 +178,10 @@ private Left afterOperator(Reading)(
     auto right = isRightLiteral
         ? Value.init
         : reading.settled(operandAt(reading, rightNode));
-    if (!reading.isInvalid && !isRightLiteral)
+    if (!reading.isInvalid && !isRightLiteral) {
+        checkKnown(reading, right, rightNode);
         checkOperand(reading, right.type, rightNode);
+    }
     if (reading.isInvalid)
         return Left.init;
     const areFixed = left._isFixed && !isRightLiteral
@@ -187,7 +191,7 @@ private Left afterOperator(Reading)(
     // `auto`: a literal gives it.
     auto joining = Joining.init;
     if (isLeftLiteral) {
-        checkConstant(right);
+        checkBesideLiteral(right);
         const value = literalFor(
             reading,
             leftNode,
@@ -197,7 +201,7 @@ private Left afterOperator(Reading)(
         );
         left = Left(Nullable!Value(value), value.type);
     } else if (isRightLiteral) {
-        checkConstant(left._value.get(Value.init));
+        checkBesideLiteral(left._value.get(Value.init));
         right = literalFor(
             reading,
             rightNode,
@@ -245,6 +249,72 @@ private bool isFixed(Reading)(
     while (reading.node(base).kind == Node.Kind.slice)
         base = reading.parts!SliceParts(base).base;
     return !reading.fixedSlice.node.isNone && reading.fixedSlice.node == base;
+}
+
+
+// Stops when `value`, the operand at `node`, is an array that D can know, and
+// that is no string. dmd makes an array literal of such an array and an element
+// (`Cat` of `constfold.d`), also when the element is a variable. A literal has
+// the types that its elements can convert to, so the type of the next `~`
+// depends on each of them. No rule here has the elements of such a literal.
+private void checkKnown(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: withoutCasts;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(value.type);
+    const isSlice = kind == TypeTable.Kind.dynamicArray;
+    // `null` has rules of its own.
+    const isNull = isSlice && value.isConstant && !value.isText;
+    if (reading.isInvalid || value.isShared || isNull || !kind.isArray)
+        return;
+    const isString = value.isText && isSlice
+        && isCharacter(elaboration.nextOf(value.type));
+    const isKnown = value.isText || value.isConstant;
+    // A cast of an array literal of characters makes no string of it.
+    const isOfLiteral = isLiteral(reading, withoutCasts(reading, node));
+    if (isOfLiteral
+            || (!isString && (isKnown || !isMadeAtRunTime(reading, node))))
+        reading.notImplemented(node, ofConstant);
+}
+
+
+// Whether D cannot know the array that the expression at `node` gives, whose
+// value is no constant and no variable. D knows only what a literal in the
+// source, a `?:` or a type gives (`expandVar` in `optimize.d`): it does not
+// look at the value of a variable, also when the variable cannot change.
+private bool isMadeAtRunTime(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.entities: withoutCasts;
+
+    const array = withoutCasts(reading, node);
+    // Not `auto`, which is `const` here: it goes to what has the elements.
+    NodeIndex base = array;
+    while (true) {
+        const item = reading.node(base);
+        if (item.kind == Node.Kind.dot)
+            base = unmixed(reading, reading.parts!DotParts(base).base);
+        else if (item.kind == Node.Kind.index)
+            base = unmixed(reading, reading.parts!IndexParts(base).base);
+        else
+            break;
+    }
+    const item = reading.node(base);
+    // A call can be a literal of a struct, whose fields D knows.
+    const isResult = base == array && (item.kind == Node.Kind.call
+        || item.kind == Node.Kind.new_
+        || item.kind == Node.Kind.assign
+        || (item.kind == Node.Kind.binary
+            && item.operator == Operator.concatenate));
+    const isName = item.kind == Node.Kind.slot || item.kind == Node.Kind.name
+        || item.kind == Node.Kind.lateName
+        || item.kind == Node.Kind.importedName
+        || item.kind == Node.Kind.moduleScope;
+    return isResult || isName || item.kind == Node.Kind.slice
+        || item.kind == Node.Kind.dereference;
 }
 
 
@@ -568,22 +638,24 @@ private Nullable!Value constantOf(Reading)(
     if (left._value.isNull)
         return Nullable!Value.init;
     const first = left._value.get;
-    const isLeftWhole = isConstantArray(reading, first);
-    const isRightWhole = isConstantArray(reading, right);
     if (joining._hasElement) {
-        const isWhole = isLeftWhole || isRightWhole;
-        const element = isLeftWhole ? right : first;
-        const whole = isLeftWhole ? first : right;
-        if (isWhole && !whole.isText)
-            checkLiteral(reading, node, element);
-        return isWhole && element.isConstant && element.isInteger
+        const next = reading.elaboration.nextOf(joining._type);
+        const isAfter = joining._right == next;
+        const element = isAfter ? right : first;
+        const whole = isAfter ? first : right;
+        const isWhole = isConstantArray(reading, whole);
+        const isKnown = element.isConstant && element.isInteger;
+        // See `checkKnown`. dmd makes a string of a constant character.
+        if (isWhole && !whole.isText && (!isKnown || !isCharacter(next)))
+            reading.notImplemented(node, ofConstant);
+        return isWhole && isKnown
             ? ofElement(reading, node, whole, element, joining).nullable
             : Nullable!Value.init;
     }
-    if (!isLeftWhole || !isRightWhole)
+    if (!isConstantArray(reading, first) || !isConstantArray(reading, right))
         return Nullable!Value.init;
     if (!first.isText && !right.isText)
-        return Value.ofInitial(joining._type).nullable;
+        reading.notImplemented(node, ofConstant);
     if (first.isText && right.isText) {
         if (first.type != right.type)
             reading.notImplemented(node, "a `~` of strings of two types");
@@ -606,21 +678,6 @@ private Nullable!Value constantOf(Reading)(
     const value = Value.ofText(string_.text, joining._type);
     const isKept = string_.keepsType || string_.type != joining._type;
     return Nullable!Value(isKept ? value.withKeptType : value);
-}
-
-
-// Stops at the `~` at `node` of a constant `null` and `element` when `element`
-// can be the literal of a struct or a union for D. The result is then an array
-// literal, which has conversions that another array does not have.
-private void checkLiteral(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Value element,
-) {
-    const isVariable =
-        element.hasAddress && element.type.qualifiers == Qualifiers.none;
-    if (!isVariable && reading.elaboration.kindOf(element.type).isAggregate)
-        reading.notImplemented(node, ofNullAndElement);
 }
 
 
@@ -651,12 +708,8 @@ private Value ofElement(Reading)(
     const next = elaboration.nextOf(joining._type);
     const size = reading.factsOf(next).size;
     const own = elaboration.ofText(bytesOf(element.constant)[0 .. size]);
-    if (!whole.isText) {
-        // D makes an array literal of a number, and can then convert it.
-        if (!isCharacter(next))
-            reading.notImplemented(node, ofNullAndElement);
+    if (!whole.isText)
         return Value.ofText(own, joining._type).withKeptType;
-    }
     const isAfter = joining._right == next;
     const text = isAfter
         ? elaboration.joined(whole.text, own)

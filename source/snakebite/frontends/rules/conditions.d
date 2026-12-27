@@ -901,6 +901,12 @@ private Value chosenArm(Reading)(
         if (hasLifetime(reading, chosen.type)
                 || hasLifetime(reading, other.type))
             reading.notImplemented(parts.first, conditionalOfLives);
+        // dmd still knows the value of the arm after the conversion.
+        if (chosen.isConstant && chosen.type != other.type)
+            reading.notImplemented(
+                chosenNode,
+                "a constant arm of a `?:` with arms of two types",
+            );
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
         auto value = takesFirst

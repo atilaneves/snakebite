@@ -621,9 +621,7 @@ private bool readArguments(Reading)(
     in Callee callee,
     in Reading.Mark start,
 ) {
-    import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
     import snakebite.frontends.rules.entities: sequenceAt;
-    import snakebite.frontends.rules.expressions: valueOperand;
     import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
     import snakebite.frontends.rules.order: canAssign;
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -672,21 +670,10 @@ private bool readArguments(Reading)(
                 if (earlier.isShared && isAffected)
                     keepBefore(reading, callee, firstCalled, i, argument);
             }
-            const parameter = isItem
-                ? Nullable!Type.init
-                : parameterForLiteral(reading, callee, number, argument);
             // `auto`: the call can get a copy.
-            auto value = Value.init;
-            if (isItem) {
-                const items = elaboration.itemsOf(sequence);
-                value = itemOperand(reading, items[item], argument);
-            } else if (parameter.isNull)
-                value = reading.readFolded(
-                    argument,
-                    () => valueOperand(reading, argument),
-                );
-            else
-                value = literalAsOneOf(reading, argument, [parameter.get]);
+            auto value = isItem
+                ? itemOperand(reading, sequence, item, argument)
+                : writtenOperand(reading, callee, number, argument);
             if (reading.isInvalid)
                 return false;
             const canNeedAddress = value.isAddressUnknown
@@ -743,14 +730,35 @@ private bool readArguments(Reading)(
 }
 
 
-// The value of `item`, an item of the sequence at `node`, which is an operand.
+// The value of `argument`, the expression that a call of `callee` has for the
+// parameter `number`.
+pragma(inline, true)
+private Value writtenOperand(Reading)(
+    ref Reading reading,
+    in Callee callee,
+    in uint number,
+    in NodeIndex argument,
+) {
+    import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
+    import snakebite.frontends.rules.expressions: valueOperand;
+
+    const parameter = parameterForLiteral(reading, callee, number, argument);
+    return parameter.isNull
+        ? reading.readFolded(argument, () => valueOperand(reading, argument))
+        : literalAsOneOf(reading, argument, [parameter.get]);
+}
+
+
+// The value of the item `index` of `sequence`, which is at `node`, an operand.
 private Value itemOperand(Reading)(
     ref Reading reading,
-    in Meaning item,
+    in Meaning sequence,
+    in size_t index,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: itemValue;
 
+    const item = reading.elaboration.itemsOf(sequence)[index];
     // It is for this expression only, which is no literal.
     reading.takeWanted;
     // D refuses a type here.

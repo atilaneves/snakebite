@@ -746,8 +746,10 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return Value.init;
     // `cast()` takes each qualifier of the value itself away.
     if (!qualifiers.isNull)
-        type = reading.elaboration
-            .qualified(value.type.unqualified, qualifiers.get).nullable;
+        type = reading.elaboration.qualified(
+            value.type.unqualified,
+            castQualifiers(reading, value.type, qualifiers.get),
+        ).nullable;
     // It is the same variable, if it is one: see `castExpIsLvalue` of dmd.
     if (value.type.unqualified == type.get.unqualified) {
         const converts = conversionOf(
@@ -762,13 +764,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         if (value.isInteger)
             same.conversions.enum_ = enumTargetAfterCast(value, type.get);
         same.type = type.get;
-        // It is the same slice for D.
-        // `auto`: it gets the place of the cast.
-        auto slice = reading.fixedSlice;
-        if (slice.node == parts.operand) {
-            slice.node = node;
-            reading.fixedSlice = slice;
-        }
+        reading.fixedSlice.follow(parts.operand, node);
         return same;
     }
     if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
@@ -856,6 +852,26 @@ private Value elementsAsPointer(Reading)(
 }
 
 
+// The qualifiers of a value of the type `from` after a cast to only the
+// qualifiers `written`. The elements of a static array keep some of their own
+// (`castMod` in `typesem.d`), and those are the ones of the array too.
+private Qualifiers castQualifiers(Reading)(
+    ref Reading reading,
+    in Type from,
+    in Qualifiers written,
+) {
+    const own = from.qualifiers;
+    if (own == Qualifiers.none
+            || reading.elaboration.kindOf(from) != TypeTable.Kind.staticArray)
+        return written;
+    if ((own & Qualifiers.immutable_) && (written & Qualifiers.const_))
+        return Qualifiers.immutable_;
+    if ((own & Qualifiers.shared_) && !(written & Qualifiers.immutable_))
+        return cast(Qualifiers) (written | Qualifiers.shared_);
+    return written;
+}
+
+
 // The cast of `value`, the expression at `operand`, to the slice `type` at
 // `node`.
 private Value castToSlice(Reading)(
@@ -873,13 +889,8 @@ private Value castToSlice(Reading)(
     // A later conversion of the text itself follows other rules after a cast.
     if (value.isConstant && !value.type.isAny(BasicType.null_))
         reading.notImplemented(node, "a cast of a constant to a slice");
-    // `auto`: it gets the cast.
-    auto slice = reading.fixedSlice;
-    if (slice.node == operand) {
-        slice.node = node;
-        slice.isCast = true;
-        reading.fixedSlice = slice;
-    }
+    reading.fixedSlice.isCast |= reading.fixedSlice.node == operand;
+    reading.fixedSlice.follow(operand, node);
     if (conversionOf(*elaboration, value.type, type) != Match.none)
         return implicitlyConverted(reading, value, type, node);
     const kind = elaboration.kindOf(value.type);

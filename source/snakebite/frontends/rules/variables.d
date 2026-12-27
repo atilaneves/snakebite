@@ -482,6 +482,8 @@ package Nullable!size_t numElementsOf(Reading)(
             ? Nullable!size_t(scope_.children(initializer).walkLength)
             : Nullable!size_t.init;
     const value = valueOfTyped(elaboration.valueOf(initial));
+    if (slice.isCast && value.isConstant && !value.isText)
+        reading.notImplemented(node, "the length of a cast of `null`");
     if (!takesLiteral && !isString(*elaboration, value))
         return Nullable!size_t.init;
     if (value.isText)
@@ -504,19 +506,23 @@ private bool isString(Lookup)(
 }
 
 
-// As `numElementsOf`, for a variable of a function that is not `static`, that
-// cannot change, and that gets `value`.
-package Nullable!uint numElementsOfLocal(Reading)(
+// The length, when D takes it for a constant, of a variable of a function that
+// is not `static`, that cannot change, and that gets `value`.
+package Nullable!(imported!"snakebite.frontends.rules.ranges".Range) lengthOfLocal(Reading)(
     ref Reading reading,
     in Value value,
 ) {
+    import snakebite.frontends.rules.ranges: Range;
+    import std.typecons: nullable;
+
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const isSlice =
         elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
     return isSlice && isString(*elaboration, value)
-        ? Nullable!uint(cast(uint) reading.lengthOfText(value))
-        : Nullable!uint.init;
+        ? Range.ofConstant(reading.lengthOfText(value), BasicType.ulong_)
+            .nullable
+        : Nullable!Range.init;
 }
 
 

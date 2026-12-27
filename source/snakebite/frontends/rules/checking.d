@@ -146,6 +146,7 @@ package Meaning convertedMeaningAt(Lookup)(
     import snakebite.frontends.rules.expressions:
         foldedOperand, implicitlyConverted;
     import snakebite.frontends.rules.mixins: ofPart;
+    import snakebite.frontends.rules.strings: isCharacter;
 
     const item = scope_.node(node);
     if (item.kind == Node.Kind.mixedPart)
@@ -159,6 +160,10 @@ package Meaning convertedMeaningAt(Lookup)(
     // D gives a literal the type that its use needs.
     if (item.kind == Node.Kind.arrayLiteral) {
         const kind = elaboration.kindOf(type);
+        // It is no string for dmd, and a `~` with it has another type.
+        if (kind == TypeTable.Kind.dynamicArray
+                && elaboration.nextOf(type).isCharacter)
+            scope_.notImplemented(node, "a string from an array literal");
         if (kind == TypeTable.Kind.dynamicArray
                 || kind == TypeTable.Kind.staticArray)
             return arrayMeaningAs(elaboration, scope_, node, type);
