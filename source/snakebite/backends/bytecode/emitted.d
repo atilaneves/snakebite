@@ -77,13 +77,13 @@ package struct EmittedCode {
     package CompileBuffer!long constants;
 
     // Every word of the instructions and constants that holds an address.
-    package Reloc[] relocs;
+    package CompileBuffer!Reloc relocs;
 
     package CompileBuffer!CallSite callSites;
 
     package CompileBuffer!AssertSite assertSites;
 
-    package PendingExceptionHandler[] exceptionHandlers;
+    package CompileBuffer!PendingExceptionHandler exceptionHandlers;
 
     package ColdRange[] cold;
 

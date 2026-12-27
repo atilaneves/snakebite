@@ -36,9 +36,7 @@ package struct MangledName {
     }
 
     package void put(scope const char[] text) {
-        const start = _text.length;
-        _text.extend(text.length);
-        _text.items[start .. $] = text;
+        _text.addUnset(text.length)[] = text;
     }
 
     package void put(in char c) {

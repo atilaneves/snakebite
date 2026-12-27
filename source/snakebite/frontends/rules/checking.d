@@ -274,7 +274,13 @@ private void checkPromises(Reading)(
     ref const Reading reading,
     in NodeIndex node,
 ) {
-    if (!reading.isInvalid && !reading.findings.keeps(reading.promises))
+    if (reading.isInvalid)
+        return;
+    // The end of a value to destroy is a call too.
+    const canBreak = !reading.findings.keeps(reading.promises)
+        || (reading.promises.hasPromise
+            && reading.numLives != reading.firstLive);
+    if (canBreak)
         reading.notImplemented(
             node,
             "a test of a call that can break an attribute",
@@ -363,7 +369,10 @@ package Meaning uncalledMeaning(Lookup)(
         return Meaning.unset;
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    return uncalledMember(reading, node);
+    const result = uncalledMember(reading, node);
+    if (result != Meaning.unset)
+        checkPromises(reading, node);
+    return result;
 }
 
 

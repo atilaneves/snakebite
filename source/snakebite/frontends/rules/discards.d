@@ -142,7 +142,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
                 staticAssert, assert_, fullImport, message, expansion,
-                templateMixin:
+                templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
