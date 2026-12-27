@@ -577,7 +577,7 @@ package Meaning argumentMeaning(Lookup)(
     // Nearly each argument is a name or a type. A call for each one costs 0.5 %
     // of the instructions of a module of templates.
     pragma(inline, true);
-    import snakebite.frontends.rules.checking: foldedMeaning;
+    import snakebite.frontends.rules.checking: foldedMeaning, withTypeOfArm;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.mixins: unmixed;
@@ -593,9 +593,12 @@ package Meaning argumentMeaning(Lookup)(
         return meaning;
     const isMade =
         item.kind == Node.Kind.call || item.kind == Node.Kind.arrayLiteral;
-    return isMade || item.isOperator
-        ? withValue(elaboration, scope_, meaning, node)
-        : meaning;
+    if (!isMade && !item.isOperator)
+        return meaning;
+    const value = withValue(elaboration, scope_, meaning, node);
+    return item.kind == Node.Kind.conditional
+        ? withTypeOfArm(elaboration, scope_, value, node)
+        : value;
 }
 
 

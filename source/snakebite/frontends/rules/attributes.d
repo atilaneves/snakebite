@@ -22,12 +22,34 @@ package bool isValidAttribute(Lookup)(
     in NodeIndex node,
 ) {
     scope held = elaboration.startHolding;
-    if (scope_.node(node).attributeForm == Node.AttributeForm.message)
-        return isMessage(elaboration, scope_, scope_.firstChild(node));
-    if (!holdAttributeArguments(elaboration, scope_, node))
+    const isMessage_ =
+        scope_.node(node).attributeForm == Node.AttributeForm.message;
+    const isValid = isMessage_
+        ? isMessage(elaboration, scope_, scope_.firstChild(node))
+        : holdAttributeArguments(elaboration, scope_, node);
+    if (!isValid) {
+        stopAtHiddenError(elaboration, scope_, node);
         return false;
-    checkHeld(elaboration, scope_, node, held.first);
+    }
+    if (!isMessage_)
+        checkHeld(elaboration, scope_, node, held.first);
     return true;
+}
+
+
+// Stops when dmd can accept the attribute at `node`, which is not valid. A
+// request for the attributes in a declaration can be in a test, which hides the
+// error, and dmd does not read the attribute a second time.
+private void stopAtHiddenError(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    if (elaboration.hasEarlyRequest)
+        scope_.notImplemented(
+            node,
+            "an attribute that is not valid and that a declaration asks for",
+        );
 }
 
 
@@ -100,7 +122,19 @@ package bool hasValidAttributes(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    foreach (attribute; attributesIn(scope_, node))
+    pragma(inline, true);
+
+    return !scope_.node(node).hasUserAttributes
+        || areValid(elaboration, scope_, attributesIn(scope_, node));
+}
+
+
+private bool areValid(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    Children attributes,
+) {
+    foreach (attribute; attributes)
         if (!isValidAttribute(elaboration, scope_, attribute))
             return false;
     return true;
@@ -158,9 +192,12 @@ private bool holdAttributeArguments(Lookup)(
     // arguments another meaning.
     const isInFunction = !scope_.instance.isNone
         && elaboration.templateOf(scope_.instance).isFunction;
+    const key = KnownAttributes.Key(scope_.module_, scope_.instance, node);
+    if (elaboration.isReading(key))
+        scope_.notImplemented(node, "an attribute that asks for itself");
+    scope open = elaboration.startAttribute(key);
     if (isInFunction)
         return holdNewArguments(elaboration, scope_, node);
-    const key = KnownAttributes.Key(scope_.module_, scope_.instance, node);
     const arguments = elaboration.knownArguments(key);
     if (arguments != Meaning.unset) {
         elaboration.holdEach(arguments);
@@ -187,6 +224,7 @@ private bool holdNewArguments(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.requests: argumentMeaning;
+    import snakebite.frontends.rules.traits: isRefusedName;
 
     const form = scope_.node(node).attributeForm;
     const canRun = form != Node.AttributeForm.ofEnumMember;
@@ -195,8 +233,15 @@ private bool holdNewArguments(Lookup)(
             scope_.notImplemented(argument, inEnumMember);
         const first = elaboration.numHeld;
         const arguments = argumentMeaning(elaboration, scope_, argument);
+        // dmd accepts it only without parentheses around it.
+        if (isRefusedName(elaboration, scope_, arguments, argument))
+            scope_.notImplemented(
+                argument,
+                "a function with `@disable` as an attribute",
+            );
         if (!arguments.isValid) {
             stopAtNoValue(elaboration, scope_, argument);
+            stopAtUnread(elaboration, scope_, argument);
             return false;
         }
         elaboration.holdEach(arguments);
@@ -290,6 +335,74 @@ private void stopAtNoValue(Lookup)(
 }
 
 
+// Stops when dmd can accept the argument at `node`, which has no value, such as
+// `1 / 0`. dmd does not ask for the value after the search for an attribute of
+// `core.attribute` on a function that starts the program, or after a
+// `__traits(getAttributes)` in a declaration (`getAttributes` in
+// `attribsem.d`).
+private void stopAtUnread(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    if (hasTypeOfValue(elaboration, scope_, node))
+        scope_.notImplemented(node, "an attribute whose value dmd cannot find");
+}
+
+
+// Whether the expression at `node`, which can have no value, has a type.
+private bool hasTypeOfValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    if (scope_.node(node).isOperator)
+        return !checkedType(elaboration, scope_, node).isNull;
+    const outer = elaboration.isInTypeof.setUntilEnd(true);
+    return meaningOf(elaboration, scope_.inTypeof, node).isValid;
+}
+
+
+// Whether dmd knows what the arguments of the attribute at `node` mean when it
+// comes to the declaration: a name that only a later `mixin` or `static if`
+// declares is an error. It asks for the values later.
+package bool isAttributeKnown(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.knownattributes: KnownAttributes;
+    import snakebite.frontends.rules.variables: checkIsTyped;
+    import std.algorithm.searching: all;
+
+    if (scope_.node(node).attributeForm == Node.AttributeForm.message)
+        return true;
+    scope open = elaboration.startAttribute(
+        KnownAttributes.Key(scope_.module_, scope_.instance, node),
+    );
+    bool isKnown(in NodeIndex argument) {
+        const meaning = meaningOf(elaboration, scope_, argument);
+        if (meaning.isVariable)
+            checkIsTyped(
+                elaboration,
+                elaboration.variableAt(meaning.variable),
+                scope_,
+                argument,
+            );
+        return meaning.isValid || hasTypeOfValue(elaboration, scope_, argument);
+    }
+    const areKnown = scope_.children(node).all!isKnown;
+    if (!areKnown)
+        stopAtHiddenError(elaboration, scope_, node);
+    return areKnown;
+}
+
+
 // `meaning`, which is what the argument at `node` or an item of it means, or
 // its value: D wants one at compile time.
 private Meaning valueAsAttribute(Lookup)(
@@ -298,6 +411,7 @@ private Meaning valueAsAttribute(Lookup)(
     in NodeIndex node,
     in Meaning meaning,
 ) {
+    import snakebite.frontends.rules.aggregates: initialOf;
     import snakebite.frontends.rules.checking: ofLocal, stopAtRuntime;
     import snakebite.frontends.rules.variables: ofVariable;
 
@@ -318,13 +432,22 @@ private Meaning valueAsAttribute(Lookup)(
         if (local.isThis)
             return meaning;
         const hasValue = !local.constant.isNull || !local.initializer.isNone;
+        if (!hasValue && local.type.isFixed)
+            stopAtRuntime(scope_, node);
         return hasValue
             ? ofLocal(elaboration, scope_, meaning, node)
             : Meaning.invalid;
     }
-    // dmd: "cannot be read at compile time".
-    if (meaning.isField)
-        return Meaning.invalid;
+    if (meaning.isField) {
+        const field = elaboration.field(meaning.field);
+        const hasValue = field.type.isFixed
+            && !elaboration.scopeOfMembers(field.owner)
+                .isAbsent(field.initializer);
+        // dmd: "cannot be read at compile time".
+        return hasValue
+            ? initialOf(elaboration, field.owner, meaning.field)
+            : Meaning.invalid;
+    }
     if (meaning.isRuntime || meaning.kind == Meaning.Kind.runtimeOfEnum)
         stopAtRuntime(scope_, node);
     return meaning;
@@ -350,11 +473,48 @@ package Meaning attributesMeaning(Lookup)(
     const owner = ownerAt(elaboration, scope_, node, argument);
     if (owner.isNull)
         return Meaning.invalid;
+    if (!elaboration.analysisPlace.module_.isNone)
+        elaboration.hasEarlyRequest = true;
     scope held = elaboration.startHolding;
     const first = held.first;
     return holdAttributes(elaboration, owner.get)
         ? elaboration.ofSequence(elaboration.heldFrom(first))
         : Meaning.invalid;
+}
+
+
+// Stops when dmd can give a variable that an argument of the attribute at
+// `node` names, and not its value: see `stopAtUnread`.
+private void stopAtKeptName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import std.algorithm.searching: any;
+
+    bool isVariable(in NodeIndex argument) {
+        if (!isName(scope_.node(argument).kind))
+            return false;
+        const meaning = meaningOf(elaboration, scope_, argument);
+        return meaning.isVariable || meaning.isField;
+    }
+    if (scope_.children(node).any!isVariable
+            && (elaboration.hasEarlyRequest || startsProgram(scope_)))
+        scope_.notImplemented(
+            node,
+            "an attribute whose value dmd does not demand",
+        );
+}
+
+
+// Whether a function of the module starts the program or a thread of it.
+private bool startsProgram(in Scope scope_) @safe {
+    import snakebite.frontends.syntax.representation: Extent;
+    import std.algorithm.searching: any;
+
+    return Extent.init.templatesTo(scope_.end)
+        .any!(index => !scope_.template_(index).startRole.isNull);
 }
 
 
@@ -379,9 +539,11 @@ private bool holdAttributes(Lookup)(
 ) {
     const scope_ = declaration._scope;
     if (!declaration._node.isNone)
-        foreach (attribute; attributesIn(scope_, declaration._node))
+        foreach (attribute; attributesIn(scope_, declaration._node)) {
+            stopAtKeptName(elaboration, scope_, attribute);
             if (!holdAttributeArguments(elaboration, scope_, attribute))
                 return false;
+        }
     return declaration._last.isNone
         || holdUpTo(elaboration, scope_, declaration._last);
 }
@@ -405,6 +567,7 @@ private bool holdUpTo(Lookup)(
             && elaboration.instance(instance).template_ != attribute.template_)
         instance = elaboration.instance(instance).outer;
     const around = elaboration.scopeIn(scope_.module_, instance);
+    stopAtKeptName(elaboration, around, attribute.node);
     return holdAttributeArguments(elaboration, around, attribute.node);
 }
 
@@ -420,8 +583,11 @@ private Nullable!AttributeOwner ownerAt(Lookup)(
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.entities: isMember, memberAsked;
     import snakebite.frontends.rules.samevalues: constantIn, namedConstantAt;
+    import snakebite.frontends.rules.traits: isRefusedName;
 
     const meaning = meaningOf(elaboration, scope_, argument);
+    if (isRefusedName(elaboration, scope_, meaning, argument))
+        return Nullable!AttributeOwner.init;
     const isOfValue = meaning.isValue || meaning.isRuntime
         || meaning.kind == Meaning.Kind.runtimeOfEnum;
     if (!isOfValue)

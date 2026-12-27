@@ -1376,6 +1376,8 @@ package struct Reading(Lookup, Writer) {
     }
 
     private void storeText(in Value value, in size_t place) {
+        import snakebite.frontends.rules.images: addressInData;
+        import snakebite.frontends.rules.strings: isCharacter;
         import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
         static if (hasCode) {
@@ -1383,10 +1385,21 @@ package struct Reading(Lookup, Writer) {
                 CodeWriter.placeAfter(place, arrayLengthOffset),
                 lengthOfText(value),
             );
-            writer.loadFixedAddress(
-                CodeWriter.placeAfter(place, arrayPointerOffset),
-                elaboration.addressOfText(value.text),
-            );
+            const pointer = CodeWriter.placeAfter(place, arrayPointerOffset);
+            const slice = elaboration.valuesOf(value.type);
+            const element = elaboration.nextOf(slice);
+            // The code of an expression at compile time runs one time, so such
+            // an array can have its elements in one place.
+            if (function_.isNone && !element.isCharacter)
+                writer.loadWord(
+                    pointer,
+                    addressInData(*elaboration, source, value.text, element),
+                );
+            else
+                writer.loadFixedAddress(
+                    pointer,
+                    elaboration.addressOfText(value.text),
+                );
         }
     }
 

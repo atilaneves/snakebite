@@ -26,8 +26,10 @@ package void variables(
 ) @safe {
     parser.takeBack(first);
     const isShared = (attributes.qualifiers & Qualifiers.shared_) != 0;
-    if (attributes.isRef || (isShared && attributes.isGshared))
+    if (isShared && attributes.isGshared)
         return parser.fail;
+    if (attributes.isRef)
+        parser.missing("a `ref` variable of a module or of a template");
     const isOther = attributes.isScope || attributes.isReturn
         || attributes.isDisabled
         || attributes.isIntrinsic || attributes.isCrtConstructor
@@ -35,12 +37,17 @@ package void variables(
         || (attributes.isAuto && !typeStart.isNull);
     if (isOther)
         parser.missing("this attribute of a variable");
-    const isAlone = !typeStart.isNull && typeStart.get == start
-        && parser.outerAttributes == FunctionAttributes.init;
     const all = attributes.within(parser.outerAttributes);
-    const isLikeField = !all.isStatic && isInTemplateOfStruct(parser);
-    if (isLikeField && !isAlone)
-        parser.missing("an attribute of a variable of a template in a struct");
+    const isLikeField = !all.isStatic && parser.isInTemplate
+        && isInTemplateOfStruct(parser);
+    if (isLikeField) {
+        const isAlone = !typeStart.isNull && typeStart.get == start
+            && parser.outerAttributes == FunctionAttributes.init;
+        if (!isAlone)
+            parser.missing(
+                "an attribute of a variable of a template in a struct",
+            );
+    }
     do
         variable(parser, all, start, typeStart, isLikeField);
     while (!parser.isInvalid && parser.accept(Token.Kind.comma));
@@ -48,12 +55,11 @@ package void variables(
 }
 
 
-// Whether the text is directly in a template that is in a struct. dmd permits a
-// variable there that is not `static`, but not with each attribute: "cannot use
-// template to add field to aggregate".
+// Whether the text, which is in a template, is directly in one that is in a
+// struct. dmd permits a variable there that is not `static`, but not with each
+// attribute: "cannot use template to add field to aggregate".
 private bool isInTemplateOfStruct(ref Parser parser) @safe {
-    if (!parser.isInTemplate || parser.isInMembers
-            || parser.templatePosition.isFunction)
+    if (parser.isInMembers || parser.templatePosition.isFunction)
         return false;
     // Not `auto`, which is `const` here: it goes out.
     TemplateIndex template_ = parser.ownTemplate.outer;

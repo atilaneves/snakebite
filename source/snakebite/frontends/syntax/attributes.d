@@ -11,7 +11,7 @@ module snakebite.frontends.syntax.attributes;
 private:
 
 
-import snakebite.frontends.syntax.numbers: AttributeIndex;
+import snakebite.frontends.syntax.numbers: AttributeIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Node, UserAttribute;
@@ -160,8 +160,14 @@ package bool hasPassedLiteral(ref Parser parser, in uint numBefore) @safe {
 // Reads the attributes that the parser went past since there were `numBefore`
 // of them, as nodes at the end, and goes back to the position.
 package void readPassedAttributes(ref Parser parser, in uint numBefore) @safe {
-    if (parser.numPassedAttributes == numBefore)
-        return;
+    pragma(inline, true);
+
+    if (parser.numPassedAttributes != numBefore)
+        readEachPassed(parser, numBefore);
+}
+
+
+private void readEachPassed(ref Parser parser, in uint numBefore) @safe {
     const next = parser.token.start;
     foreach (i; numBefore .. parser.numPassedAttributes) {
         if (parser.isInvalid)
@@ -170,12 +176,38 @@ package void readPassedAttributes(ref Parser parser, in uint numBefore) @safe {
         parser.moveTo(pending._start);
         const node = parser.nextNode;
         readAttribute(parser, pending._form);
+        if (canBreakPromise(parser, node, pending._form))
+            parser.missing(
+                "a function literal in the attribute of a declaration that can "
+                    ~ "have `@safe`, `pure`, `nothrow` or `@nogc` around it",
+            );
         if (!pending._attribute.isNone)
             parser.placeAttribute(pending._attribute, node);
     }
     parser.dropPassedAttributes(numBefore);
     if (!parser.isInvalid)
         parser.moveTo(next);
+}
+
+
+// Whether the attribute of the source whose nodes start at `first` has a
+// function literal that gets a promise, such as `@safe`, from the text around
+// the declaration. For a parameter that is also one of its function, whose text
+// can be after the parameter.
+private bool canBreakPromise(
+    ref Parser parser,
+    in NodeIndex first,
+    in Node.AttributeForm form,
+) @safe {
+    import std.algorithm.iteration: map;
+    import std.algorithm.searching: any;
+    import std.range: iota;
+
+    const canHavePromise = form == Node.AttributeForm.ofParameter
+        || parser.outerAttributes.hasPromise;
+    return canHavePromise && iota(first.value, parser.nextNode.value)
+        .map!(value => parser.node(NodeIndex(value)).kind)
+        .any!(kind => kind == Node.Kind.functionLiteral);
 }
 
 

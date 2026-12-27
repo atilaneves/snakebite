@@ -211,7 +211,8 @@ private Meaning compiles(Lookup)(
         const meaning = isLogical
             ? checkedMeaning(elaboration, inside, argument)
             : meaningOf(elaboration, inside, argument);
-        if (!meaning.isValid)
+        if (!meaning.isValid
+                || isRefusedName(elaboration, inside, meaning, argument))
             return Meaning.ofBool(false);
     }
     return Meaning.ofBool(!arguments.empty);
@@ -351,6 +352,22 @@ private bool isFunction(Lookup)(
     const symbol = elaboration.symbolOf(meaning);
     return elaboration.scopeOf(symbol.module_).template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether D refuses the use at `node` of `meaning`, because it is the name alone
+// of a function with `@disable` and with no overload.
+package bool isRefusedName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    pragma(inline, true);
+
+    return meaning.isSymbol && scope_.node(node).isIdentifier
+        && elaboration.hasOneTemplate(elaboration.symbolOf(meaning))
+        && isDisabled(elaboration, meaning);
 }
 
 

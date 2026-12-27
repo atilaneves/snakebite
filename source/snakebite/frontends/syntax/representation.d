@@ -334,6 +334,18 @@ package(snakebite.frontends) struct Node {
         return node;
     }
 
+    // Whether a `parameter` or an `enumMember` has an attribute of the source.
+    package(snakebite.frontends) bool hasUserAttributes() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.parameter || kind == Kind.enumMember)
+    {
+        return (_flags & Flag.hasUserAttributes) != 0;
+    }
+
+    package void setUserAttributes() @safe @nogc nothrow pure {
+        setFlag(Flag.hasUserAttributes, true);
+    }
+
     private void setFlag(in Flag flag, in bool value) @safe @nogc nothrow pure {
         _flags = cast(ubyte) (value ? _flags | flag : _flags & ~flag);
     }
@@ -342,6 +354,7 @@ package(snakebite.frontends) struct Node {
         assigns = 1,
         isInParentheses = 2,
         isMemberOfEnum = 4,
+        hasUserAttributes = 8,
     }
 
     private ubyte _flags;
@@ -2147,6 +2160,7 @@ package(snakebite.frontends) struct Extent {
     private NodeIndex _node = NodeIndex(0);
     private DeclarationIndex _declaration = DeclarationIndex(0);
     private ImportIndex _import = ImportIndex(0);
+    private AttributeIndex _attribute = AttributeIndex(0);
 
     // The first node after the place.
     package NodeIndex node() const {
@@ -2167,6 +2181,10 @@ package(snakebite.frontends) struct Extent {
 
     package(snakebite.frontends) auto importsTo(in Extent end) const {
         return indices(_import, end._import);
+    }
+
+    package(snakebite.frontends) auto attributesTo(in Extent end) const {
+        return indices(_attribute, end._attribute);
     }
 
     private static auto indices(Index)(in Index first, in Index end) {
@@ -3178,6 +3196,8 @@ package(snakebite.frontends) struct Representation {
     in (_attributed.length == 0
         || _attributed.items[$ - 1]._node.value < node.value)
     {
+        pragma(inline, true);
+
         if (!last.isNone)
             _attributed.put(Attributed(node, last));
     }
@@ -3238,6 +3258,7 @@ package(snakebite.frontends) struct Representation {
             _nodes.next,
             _declarations.next,
             _imports.next,
+            _userAttributes.next,
         );
     }
 

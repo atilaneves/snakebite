@@ -133,6 +133,9 @@ package AttributesOf functionOrVariables(
         parser.wholeType;
         parser.takeBack(type);
         head.result = FunctionHead.Result.typed;
+        // dmd reads `int:3;` also where there can be no field.
+        if (parser.token == Token.Kind.colon)
+            parser.missing(bitField);
     } else if (last != Attribute.storageClass) {
         parser.fail;
         return AttributesOf.oneDeclaration;
@@ -1306,6 +1309,7 @@ private bool parameter(ref Parser parser) @safe {
     // dmd: "user-defined attributes cannot appear as postfixes".
     if (parser.token == Token.Kind.at_)
         parser.fail;
+    const hasAttributes = parser.numPassedAttributes != numPassed;
     readPassedAttributes(parser, numPassed);
     parser.close(parameter);
     const isTyped = parser.accept(Token.Kind.ellipsis);
@@ -1321,6 +1325,8 @@ private bool parameter(ref Parser parser) @safe {
     passedAs.hasStorage = storage != ParameterStorage.init;
     if (passedAs.hasStorage)
         parser.setStorage(parameter, storage);
+    if (hasAttributes)
+        node.setUserAttributes;
     node.passedAs(passedAs, slot);
     parser.setNode(parameter, node);
     return isTyped;

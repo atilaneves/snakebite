@@ -378,12 +378,15 @@ private void stopAtLaterName(Lookup)(
 ) {
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
+    // dmd keeps the answer of a test in an attribute. The rules read the
+    // attribute a second time for its value, and then the name can be there.
+    const isLasting = elaboration.isInAttribute && elaboration.isInOperand;
     // Not `auto`, which is `const` here: they go out.
     InstanceIndex around = scope_.instance;
     ModuleIndex module_ = scope_.module_;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         const outer = elaboration.scopeOf(around);
-        const canGet = elaboration.readsInOrder(around)
+        const canGet = elaboration.readsInOrder(around) && !isLasting
             ? !elaboration.isInOperand && elaboration.isOpen(around)
                 && hasWaitingMixin(elaboration, outer)
             : elaboration.hasLaterBlock(outer);
@@ -393,7 +396,7 @@ private void stopAtLaterName(Lookup)(
             module_ = elaboration.mixinOf(around).module_;
     }
     const outermost = elaboration.scopeOf(module_);
-    const canGet = elaboration.readsInOrder(module_)
+    const canGet = elaboration.readsInOrder(module_) && !isLasting
         ? !elaboration.isInOperand && outermost.hasWaitingMixin
         : outermost.isWaiting;
     if (canGet)

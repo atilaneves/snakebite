@@ -1364,14 +1364,12 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     auto declared = Local(type, place, /*isRef*/ false);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);
     declared.node = node;
-    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
-    if (value.isNumber && (type.qualifiers & fixed)
-            && item.kind != Node.Kind.uninitialized) {
+    if (type.isFixed && item.kind != Node.Kind.uninitialized) {
         if (value.isInteger)
             declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
-        else {
+        else if (!isInitial) {
             declared.initializer = parts.initializer;
             declared.instance = reading.source.instance;
         }

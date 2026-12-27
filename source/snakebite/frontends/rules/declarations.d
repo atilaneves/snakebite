@@ -153,9 +153,11 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex valueNode,
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
-    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
+    import snakebite.frontends.rules.compiletime:
+        isName, meaningOf, typeAt, valueMeaningOf;
     import snakebite.frontends.rules.enums: firstOfType;
     import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.variables: checkIsTyped;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
@@ -181,6 +183,16 @@ package Meaning constantMeaning(Lookup)(
         if (!value.isValue)
             return Meaning.invalid;
         const type = elaboration.valueOf(value).type;
+        if (type.isFixed && isName(item.kind)) {
+            const named = meaningOf(elaboration, inside, part);
+            if (named.isVariable)
+                checkIsTyped(
+                    elaboration,
+                    elaboration.variableAt(named.variable),
+                    inside,
+                    part,
+                );
+        }
         // A trait does not see such a constant as a function.
         if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
             scope_.notImplemented(valueNode, "a constant that is a function");
