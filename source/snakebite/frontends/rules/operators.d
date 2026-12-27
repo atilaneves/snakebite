@@ -63,10 +63,15 @@ package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
         && (isOrderSeen(reading, parts.left, parts.right)
             || isOrderSeen(reading, parts.right, parts.left));
     const start = isSeen ? reading.mark : Reading.Mark.init;
-    const left = operandOf(reading, reading.node(node).operator, parts.left);
-    return isEquality && isComparedInMemory(reading, left, node)
-        ? operandsInMemory(reading, left, node, isSeen, start)
-        : operandsAfter(reading, left, node);
+    Operands operands;
+    operands.left =
+        operandOf(reading, reading.node(node).operator, parts.left);
+    if (isEquality && isComparedInMemory(reading, operands.left, node))
+        operands =
+            operandsInMemory(reading, operands.left, node, isSeen, start);
+    else
+        readRight(reading, operands, node);
+    return operands;
 }
 
 
@@ -79,33 +84,32 @@ private Value operandOf(Reading)(
     const refusesTypes = operator == Operator.equal
         || operator == Operator.notEqual || operator.isShift
         || operator == Operator.concatenate;
-    return refusesTypes
-        ? valueOperand(reading, node)
-        : anyOperand(reading, node);
+    // Two results, and no `?:`, which makes one more copy of the value.
+    if (refusesTypes)
+        return valueOperand(reading, node);
+    return anyOperand(reading, node);
 }
 
 
-// Reads the right operand of the operator at `node` after the left one, which
-// is `left`.
-private Operands operandsAfter(Reading)(
+// Reads the right operand of the operator at `node` into `operands`, which have
+// the left one. The left one then gets a place that stays.
+private void readRight(Reading)(
     ref Reading reading,
-    auto ref in Value left,
+    ref Operands operands,
     in NodeIndex node,
 ) {
     // Each expression with an operator comes here.
     pragma(inline, true);
 
-    import snakebite.frontends.rules.order: Division, heldBefore;
+    import snakebite.frontends.rules.order: Division, hold;
 
     const right = reading.parts!OperandParts(node).right;
     const canSwap = reading.node(node).operator.permitsSwap;
     const division = canSwap ? Division.first : Division.inOrder;
-    Operands operands;
-    operands.left = heldBefore(reading, left, right, division);
-    operands.right = reading.settled(
-        operandOf(reading, reading.node(node).operator, right),
-    );
-    return operands;
+    hold(reading, operands.left, right, division);
+    operands.right =
+        operandOf(reading, reading.node(node).operator, right);
+    reading.settle(operands.right);
 }
 
 
@@ -194,33 +198,28 @@ package Operands unified(Reading)(
 ) {
     if (reading.isInvalid)
         return Operands.init;
-    const areBool = operands.left.basic == BasicType.bool_
-        && operands.right.basic == BasicType.bool_;
-    return areBool && bools == BoolOperands.kept
-        ? operands
-        : convertedTo(
-            reading,
-            operands,
-            commonType(operands.left.basic, operands.right.basic),
-        );
-}
-
-
-private Operands convertedTo(Reading)(
-    ref Reading reading,
-    auto ref in Operands operands,
-    in BasicType type,
-) {
     // Most operands have the type already, so one copy of them is enough.
     // Not `auto`, which is `const` here: the others get a new value.
     Operands result = operands;
-    void convert(ref Value operand) {
-        if (!operand.isOf(type) || operand.isResult)
-            operand = reading.settled(castTo(reading, operand, type));
+    const areBool = operands.left.basic == BasicType.bool_
+        && operands.right.basic == BasicType.bool_;
+    if (!areBool || bools != BoolOperands.kept) {
+        const type = commonType(operands.left.basic, operands.right.basic);
+        convert(reading, result.left, type);
+        convert(reading, result.right, type);
     }
-    convert(result.left);
-    convert(result.right);
     return result;
+}
+
+
+private void convert(Reading)(
+    ref Reading reading,
+    ref Value operand,
+    in BasicType type,
+) {
+    if (!operand.isOf(type))
+        operand = castTo(reading, operand, type);
+    reading.settle(operand);
 }
 
 
@@ -231,11 +230,11 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: each operator is the left operand of the next one.
     auto operands = operandsOf(reading, chain.front);
     while (true) {
-        const value = resultOfAll(reading, chain.front, operands);
+        operands.left = resultOfAll(reading, chain.front, operands);
         chain.popFront;
         if (reading.isInvalid || chain.empty)
-            return value;
-        operands = operandsAfter(reading, value, chain.front);
+            return operands.left;
+        readRight(reading, operands, chain.front);
     }
 }
 
@@ -253,11 +252,23 @@ private Value resultOfAll(Reading)(
         return reading.invalid;
     if (!operands.areIntegers && !operands.areFloating)
         return resultOfOthers(reading, node, operands);
+    return resultOfNumbers(reading, node, operands);
+}
+
+
+// As above, for operands that are both integers or both floating point numbers.
+private Value resultOfNumbers(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    auto ref in Operands operands,
+) {
     const operator = reading.node(node).operator;
-    const value = operands.areIntegers
+    // `auto`: it gets the qualifiers.
+    auto value = operands.areIntegers
         ? resultOf(reading, operator, operands)
         : floatingResult(reading, node, operands);
-    return value.withQualifiersOf(operator, operands);
+    qualify(value, operator, operands);
+    return value;
 }
 
 
@@ -282,18 +293,18 @@ private bool areComparable(Reading)(
 }
 
 
-// `value`, the result of `operator` on `operands`, with the type that D gives
+// Gives `value`, the result of `operator` on `operands`, the type that D gives
 // it: a result has the qualifiers of its operands when both have one type and
 // D promotes neither.
-private Value withQualifiersOf(
-    Value value,
+private void qualify(
+    ref Value value,
     in Operator operator,
     in ref Operands operands,
 ) @safe @nogc nothrow pure {
     const left = operands.left.type;
     const right = operands.right.type;
     if (operator.isComparison || value.basic != operands.left.basic)
-        return value;
+        return;
     // D converts no operand of `&`, `|` or `^` on two values of `bool`.
     const areBool = operator.isBitwise && value.basic == BasicType.bool_;
     if (operator.isShift || right == left || areBool)
@@ -303,7 +314,6 @@ private Value withQualifiersOf(
     else if (left.plain == right.plain)
         // The value of an enum and another type is no enum.
         value.type = left.plain;
-    return value;
 }
 
 

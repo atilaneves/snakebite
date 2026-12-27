@@ -872,7 +872,9 @@ private Value chosenArm(Reading)(
     const isReturned = wanted.taker == Wanted.Taker.caller;
     reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
     const chosenNode = takesFirst ? parts.first : parts.second;
-    const chosen = reading.settled(expression(reading, chosenNode));
+    // `auto`: it can get a place that stays.
+    auto chosen = expression(reading, chosenNode);
+    reading.settle(chosen);
     const setInChosen = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     Value other;

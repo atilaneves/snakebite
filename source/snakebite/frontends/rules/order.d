@@ -74,12 +74,28 @@ package Value heldBefore(Reading)(
     in NodeIndex later,
     in Division division = Division.inOrder,
 ) {
+    // Not `auto`, which is `const` here: it can get another place.
+    Value held = value;
+    hold(reading, held, later, division);
+    return held;
+}
+
+
+// Makes `value` what `heldBefore` gives, with no copy of a value that is that
+// already.
+package void hold(Reading)(
+    ref Reading reading,
+    ref Value value,
+    in NodeIndex later,
+    in Division division,
+) {
     if (!value.isShared)
-        return reading.settled(value);
+        return reading.settle(value);
     const canFail = value.access != Access.direct;
     const isLoaded = canAssign(reading, later)
         || (canFail && canStop(reading, later, division));
-    return isLoaded ? reading.owned(value) : value;
+    if (isLoaded)
+        value = reading.owned(value);
 }
 
 
