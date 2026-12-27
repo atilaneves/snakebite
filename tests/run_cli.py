@@ -2429,6 +2429,35 @@ def test_call_of_an_absent_function_names_its_declaration_on_each_backend(
             backend, output(result))
 
 
+# A program finds a function of readline only when it names the library, as in a
+# native link. The REPL uses readline, and `bin/sb` must not have it for that.
+@pytest.mark.parametrize("backend", FILE_BACKENDS)
+@pytest.mark.parametrize("names_library", [False, True])
+def test_function_of_readline_needs_the_library(
+    tmp_path: Path, backend: str, names_library: bool,
+) -> None:
+    libraries = 'libs "readline"\n' if names_library else ""
+    write(tmp_path / "app" / "dub.sdl",
+          dub_project_recipe("needs-readline") + libraries)
+    write(tmp_path / "app" / "source" / "main.d", """
+        module main;
+        extern(C) void using_history();
+        int main() {
+            using_history;
+            return 4;
+        }
+        """)
+
+    result = run_app(tmp_path, backend)
+
+    if names_library:
+        assert result.returncode == 4, output(result)
+    else:
+        assert result.returncode != 0, output(result)
+        assert "cannot resolve the symbol `using_history`" in result.stderr, (
+            output(result))
+
+
 def test_never_called_absent_function_that_ffi_cannot_call_runs_on_each_backend(
     tmp_path: Path,
 ) -> None:
