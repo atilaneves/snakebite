@@ -430,11 +430,12 @@ private struct TryCatchPlan {
 
 // What a `try`/`finally` statement does whatever its body runs: the scope a
 // throw reaches, and whether the `finally` body runs when the body falls
-// through or leaves with a jump other than a `goto`.
+// through, leaves with a jump other than a `goto`, or throws.
 package struct FinallyPlan {
     private ExceptionCandidate[] candidates;
     private bool fallThroughRuns;
     private bool transferRuns;
+    private bool throwRuns;
 }
 
 // Whether a `finally` body runs depends on the statement, how control
@@ -2612,6 +2613,12 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         return _shared.tryCatchPlans.insert(statement, plan);
     }
 
+    // The function that an analysis is for: the one that the preparation
+    // reads, or else the running one.
+    extern(D) private FuncDeclaration plannedFunction() {
+        return _preparing is null ? _function : _preparing;
+    }
+
     extern(D) package FinallyPlan* finallyPlanOf(
         TryFinallyStatement statement,
     ) {
@@ -2634,6 +2641,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         plan.transferRuns = runsFinally(
             FinallyKey(statementKey, null, FinallyKey.Exit.transfer),
             statement);
+        plan.throwRuns = runsCleanups(plannedFunction);
         return _shared.finallyPlans.insert(statement, plan);
     }
 
@@ -2700,7 +2708,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         import snakebite.language.control.unwinding: unwindPlanOf;
 
         // The unwind planner takes mutable ScopeFrame arrays from dmd.
-        auto scopes = scopesOf(_preparing is null ? _function : _preparing);
+        auto scopes = scopesOf(plannedFunction);
         auto source = scopes.through(statement);
         ScopeFrame[] destination;
         final switch (key.exit) with (FinallyKey.Exit) {
@@ -2777,7 +2785,6 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         scope TreeFlow delegate() body_,
         scope TreeFlow delegate() cleanup,
     ) {
-        const cleansOnThrow = runsCleanups(_function);
         _activeExceptionScopes.push(ActiveExceptionScope(plan.candidates));
         auto scopeActive = true; // Cleared after the scope is removed explicitly.
         scope (exit)
@@ -2793,7 +2800,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         try
             flow = body_();
         catch (GuestException exception) {
-            if (!cleansOnThrow) {
+            if (!plan.throwRuns) {
                 isPassed = true;
                 throw exception;
             }
@@ -7691,7 +7698,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             return recent.plan;
 
         // Preparation supplies its caller; execution supplies the active one.
-        auto caller = _preparing is null ? _function : _preparing;
+        auto caller = plannedFunction;
         const plan = _shared.facts.contextOf(expression, caller, callee);
         *recent = CalleeContextSlot(key, plan);
         return plan;
