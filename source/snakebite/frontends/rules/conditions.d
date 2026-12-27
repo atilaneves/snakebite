@@ -9,7 +9,8 @@ import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.checking: stopAtTemplateIn;
 import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf;
-import snakebite.frontends.rules.commontypes: commonTypeOf, commonTypeOfNumbers;
+import snakebite.frontends.rules.commontypes:
+    armOf, commonTypeOf, commonTypeOfNumbers;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
@@ -586,7 +587,7 @@ package Value conditionalValue(Reading)(
         storeBuilt(reading, first, place);
     } else if (isInMemory) {
         place = reading.reserveTemporary(TypeFacts.pointer);
-        reading.loadAddress(place, reading.placeOf(first));
+        reading.storeAddress(first, place);
     } else if (first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
@@ -627,7 +628,7 @@ package Value conditionalValue(Reading)(
         if (isInPlace)
             storeBuilt(reading, second, place);
         else if (isInMemory)
-            reading.loadAddress(place, reading.placeOf(second));
+            reading.storeAddress(second, place);
         else
             reading.store(second, place);
         reading.resolveHere(afterFirst);
@@ -860,8 +861,8 @@ private Value choiceOfTwoTypes(Reading)(
         *reading.elaboration,
         reading.source,
         node,
-        first,
-        second,
+        armOf(*reading.elaboration, first),
+        armOf(*reading.elaboration, second),
     );
     if (type.isNull)
         return reading.invalid;

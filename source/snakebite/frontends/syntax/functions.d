@@ -135,7 +135,8 @@ package bool startsGroup(
 }
 
 
-private enum functionQualifier = "a qualifier of a function";
+private enum functionQualifier =
+    "a qualifier before a variable of a module or before a function";
 
 
 package enum bitField = "a bit field";

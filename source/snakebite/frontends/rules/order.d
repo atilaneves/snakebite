@@ -21,6 +21,14 @@
 // (`el_sideeffect` of `elem.d`), also in the code that dmd adds: the check of
 // an index and the comparison of memory are calls.
 //
+// While dmd compiles, it runs the parts in the order of the source, one time
+// each (`interpretAssignCommon`, `resolveIndexing` and `interpretCommon` of
+// `dinterpret.d`). It takes an operand at its turn: a number as it is, and an
+// array or a place as where it is. The code has the order above. Where a part
+// has an effect, the writer notes what a run has to do first
+// (`CodeWriter.runFirst`) and what it does not do again
+// (`CodeWriter.repeatWhenRun`).
+//
 // The rules write no code for an operand that is a variable: its value stays
 // where it is, and an instruction reads it there later. The rules read each
 // part of an expression one time, in the order of the source. When a part has
@@ -33,6 +41,8 @@ module snakebite.frontends.rules.order;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.reading: CodeTurn;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -91,6 +101,109 @@ package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// What dmd takes of a part of an expression when its turn comes, while it
+// compiles.
+package enum Taken {
+    // The value. For a slice, that is where its elements are.
+    value,
+    // Where the storage is.
+    place,
+}
+
+
+// The part `value` for use after the code since `later`, that of the parts that
+// follow it in the source. A run while the program compiles gets it as it was
+// when its turn came; native code reads it now.
+package Value takenInTurn(Taken taken, Reading)(
+    ref Reading reading,
+    in Value value,
+    in CodeTurn later,
+) {
+    return takenInTurn!taken(reading, value, later, reading.position);
+}
+
+
+// As above, when the code of the value itself is after that of the later parts
+// too. It starts at `start`.
+package Value takenInTurn(Taken taken, Reading)(
+    ref Reading reading,
+    in Value value,
+    in CodeTurn later,
+    in CodeWriter.Position start,
+) {
+    if (!Reading.hasCode || !reading.canChangeSince(later))
+        return value;
+    const result = taken == Taken.place
+        ? withOwnAddress(reading, value)
+        : value.isShared ? reading.owned(value) : value;
+    reading.runFirst(later.place, start);
+    return result;
+}
+
+
+// `value` with an address that the program cannot change.
+package Value withOwnAddress(Reading)(ref Reading reading, in Value value) {
+    return value.access == Access.behindVariable
+        ? value.withFixedAddress(reading.withOwnAddress(value.place))
+        : value;
+}
+
+
+// The variable of a function that the expression at `node` is, or null.
+package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    variableAt(Reading)(ref Reading reading, in NodeIndex node)
+{
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.meanings: LocalIndex;
+
+    if (reading.node(node).kind != Node.Kind.slot)
+        return Nullable!LocalIndex.init;
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
+    return meaning.isLocal
+        ? Nullable!LocalIndex(meaning.local)
+        : Nullable!LocalIndex.init;
+}
+
+
+// Whether the expression at `node` is the storage of a variable, of a part of
+// one, or of what an address refers to, and this frontend can say so. Its value
+// has an address.
+package bool isStorage(Reading)(ref Reading reading, in NodeIndex node) {
+    switch (reading.node(node).kind) with (Node.Kind) {
+        case slot:
+            return !meansFunction(reading, node);
+        case dereference:
+            return true;
+        case index:
+            return isStorage(reading, reading.firstChild(node));
+        case dot: {
+            if (!partType(reading, node).isNull)
+                return true;
+            // `a.b` can also be a call when `a` is another `.`.
+            const base = reading.firstChild(node);
+            const kind = reading.node(base).kind;
+            return (kind == index || kind == dereference)
+                && isStorage(reading, base);
+        }
+        // Each other expression has a value of its own, or stops the run.
+        default:
+            return false;
+    }
+}
+
+
+// The variable of the function that has the storage at `node` (`isStorage`) in
+// it, or null when the storage is behind an address.
+package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    holderOf(Reading)(ref Reading reading, in NodeIndex node)
+{
+    const kind = reading.node(node).kind;
+    return kind == Node.Kind.index || kind == Node.Kind.dot
+        ? holderOf(reading, reading.firstChild(node))
+        : variableAt(reading, node);
+}
+
+
 // The operand `value`, whose place counts and not what is there, for use after
 // the code of the expression at `later` ran.
 package Value placedBefore(Reading)(
@@ -99,7 +212,7 @@ package Value placedBefore(Reading)(
     in NodeIndex later,
 ) {
     return value.access == Access.behindVariable && canAssign(reading, later)
-        ? withOwnPlace(reading, value)
+        ? withOwnAddress(reading, value)
         : reading.settled(value);
 }
 
@@ -107,7 +220,7 @@ package Value placedBefore(Reading)(
 // The operand `value`, whose place counts, for use after any other code.
 package Value withOwnPlace(Reading)(ref Reading reading, in Value value) {
     return value.access == Access.behindVariable
-        ? value.withFixedAddress(reading.withOwnAddress(value.place))
+        ? withOwnAddress(reading, value)
         : reading.settled(value);
 }
 

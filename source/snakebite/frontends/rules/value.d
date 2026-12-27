@@ -173,6 +173,120 @@ package enum Access : ubyte {
 }
 
 
+// How an expression gets to the storage of its value. dmd rewrites `&a[1]` for
+// some of them while it analyses the program, and it cannot run the result.
+package struct Path {
+    package enum Kind : ubyte {
+        other,
+        // It is the name of a variable.
+        variable,
+        // It is `this`, which can be implicit.
+        object,
+        // A value that a function is called on and that no name has.
+        receiver,
+        // `*p`, which can be implicit.
+        pointee,
+        // The full value that a call or a `?:` gives a `ref` to.
+        referent,
+        // A field of another struct.
+        field,
+        // `p.field`, where `p` is a pointer.
+        fieldOfPointee,
+        // `a[i]`.
+        element,
+        // As above, for an array in a struct: `s.a[i]`.
+        elementOfField,
+        // `a[1]`, where `a` is a static array that is a variable.
+        elementOfVariable,
+        // As above, for an element of such an element.
+        elementOfElement,
+        // `a[i][1]` or `p.field[1]`.
+        misplaced,
+    }
+
+    private Kind _kind;
+
+    // The path to an element of a static array that has this path.
+    package Path toElement(in bool isIndexConstant) const
+        @safe @nogc nothrow pure
+    {
+        return Path(kindOfElement(isIndexConstant));
+    }
+
+    private Kind kindOfElement(in bool isIndexConstant) const
+        @safe @nogc nothrow pure
+    {
+        if (!isIndexConstant)
+            return isInStruct ? Kind.elementOfField : Kind.element;
+        final switch (_kind) with (Kind) {
+            case other, object, receiver, pointee, referent:
+                return element;
+            case field:
+                return elementOfField;
+            case variable:
+                return elementOfVariable;
+            case elementOfVariable, elementOfElement:
+                return elementOfElement;
+            case fieldOfPointee, element, elementOfField, misplaced:
+                return misplaced;
+        }
+    }
+
+    // The path to a field of a struct that has this path.
+    package Path toField() const @safe @nogc nothrow pure {
+        return Path(
+            _kind == Kind.pointee ? Kind.fieldOfPointee : Kind.field,
+        );
+    }
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return _kind == Kind.field || _kind == Kind.fieldOfPointee;
+    }
+
+    // Whether it is a field, or can be a part of one.
+    package bool isInStruct() const @safe @nogc nothrow pure {
+        return isField || _kind == Kind.elementOfField
+            || _kind == Kind.misplaced;
+    }
+
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return _kind == Kind.variable;
+    }
+
+    package bool isObject() const @safe @nogc nothrow pure {
+        return _kind == Kind.object;
+    }
+
+    package bool isReceiver() const @safe @nogc nothrow pure {
+        return _kind == Kind.receiver;
+    }
+
+    // The path to what a function is called on, for that function. It has its
+    // own reference to the value.
+    package Path asReceiver() const @safe @nogc nothrow pure {
+        if (isVariable)
+            return this;
+        return Path(isObject || isPointee ? Kind.pointee : Kind.receiver);
+    }
+
+    // Whether it is all of what an address refers to.
+    package bool isPointee() const @safe @nogc nothrow pure {
+        return _kind == Kind.pointee || _kind == Kind.referent;
+    }
+
+    // Whether dmd refuses the address of what has this path (`SymOffExp`).
+    package bool isRefused() const @safe @nogc nothrow pure {
+        return _kind == Kind.elementOfElement;
+    }
+
+    // Whether dmd adds the index to a pointer to the whole array. A use of the
+    // result fails or ends dmd with a crash.
+    package bool isMisplaced() const @safe @nogc nothrow pure {
+        return _kind == Kind.misplaced;
+    }
+}
+
+
 // The owner of what a value refers to that has parts that refer to storage of
 // `left` and of `right`.
 package Owner joined(in Owner left, in Owner right) @safe @nogc nothrow pure {
@@ -216,6 +330,9 @@ package(snakebite.frontends) struct Value {
     // something else.
     package bool isShared;
     package Access access;
+    // Whether the storage is all of that of a variable, and an instruction gets
+    // to it with no pointer.
+    package bool isVariable;
     // Whether the storage was made for this value alone, so that a variable
     // can take it. This is the value of a literal with more than one part: D
     // folds the constants of one.
@@ -223,8 +340,11 @@ package(snakebite.frontends) struct Value {
     // Whether the value is new and the one of a literal of a struct, with each
     // field in the text: dmd takes a field of it for that text.
     package bool isLiteral;
+    // It is here, and not at the end, so that the value has 64 bytes. The rules
+    // copy a value often.
+    package Path path;
     // The values that an integer can have, or the lengths that a slice can
-    // have.
+    // have. For the address of a constant text, the length of that text.
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -235,6 +355,16 @@ package(snakebite.frontends) struct Value {
     package bool isOfCall;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
+
+    // The same storage, for a use that does not find it by the name of a
+    // variable.
+    package Value withoutName() const {
+        // Not `auto`, which is `const` here: it loses the name.
+        Value value = this;
+        value.isVariable = false;
+        value.path = Path.init;
+        return value;
+    }
 
     package bool hasAddress() const {
         return addressable == Addressable.yes;

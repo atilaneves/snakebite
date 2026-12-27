@@ -13,7 +13,7 @@ import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
     commonType, factsOf, normalised, promoted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.value: Conversions, Value;
+import snakebite.frontends.rules.value: Assignment, Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Node, OperandParts, Operator;
@@ -106,6 +106,7 @@ private Operands operandsAfter(Reading)(
 // As above, for arrays and structs that compiled code compares where they are,
 // after both operands ran. The code of the left operand starts at `start` when
 // `isSeen` says that the order of the operands can count.
+pragma(inline, false)
 private Operands operandsInMemory(Reading)(
     ref Reading reading,
     in Value left,
@@ -114,7 +115,9 @@ private Operands operandsInMemory(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.equality: needsParts;
-    import snakebite.frontends.rules.order: heldBefore, placedBefore;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+    import snakebite.frontends.rules.order:
+        heldBefore, placedBefore, Taken, takenInTurn;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -135,13 +138,28 @@ private Operands operandsInMemory(Reading)(
         operands.left = kind == TypeTable.Kind.dynamicArray
             ? heldBefore(reading, operands.left, parts.right)
             : placedBefore(reading, operands.left, parts.right);
-    const middle = reading.position;
+    // `auto`: the code of the right operand can move, and what counts is if
+    // one of the two has an effect.
+    auto turn = reading.turn;
     operands.right =
         reading.settled(operandOf(reading, operator, parts.right));
+    // While dmd compiles, the value of an assignment of a struct is the one on
+    // its right, and not the variable that gets it.
+    const isAssigned =
+        left.assignment != Assignment.none && kind.isAggregate;
+    if (Reading.hasCode && isAssigned && reading.canChangeSince(turn))
+        stopNext(reading, parts.left, StoppedOperation.assignedStruct);
+    // `auto`: the code can move.
+    auto leftStart = reading.position;
     if (isLeftLate && !reading.isInvalid) {
         operands.right = placedBefore(reading, operands.right, parts.left);
-        reading.exchange(reading.codeSince(start).first, middle);
+        const middle = turn.place;
+        turn = start.turn;
+        leftStart = reading.exchange(turn.place, middle);
     }
+    operands.left = kind == TypeTable.Kind.dynamicArray
+        ? takenInTurn!(Taken.value)(reading, operands.left, turn, leftStart)
+        : takenInTurn!(Taken.place)(reading, operands.left, turn, leftStart);
     return operands;
 }
 
@@ -388,6 +406,7 @@ package Nullable!Operands wordsOf(Reading)(
     in NodeIndex node,
     in Operands operands,
 ) {
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
@@ -401,7 +420,60 @@ package Nullable!Operands wordsOf(Reading)(
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
-    return Operands(operands.left.asWord, operands.right.asWord).nullable;
+    const operator = reading.node(node).operator;
+    // Two addresses have an order at compile time only in one array.
+    if (!operator.isIdentity && operator != Operator.equal
+            && operator != Operator.notEqual)
+        stopNext(reading, node, StoppedOperation.pointerOrder);
+    // dmd says that a struct and its first field have two addresses. Only
+    // `void*` lets a program compare them.
+    bool isUntyped(in Value operand) {
+        return !operand.isConstant
+            && elaboration.nextOf(operand.type).isAny(BasicType.void_);
+    }
+    const areUntyped = !operands.left.isConstant && !operands.right.isConstant
+        && (isUntyped(operands.left) || isUntyped(operands.right));
+    if (areUntyped)
+        stopNext(reading, node, StoppedOperation.untypedAddress);
+    if (areUntyped || operands.left.isConstant || operands.right.isConstant)
+        return Operands(operands.left.asWord, operands.right.asWord).nullable;
+    const first = reading.settled(operands.left);
+    const second = reading.settled(operands.right);
+    guardPointers(reading, first, second);
+    return Operands(first.asWord, second.asWord).nullable;
+}
+
+
+// Looks at the next instruction for a run while the program compiles. It
+// compares the pointers `left` and `right`.
+private void guardPointers(Reading)(
+    ref Reading reading,
+    in Value left,
+    in Value right,
+) {
+    static if (Reading.hasCode) {
+        import snakebite.frontends.rules.typeconversions:
+            isArithmetic, isFloating;
+
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const pointee = elaboration.nextOf(left.type);
+        const kind = elaboration.kindOf(pointee);
+        if (kind.isAggregate) {
+            reading.guardObjects(left.place, right.place);
+            return;
+        }
+        // It has an identity of its own in dmd.
+        if (kind == TypeTable.Kind.staticArray)
+            return;
+        const isInteger = pointee.isBasic
+            && pointee.basic.isArithmetic && !pointee.basic.isFloating;
+        reading.guardPointers(
+            left.place,
+            right.place,
+            isInteger ? reading.factsOf(pointee).size : 0,
+        );
+    }
 }
 
 
