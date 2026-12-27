@@ -495,6 +495,11 @@ private bool isRuntime(Reading)(
 ) {
     if (base.isValue)
         return true;
+    // It says something of the function, which does not run.
+    if (name == Identifiers.WellKnown.mangleof_)
+        return base.meaning.isValue;
+    if (namesFunction(reading, base.meaning))
+        return true;
     return base.meaning.isValue && !isOfType(name);
 }
 
