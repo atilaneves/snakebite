@@ -6172,7 +6172,6 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     // `visit(AssertExp)` above: halt, abort through the C runtime, or throw
     // to the guest.
     private void failAssertion(AssertExp expression) {
-        import core.exception: AssertError;
         import snakebite.language.checks:
             assertFailureOf, assertPlanOf, cAssertCallOf, cAssertionOf;
         import std.string: toStringz;
@@ -6197,14 +6196,24 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
                 break;
         }
 
-        // What D does here is throw an `AssertError` the guest can catch.
-        // Keep it inside an interpreter-owned wrapper so a guest catch does
-        // not also catch the interpreter's own unsupported-node failures.
         const message = failure.messageExpression is null
             ? failure.message
             : evaluateMessage(failure.messageExpression);
-        throw GuestException.make(
-            new AssertError(message, failure.file, failure.line));
+        reportAssertion(message, failure.file, failure.line);
+    }
+
+    // Druntime reports the failed assertion, as it does for compiled D: its
+    // `AssertError` is one object for each thread, so a second failure changes
+    // the message of the first one.
+    extern(D) private void reportAssertion(
+        string message, string file, size_t line,
+    ) {
+        import core.exception: onAssertErrorMsg;
+
+        try
+            onAssertErrorMsg(file, line, message);
+        catch (Throwable thrown)
+            rethrowFromNative(thrown);
     }
 
     // The message of a failed assertion is an expression that runs only
@@ -6228,9 +6237,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     extern(D) protected override void visitCtfeBlockError(
         string message, string file, size_t line,
     ) {
-        import core.exception: AssertError;
-
-        throw GuestException.make(new AssertError(message, file, line));
+        reportAssertion(message, file, line);
     }
 
     // dmd makes one for a `switch` default under `-release` or

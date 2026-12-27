@@ -2110,12 +2110,10 @@ private const(Instruction)* runTlsAddress(Decoded)(
 
 // `assert(cond)`: when the `execution.width` bytes at
 // `execution.destination` are
-// nonzero, execution just continues. Otherwise this throws a real
-// `AssertError` - the same `Throwable` compiled D throws for a failing
-// assertion - built from `assertSites[execution.source]`, so a guest catch
-// or an
-// unhandled failure both see the genuine object, never a second exception
-// type standing in for it. Each `opCall` this throw unwinds through pops
+// nonzero, execution just continues. Otherwise druntime reports the failure
+// that `assertSites[execution.source]` describes, as it does for compiled D: its
+// `AssertError` is one object for each thread, so a second failure changes the
+// message of the first one. Each `opCall` this throw unwinds through pops
 // its own callee `Frame` via that struct's destructor (see
 // `snakebite.stack.frames`), so no explicit cleanup is needed here.
 package alias opAssert =
@@ -2127,12 +2125,13 @@ private const(Instruction)* runAssert(Decoded)(
     if (loadUnsigned(execution.destination, execution.width) != 0)
         return execution.next;
 
-    import core.exception: AssertError;
+    import core.exception: onAssertErrorMsg;
 
     const site = execution.assertSites[execution.source];
     if (site.halt !is null)
         site.halt();
-    throw new AssertError(site.message, site.file, site.line);
+    onAssertErrorMsg(site.file, site.line, site.message);
+    return execution.next;
 }
 
 
