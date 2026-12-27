@@ -726,3 +726,205 @@ static foreach (backend; Matrix!(
         });
     }
 }
+
+
+// --- what runs when an exception passes --------------------------------------
+
+// A `nothrow` function has no cleanup for an exception, because only an `Error`
+// can leave it. That is so for the first call and for a call after others.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE runs the cleanups of a `nothrow` function for an `Error`"),
+)) {
+    @("errorRunsNoCleanupOfNothrowFunction." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            struct Value {
+                string* log;
+                ~this() nothrow { *log ~= "d"; }
+            }
+
+            void run(ref string log, bool fails) nothrow {
+                scope(exit) log ~= "x";
+                auto value = Value(&log);
+                try {
+                    if (fails) throw new Error("failure");
+                } finally
+                    log ~= "f";
+            }
+
+            void main() {
+                string log;
+                foreach (fails; [true, true, false, true]) {
+                    try
+                        run(log, fails);
+                    catch (Error)
+                        log ~= "!";
+                    log ~= " ";
+                }
+                assert(log == "! ! fdx ! ");
+            }
+        });
+    }
+}
+
+
+// The values of an expression that fails end in the opposite order of their
+// start.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE does not destroy the temporaries of an expression that fails"),
+)) {
+    @("failedArgumentDestroysEarlierTemporaries." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            struct Value {
+                string* log;
+                string name;
+                ~this() { *log ~= name; }
+                int id() { return 1; }
+            }
+
+            int fail() { throw new Exception("argument"); }
+            int take(int, int, int) { return 0; }
+            int takeValues(Value, Value, int) { return 0; }
+
+            void main() {
+                string log;
+                try
+                    take(Value(&log, "a").id, Value(&log, "b").id, fail());
+                catch (Exception)
+                    log ~= "!";
+                assert(log == "ba!");
+
+                log = null;
+                try
+                    takeValues(Value(&log, "a"), Value(&log, "b"), fail());
+                catch (Exception)
+                    log ~= "!";
+                assert(log == "ba!");
+            }
+        });
+    }
+}
+
+
+// The receiver of a constructor call gets its initial value before the
+// arguments run. When an argument fails, a receiver that is a temporary is
+// destroyed, in place of the temporary that the argument made. A variable
+// starts only when its constructor returns, so it is not destroyed.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE stops with: static variable `log` cannot be read at compile time"),
+)) {
+    @("failedConstructorArgumentDestroysTemporaryReceiver." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            __gshared string log;
+
+            struct Receiver {
+                int value;
+                this(int value) { this.value = value; }
+                ~this() { log ~= value ? "r" : "i"; }
+                int id() { return 1; }
+            }
+
+            struct Argument {
+                int value;
+                ~this() { log ~= "a"; }
+                int fail() { throw new Exception("argument"); }
+            }
+
+            void main() {
+                try
+                    cast(void) Receiver(Argument(1).fail).id;
+                catch (Exception)
+                    log ~= "!";
+                assert(log == "i!");
+
+                log = null;
+                try
+                    auto receiver = Receiver(Argument(1).fail);
+                catch (Exception)
+                    log ~= "!";
+                assert(log == "a!");
+            }
+        });
+    }
+}
+
+
+// --- exceptions that a cleanup throws and catches ----------------------------
+
+// The cleanup catches its own `Error` while the first one waits. The first one
+// goes on after it, and its handler can throw again.
+static foreach (backend; Matrix!()) {
+    @("cleanupCatchesItsOwnErrorBeforeHandlerThrows." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            void fail(string message) { throw new Error(message); }
+
+            void failAndCatch(ref string log) {
+                try
+                    fail("inner");
+                catch (Error error)
+                    log ~= error.msg ~ " ";
+            }
+
+            void run(ref string log) {
+                try {
+                    scope(exit) failAndCatch(log);
+                    fail("outer");
+                } catch (Error error) {
+                    log ~= error.msg ~ " ";
+                    throw new Exception("again");
+                }
+            }
+
+            void main() {
+                string log;
+                try
+                    run(log);
+                catch (Exception exception)
+                    log ~= exception.msg;
+                assert(log == "inner outer again");
+            }
+        });
+    }
+}
+
+
+// An exception joins the one whose cleanup threw it when both are for the same
+// function. The clause that then runs is the one for the first exception.
+static foreach (backend; Matrix!()) {
+    @("joinedExceptionRunsClauseOfFirstException." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            class First : Exception { this() { super("first"); } }
+            class Second : Exception { this() { super("second"); } }
+
+            void fail() {
+                try
+                    throw new First;
+                finally
+                    throw new Second;
+            }
+
+            void main() {
+                string log;
+                try
+                    fail();
+                catch (Second)
+                    log ~= "second";
+                catch (First first)
+                    log ~= first.msg ~ " " ~ first.next.msg;
+                assert(log == "first second");
+            }
+        });
+    }
+}

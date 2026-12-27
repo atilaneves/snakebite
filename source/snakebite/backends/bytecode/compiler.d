@@ -44,7 +44,7 @@ import snakebite.language.call.druntimehook: DruntimeHook, planOf;
 import snakebite.language.storage.resolver: planSlice;
 import snakebite.ffi: CallbackCall, PlanCache;
 import snakebite.ffi.callplan: CallPlan;
-import std.typecons: Flag, No, Nullable, Yes;
+import std.typecons: Flag, No, Nullable, nullable, Yes;
 
 
 // Compiles every function of the root modules that has a body. Named
@@ -2143,7 +2143,8 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     // nothing.
     private size_t haltSite() {
         if (_haltSite == size_t.max) {
-            _code.assertSites ~= AssertSite("", "", 0, _bytecode.haltAction);
+            _code.assertSites ~= AssertSite(
+                Nullable!string.init, "", 0, _bytecode.haltAction);
             _haltSite = _code.assertSites.length - 1;
         }
 
@@ -5416,7 +5417,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     ) {
         const never = reserveTemp(pointerFacts);
         emit(&opConstant, never, addConstant(0), size_t.sizeof);
-        _code.assertSites ~= AssertSite(message, file, line);
+        _code.assertSites ~= AssertSite(message.nullable, file, line);
         emit(&opAssert, never, _code.assertSites.length - 1, size_t.sizeof);
         _finished = true;
     }
@@ -7568,8 +7569,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
 
     // The comparison that the operator `operator` is, or null.
     private static Nullable!Comparison comparisonOf(in EXP operator) {
-        import std.typecons: nullable;
-
         with (EXP) switch (operator) {
             case lessThan: return nullable(Comparison.lessThan);
             case lessOrEqual: return nullable(Comparison.lessOrEqual);

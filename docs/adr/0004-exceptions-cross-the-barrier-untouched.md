@@ -27,6 +27,16 @@ needed, because these frames have no cleanup to run. This is why the
 assembly lives in a `.S` file, not in compiler inline assembly.
 Compiler inline assembly emits no call frame information.
 
+A cleanup of guest code can throw while another exception waits for it.
+Compiled D then joins the two, or lets an `Error` replace the other
+exception. The result follows from the list of exceptions in flight
+that druntime keeps, and not from the language specification. In some
+programs an exception is lost in this list, and the process ends.
+Druntime's own unwinder reads the tables of compiled code, so it cannot
+unwind guest code. The backends therefore share one list with the same
+rules, and a guest program gets the same result as compiled D, also when
+that result is the end of the process.
+
 ## Considered options
 
 **Catch and rethrow at the callback entry.** Rejected. It changes

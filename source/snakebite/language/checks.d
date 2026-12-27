@@ -10,9 +10,6 @@ import snakebite.failure.report: internalFailure;
 import snakebite.frontend.checks: Checks;
 
 
-public import snakebite.failure.unwind: catchMatches, unwindFinally;
-
-
 // What a run-time check does when it fails, decided once from the
 // program's compiler flags so that every backend does the same.
 public struct FailurePlan {
@@ -150,16 +147,16 @@ private FailurePlan planFor(
 
 
 // What a failed `assert` reports, decided once from the assertion itself
-// so that every backend and mode says the same thing: `message` is D's own
-// (`core.exception.onAssertError`'s wording, or the literal an
-// `assert(cond, "text")` names), and `file`/`line` are the assertion's own
+// so that every backend and mode says the same thing: `message` is the literal
+// that an `assert(cond, "text")` names, or what druntime gets for an `assert`
+// with no message, and `file`/`line` are the assertion's own
 // guest source location, not wherever in this project's sources a backend
 // happened to build the error. A message that is not a literal is
 // `messageExpression`, which the backend evaluates when the assertion
 // fails: it is what `assert(c, m())` names and what `-checkaction=context`
 // makes of a plain `assert(a == b)`.
 public struct AssertFailure {
-    public string message;
+    public imported!"std.typecons".Nullable!string message;
     public string file;
     public size_t line;
     public imported!"snakebite.frontend.ast".Expression messageExpression;
@@ -172,13 +169,14 @@ public AssertFailure assertFailureOf(
 ) {
     import snakebite.language.call.druntimehook: defaultAssertMessage;
     import std.string: fromStringz;
+    import std.typecons: nullable;
 
     auto literal = expression.msg is null ? null : expression.msg.isStringExp;
     const inUnittest = function_ !is null
         && function_.isUnitTestDeclaration !is null;
     const message = literal is null
         ? defaultAssertMessage(inUnittest)
-        : literal.toStringz.fromStringz.idup;
+        : literal.peekString.idup.nullable;
 
     return AssertFailure(
         message,

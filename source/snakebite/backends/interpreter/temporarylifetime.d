@@ -20,7 +20,7 @@ import snakebite.native.value: TypeFacts;
 // every lifetime transition happen at one seam.
 public struct TemporaryLifetime {
     private alias Action = void delegate();
-    private alias Destroy = extern(C++) void delegate(Expression);
+    private alias Destroy = void delegate(Expression, ref Throwable);
     private alias EndsTemporaries = bool delegate(Expression);
     private alias Initialize = extern(C++) void delegate(
         StructLiteralExp,
@@ -81,8 +81,10 @@ public struct TemporaryLifetime {
 
     @disable this(this);
 
-    // `endsTemporaries` says whether an exception in a full expression runs the
-    // destructors of what the expression made.
+    // `destroy` runs a destructor while an exception ends the full expression,
+    // or null: the exception does not leave `destroy`, which can put another
+    // one in its place. `endsTemporaries` says whether an exception in a full
+    // expression runs the destructors of what the expression made.
     public this(Destroy destroy, EndsTemporaries endsTemporaries) {
         _frames = FrameStack(defaultFrameCapacity);
         _destroy = destroy;
@@ -128,6 +130,9 @@ public struct TemporaryLifetime {
         scope Action action,
     ) {
         const opens = _expressions.opens(position);
+        // What ends the expression. It is not in flight in the host while the
+        // destructors run: they are guest code, which can throw too.
+        Throwable pending;
         _expressions.run(
             position,
             cast(const(void)*) root,
@@ -136,10 +141,21 @@ public struct TemporaryLifetime {
                 scope(failure)
                     if (opens)
                         selectAtThrow;
-                action();
+                if (!opens) {
+                    action();
+                    return;
+                }
+                try
+                    action();
+                catch (Throwable thrown) {
+                    selectAtThrow;
+                    pending = thrown;
+                }
             },
-            { endExpression; },
+            { endExpression(pending); },
         );
+        if (pending !is null)
+            throw pending;
     }
 
     // The slots of one guest call: given back, with their bytes, when the
@@ -279,8 +295,10 @@ public struct TemporaryLifetime {
         const stackMark = _stack.mark;
         _floor = mark;
         scope(exit) {
-            scope(exit) _floor = previousFloor;
-            releaseSince(mark, stackMark);
+            _floor = previousFloor;
+            // Each value to destroy belongs to a full expression, which ended.
+            assert(_stack.mark == stackMark);
+            releaseStorage(mark);
         }
         action();
     }
@@ -360,24 +378,25 @@ public struct TemporaryLifetime {
             _stack.finish(state.stackMark, (in size_t payload) {});
     }
 
-    private void endExpression() {
+    private void endExpression(ref Throwable pending) {
         assert(_expressionDepth != 0);
-        const state = _expressionStates[--_expressionDepth];
+        // `auto`: dmd takes the root as mutable.
+        auto state = _expressionStates[--_expressionDepth];
         scope(exit) _floor = state.floor;
-        releaseSince(state.mark, state.stackMark);
-    }
-
-    private void releaseSince(in size_t mark, in size_t stackMark) {
         // The storage must be released even if a DMD-provided destructor
         // expression throws while unwinding this full expression.
-        scope(exit) {
-            if (_temporaries.length > mark)
-                _frames.release(_temporaries[mark].mark);
-            _temporaries.truncate(mark);
-        }
+        scope(exit) releaseStorage(state.mark);
 
-        _stack.finish(stackMark, (in size_t payload) {
-            _destroy(_temporaries[payload].edtor);
+        _stack.finish(state.stackMark, (in size_t payload) {
+            // An exception of a destructor ends the expression as another one.
+            if (pending is null || _endsTemporaries(state.root))
+                _destroy(_temporaries[payload].edtor, pending);
         });
+    }
+
+    private void releaseStorage(in size_t mark) {
+        if (_temporaries.length > mark)
+            _frames.release(_temporaries[mark].mark);
+        _temporaries.truncate(mark);
     }
 }

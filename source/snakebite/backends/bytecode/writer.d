@@ -1153,7 +1153,7 @@ package(snakebite) struct CodeWriter {
     package(snakebite) void checkAssertion(
         in size_t place,
         in size_t width,
-        in string message,
+        in Nullable!string message,
         in string fileName,
         in size_t line,
     ) {
@@ -1416,10 +1416,13 @@ package(snakebite) struct CodeWriter {
     // of dmd for the end of a function are not exact. The program then stops
     // with a message that names the function by `fileName` and `line`.
     package(snakebite) void trapAtEnd(in string fileName, in size_t line) {
+        import std.typecons: nullable;
+
         const zero = reserveTemporary(pointerFacts);
         emit(&opConstant, zero, addConstant(0), size_t.sizeof);
         code.assertSites ~= AssertSite(
-            "internal error: control reached the end of a non-void function",
+            "internal error: control reached the end of a non-void function"
+                .nullable,
             fileName,
             line,
         );

@@ -6,8 +6,6 @@ private:
 
 import object: TypeInfo_Class;
 import snakebite.language.control.transfer: ScopeFrame;
-import snakebite.failure.unwind:
-    ExceptionCandidate;
 
 
 // `Type` is how a backend holds the class that a clause catches: a
@@ -62,8 +60,6 @@ public UnwindPlan unwindPlanOf(
     scope ScopeFrame[] source,
     scope ScopeFrame[] destination,
 ) @safe {
-    import snakebite.failure.unwind: resolve = unwindPlanOf;
-
     // The indices shrink while the common protected-scope suffix is removed.
     auto sourceEnd = source.length;
     auto destinationEnd = destination.length;
@@ -79,27 +75,11 @@ public UnwindPlan unwindPlanOf(
     // source path.
     assert(destinationEnd == 0);
 
-    ExceptionCandidate[] candidates;
-    ScopeFrame[] finalizerFrames;
-    foreach (frame; source[0 .. sourceEnd]) {
-        if (!frame.cleanup)
-            continue;
-
-        candidates ~= ExceptionCandidate(
-            frame.owner,
-            ExceptionCandidate.Kind.finally_,
-            null,
-        );
-        finalizerFrames ~= frame;
-    }
-
-    const resolved = resolve(candidates, null);
     UnwindPlan plan;
-    foreach (finalizer; resolved.finalizers)
-        plan.finalizers ~= UnwindPlan.Finalizer(
-            finalizerFrames[finalizer.candidateIndex].owner,
-            finalizerFrames[finalizer.candidateIndex].finallyBody,
-        );
+    foreach (frame; source[0 .. sourceEnd])
+        if (frame.cleanup)
+            plan.finalizers ~=
+                UnwindPlan.Finalizer(frame.owner, frame.finallyBody);
     return plan;
 }
 
