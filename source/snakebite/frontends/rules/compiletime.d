@@ -209,7 +209,7 @@ private Meaning anyMeaningOf(Lookup)(
 
 // Whether a node of the kind `kind` names something. It can have a qualifier
 // before it, as in `const shared a`.
-private bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
+package bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
     with (Node.Kind)
         return kind == name || kind == slot || kind == lateName
             || kind == moduleScope || kind == dot || kind == instance
