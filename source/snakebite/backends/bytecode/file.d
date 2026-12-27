@@ -465,7 +465,7 @@ private struct Archive {
         });
         foreach (m, module_; program._modules) {
             archive._moduleOfStart[&module_.start] = m;
-            foreach (f, function_; module_._functions)
+            foreach (f, function_; module_.functions)
                 archive._positionOf[function_] = [m, f];
         }
         archive._numModules = program._modules.length;
@@ -486,7 +486,7 @@ private struct Archive {
     // Each function of the modules of this file.
     void eachFunction(Visit)(scope Visit visit) {
         foreach (m; 0 .. _numModules)
-            foreach (function_; moduleAt(m)._functions)
+            foreach (function_; moduleAt(m).functions)
                 visit(function_);
     }
 
@@ -764,10 +764,10 @@ private struct Archive {
 
     Function* functionAt(in size_t module_, in size_t index) {
         if (module_ >= _numModules
-                || index >= moduleAt(module_)._functions.length)
+                || index >= moduleAt(module_).functions.length)
             throw new SnakebiteException(
                 "the program file names a function that it does not hold");
-        return moduleAt(module_)._functions[index];
+        return moduleAt(module_).functions[index];
     }
 }
 
@@ -1158,7 +1158,7 @@ private void transferBody(
         program.newModules(numBlockSets);
     foreach (m; 0 .. numModules) {
         const numWritten = archive.isWriting
-            ? archive.moduleAt(m)._functions.length
+            ? archive.moduleAt(m).functions.length
             : 0;
         size_t functionCount = archive.length(numWritten);
         if (archive.isWriting) {
@@ -1433,7 +1433,7 @@ private void transferModule(
     static assert(FieldNameTuple!Module == AliasSeq!("start", "blocks", "_functions"));
     // `blocks` is set by `transferBlocks`, before the functions.
     archive.transfer(module_.start);
-    foreach (function_; module_._functions) {
+    foreach (function_; module_.functions) {
         if (archive.isWriting) {
             auto prepared = prepareToWrite(archive, *function_);
             archive.transfer(prepared);

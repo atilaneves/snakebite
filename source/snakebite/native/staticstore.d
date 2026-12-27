@@ -4,6 +4,7 @@ module snakebite.native.staticstore;
 private:
 
 
+import snakebite.memory.arrays: GrowingArray;
 import snakebite.memory.program: appendedBytes, loadedProgramGrows, MemoryNeed,
     ProgramMemory;
 import snakebite.native.address: DatumRef, Target;
@@ -62,15 +63,12 @@ public struct StaticBlocks {
 
     // Written under the compiler lock only, like every miss that fills
     // them.
-    private void[][] _blocks;
+    private GrowingArray!(void[]) _blocks;
     private void[] _available;
-    private Datum[] _data;
+    private GrowingArray!Datum _data;
     // The memory of the blocks and of their lists, for a program that a load
-    // made (`takeFrom`), or null for the GC heap. The lists hold
-    // `_blocksCapacity` and `_dataCapacity` elements.
+    // made (`takeFrom`), or null for the GC heap.
     private ProgramMemory* _memory;
-    private size_t _blocksCapacity;
-    private size_t _dataCapacity;
 
     // Takes the blocks and their lists from `memory` from now on. The GC
     // scans the blocks.
@@ -86,19 +84,20 @@ public struct StaticBlocks {
     // Adds to `need` the memory that a load of these blocks takes after
     // `takeFrom`: a load makes the same blocks.
     public void addLoadNeed(ref MemoryNeed need) const @safe pure nothrow @nogc {
-        foreach (block; _blocks)
+        foreach (block; _blocks.items)
             need.scannedAtPage(block.length);
-        need.data += appendedBytes!(void[])(_blocks.length)
-            + appendedBytes!Datum(_data.length);
+        need.data += appendedBytes!(void[])(_blocks.items.length)
+            + appendedBytes!Datum(_data.items.length);
     }
 
     public const(Datum)[] data() const @safe pure nothrow @nogc {
-        return _data;
+        return _data.items;
     }
 
     // The bytes of the datum `datum`.
     public inout(void)[] bytesOf(in Datum datum) inout @trusted pure nothrow {
-        return _blocks[datum.block][datum.offset .. datum.offset + datum.size];
+        const end = datum.offset + datum.size;
+        return _blocks.items[datum.block][datum.offset .. end];
     }
 
     // Where an address of this process lies in the blocks, or false. Only the
@@ -106,7 +105,7 @@ public struct StaticBlocks {
     private bool locate(
         in void* address, out size_t block, out size_t offset,
     ) const @trusted pure nothrow @nogc {
-        foreach (index, candidate; _blocks) {
+        foreach (index, candidate; _blocks.items) {
             const distance = cast(size_t) address - cast(size_t) candidate.ptr;
             if (distance < candidate.length) {
                 block = index;
@@ -120,9 +119,11 @@ public struct StaticBlocks {
     // The address `offset` bytes into block `block`, or null.
     public inout(void)* addressOf(in size_t block, in size_t offset) inout
             @trusted pure nothrow @nogc {
-        if (block >= _blocks.length || offset > _blocks[block].length)
+        // `auto`: the result can be mutable.
+        auto blocks = _blocks.items;
+        if (block >= blocks.length || offset > blocks[block].length)
             return null;
-        return _blocks[block].ptr + offset;
+        return blocks[block].ptr + offset;
     }
 
     // Records that the word at `place` holds `target`. False when `place` is
@@ -136,7 +137,7 @@ public struct StaticBlocks {
         if (found.index == size_t.max)
             return false;
         link.wordOffset = found.offset;
-        _data[found.index].links ~= link;
+        _data.items[found.index].links ~= link;
         return true;
     }
 
@@ -148,7 +149,7 @@ public struct StaticBlocks {
         const owner = datumAt(start);
         if (owner.index == size_t.max)
             return found;
-        foreach (recorded; _data[owner.index].links) {
+        foreach (recorded; _data.items[owner.index].links) {
             Link link = recorded;
             const offset = link.wordOffset;
             if (offset >= owner.offset && offset - owner.offset < length) {
@@ -168,9 +169,9 @@ public struct StaticBlocks {
         const found = datumAt(address);
         if (found.index == size_t.max)
             return false;
-        const record = _data[found.index];
+        const record = _data.items[found.index];
         datum = DatumRef(&this, record.block, record.offset);
-        start = _blocks[record.block].ptr + record.offset;
+        start = _blocks.items[record.block].ptr + record.offset;
         distance = found.offset;
         return true;
     }
@@ -186,10 +187,11 @@ public struct StaticBlocks {
         size_t block, offset;
         if (!locate(address, block, offset))
             return Found();
-        size_t low, high = _data.length;
+        const data = _data.items;
+        size_t low, high = data.length;
         while (low < high) {
             const middle = (low + high) / 2;
-            const datum = _data[middle];
+            const datum = data[middle];
             if (datum.block < block
                     || (datum.block == block && datum.offset <= offset))
                 low = middle + 1;
@@ -198,7 +200,7 @@ public struct StaticBlocks {
         }
         if (low == 0)
             return Found();
-        const datum = _data[low - 1];
+        const datum = data[low - 1];
         if (datum.block != block || offset >= datum.offset + datum.size)
             return Found();
         return Found(low - 1, offset - datum.offset);
@@ -206,7 +208,7 @@ public struct StaticBlocks {
 
     // Whether nothing has reserved a byte.
     public bool isEmpty() const @safe pure nothrow @nogc {
-        return _blocks.length == 0;
+        return _blocks.items.length == 0;
     }
 
     // The caller holds the compiler lock.
@@ -221,26 +223,26 @@ public struct StaticBlocks {
             // and `assumeSafeAppend` on a datum would let an append grow it
             // over its neighbours.
             const size = max(4096, needed);
-            if (_memory is null) {
-                _available = GC.calloc(size, 0)[0 .. size];
-                _blocks ~= _available;
-            } else {
-                _available = _memory.scanned.allocateAtPage(size);
-                _memory.data.append(_blocks, _blocksCapacity, _available);
-            }
+            _available = _memory is null
+                ? GC.calloc(size, 0)[0 .. size]
+                : _memory.scanned.allocateAtPage(size);
+            _blocks.append(_available, &newList!(void[]));
         }
         const start = -cast(size_t) _available.ptr & (facts.alignment - 1);
         auto bytes = _available[start .. start + facts.size];
-        auto datum = Datum(_blocks.length - 1,
-            _blocks[$ - 1].length - _available.length + start, facts.size,
+        const blocks = _blocks.items;
+        // `auto`: the list gets a mutable copy.
+        auto datum = Datum(blocks.length - 1,
+            blocks[$ - 1].length - _available.length + start, facts.size,
             facts.alignment, facts.canHoldAddress);
-        if (_memory is null)
-            _data ~= datum;
-        else
-            _memory.data.append(_data, _dataCapacity, datum);
+        _data.append(datum, &newList!Datum);
         _available = _available[start + facts.size .. $];
-        return Placed(bytes, DatumRef(&this, _data[$ - 1].block,
-            _data[$ - 1].offset));
+        return Placed(bytes, DatumRef(&this, datum.block, datum.offset));
+    }
+
+    // Storage for the list of the blocks or of the data.
+    private T[] newList(T)(in size_t length) @safe pure nothrow {
+        return _memory is null ? new T[length] : _memory.data.array!T(length);
     }
 }
 

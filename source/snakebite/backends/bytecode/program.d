@@ -10,6 +10,7 @@ import snakebite.backends.bytecode.vm: bindHostCode,
 import snakebite.ffi.callplanstore: CallPlanStore;
 import snakebite.host.threads: heapNew;
 import snakebite.image.dependency: DependencyImage;
+import snakebite.memory.arrays: GrowingArray;
 import snakebite.memory.program: loadedProgramGrows, ProgramMemory;
 import snakebite.native.signature: Shape, Signature, SignatureTable;
 import snakebite.native.staticstore: StaticBlocks, StaticStore;
@@ -107,7 +108,7 @@ public struct Program {
     public size_t functionCount() const @safe pure nothrow @nogc {
         size_t total;
         foreach (module_; _modules)
-            total += module_._functions.length;
+            total += module_.functions.length;
         return total;
     }
 
@@ -115,8 +116,8 @@ public struct Program {
     // add modules and functions; the walk reaches them too.
     public void eachFunction(scope void delegate(Function*) visit) {
         for (size_t m = 0; m < _modules.length; ++m)
-            for (size_t f = 0; f < _modules[m]._functions.length; ++f)
-                visit(_modules[m]._functions[f]);
+            for (size_t f = 0; f < _modules[m].functions.length; ++f)
+                visit(_modules[m].functions[f]);
     }
 
     // Makes a function in the form that the compiler builds and a file holds
@@ -182,7 +183,11 @@ public struct Module {
 
     // Each is a heap block that never moves: a call site embeds the address
     // of its callee before the callee is filled. One append per function.
-    @plain package Function*[] _functions;
+    @plain private GrowingArray!(Function*) _functions;
+
+    package inout(Function*)[] functions() inout @safe @nogc nothrow pure {
+        return _functions.items;
+    }
 
     // An empty function for the compiler to fill. A compile that fails
     // takes it out again with `discardFunction`. A loaded program does not
@@ -191,16 +196,18 @@ public struct Module {
         if (blocks.isLoaded)
             loadedProgramGrows;
         auto function_ = new Function;
-        _functions ~= function_;
+        _functions.append(function_);
         return function_;
     }
 
     // `count` empty functions, in `memory`, for a load to fill.
     public void newFunctions(ref ProgramMemory memory, in size_t count) {
         auto functions = memory.data.array!Function(count);
-        _functions = memory.data.array!(Function*)(count);
-        foreach (index, ref function_; _functions)
-            function_ = &functions[index];
+        // `auto`: the module gets it.
+        auto pointers = memory.data.array!(Function*)(count);
+        foreach (index, ref pointer; pointers)
+            pointer = &functions[index];
+        _functions = GrowingArray!(Function*)(pointers);
     }
 
     // Takes out the function that `newFunction` returned, for a compile that
@@ -208,9 +215,9 @@ public struct Module {
     public void discardFunction(Function* function_) @safe nothrow pure {
         if (blocks.isLoaded)
             loadedProgramGrows;
-        foreach_reverse (i, kept; _functions)
+        foreach_reverse (i, kept; functions)
             if (kept is function_) {
-                _functions = _functions[0 .. i] ~ _functions[i + 1 .. $];
+                _functions.removeAt(i);
                 return;
             }
     }
