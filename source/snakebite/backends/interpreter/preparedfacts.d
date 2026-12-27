@@ -2,8 +2,8 @@ module snakebite.backends.interpreter.preparedfacts;
 
 private:
 
-import snakebite.frontend.ast: CallExp, CastExp, FuncDeclaration, Loc,
-    StringExp, StructLiteralExp, Terror, Tfunction, Ttuple, Type,
+import snakebite.frontend.ast: CallExp, CastExp, Expression, FuncDeclaration,
+    Loc, StringExp, StructLiteralExp, Terror, Tfunction, Ttuple, Type,
     VarDeclaration;
 import snakebite.frontend.typefacts: baseType;
 import snakebite.language.statics.typeinfo: RuntimeTypes;
@@ -26,6 +26,7 @@ package struct PreparedFacts {
     private SharedTable!(VarDeclaration, BitfieldAccess) _bitfields;
     private SharedTable!(StructLiteralExp, AggregateInitPlan) _literals;
     private SharedTable!(CastExp, CastPlan) _casts;
+    private SharedTable!(Expression, bool) _temporaryEnds;
     private struct ContextKey {
         const(void)* site;
         const(void)* callee;
@@ -132,6 +133,24 @@ package struct PreparedFacts {
     // GC forbids the allocation that a question to the process makes.
     package void prepareTypeInfo(Type type) {
         attempt({ _plans.ready(_runtimeTypes.get(type)); });
+    }
+
+    package void prepareTemporaryEnds(
+        FuncDeclaration function_,
+        Expression root,
+    ) {
+        attempt({ endsTemporaries(function_, root); });
+    }
+
+    // See `snakebite.language.control.unwinding.endsTemporaries`.
+    package bool endsTemporaries(FuncDeclaration function_, Expression root) {
+        import snakebite.language.control.unwinding:
+            sharedEndsTemporaries = endsTemporaries;
+
+        if (auto found = root in _temporaryEnds)
+            return *found;
+        return *_temporaryEnds.insert(
+            root, sharedEndsTemporaries(function_, root));
     }
 
     // Failed eager analysis must stay for the execution that needs the node.

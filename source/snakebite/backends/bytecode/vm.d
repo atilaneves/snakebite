@@ -589,6 +589,9 @@ public struct CallSite {
     @plain package bool hasContext;
     @plain package size_t cleanupStartIndex = size_t.max;
     @plain package size_t cleanupEndIndex = size_t.max;
+    // Whether an exception runs the cleanup of a temporary: see
+    // `snakebite.language.control.unwinding.endsTemporaries`.
+    @plain package bool cleansOnThrow;
     @setBy("bindInstructionReferences") package const(void)* cleanupStart;
     @setBy("bindInstructionReferences") package const(void)* cleanupEnd;
 
@@ -1471,10 +1474,10 @@ package struct Activation {
             ? (cast(const(RootActivation)*) &this).start : null;
     }
 
-    void cleanup(FrameStack* frames) {
+    void cleanup(FrameStack* frames, in IsThrown isThrown = IsThrown.no) {
         // Most activations leave no temporary to destroy.
         if (frames.cleanupMark > cleanupMark)
-            cleanupSince(cleanupMark, &this, frames);
+            cleanupSince(cleanupMark, &this, frames, isThrown);
     }
 
     // Forgets the temporaries that `cleanup` would destroy.
@@ -1721,7 +1724,7 @@ private Activation* handleException(
                 if (halting)
                     active.discardCleanups(frames);
                 else
-                    active.cleanup(frames);
+                    active.cleanup(frames, IsThrown.yes);
             });
         } catch (Throwable chained) {
             throwable = chained;
@@ -1793,13 +1796,26 @@ private void unwindFinally(Throwable throwable, scope void delegate() cleanup) {
 }
 
 
+// Whether an exception ends an expression.
+private enum IsThrown : bool {
+    no,
+    yes,
+}
+
+
 private void cleanupSince(
     in size_t mark,
     Activation* active,
     FrameStack* frames,
+    in IsThrown isThrown = IsThrown.no,
 ) {
+    // Not `auto`: a destructor can throw too.
+    bool isUnwinding = isThrown == IsThrown.yes;
     frames.finishCleanups(mark, (in size_t siteIndex) {
         auto site = &active.callSites[siteIndex];
+        if (isUnwinding && !site.cleansOnThrow)
+            return;
+        scope(failure) isUnwinding = true;
         assert(site.cleanupStart !is null, "temporary cleanup start missing");
         assert(site.cleanupEnd !is null, "temporary cleanup end missing");
         auto state = cast(DispatchState*) frames.backendEntry;

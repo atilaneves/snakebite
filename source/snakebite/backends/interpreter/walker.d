@@ -249,7 +249,8 @@ import snakebite.language.operators.comparison:
 import snakebite.language.control.condition: IfPlan, LogicalPlan;
 import snakebite.language.control.transfer: ControlFlowState,
     ScopeFrame, ScopePaths, scopePathsOf;
-import snakebite.language.control.unwinding: CatchPlan, catchPlanOf;
+import snakebite.language.control.unwinding:
+    CatchPlan, catchPlanOf, runsCleanups;
 import snakebite.ffi.names: Linked;
 import snakebite.language.storage.lifetime: AggregateInitPlan;
 import snakebite.failure.unwind:
@@ -715,10 +716,14 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             Cache!(StaticChainKey, Hop[])(&shared_.staticChains);
         _catchTypes = Cache!(Catch, TypeInfo_Class)(&shared_.catchTypes);
         _frames = FrameStack(defaultFrameCapacity);
-        _temporaries = TemporaryLifetime(&destroyTemporary);
+        _temporaries = TemporaryLifetime(&destroyTemporary, &endsTemporaries);
         // The first touch of this thread's thread-local table allocates,
         // and a destructor that the GC finalizer runs cannot.
         _nativeData.tlsSlots;
+    }
+
+    extern(D) private bool endsTemporaries(Expression root) {
+        return _shared.facts.endsTemporaries(_function, root);
     }
 
     // Runs `function_` against a fresh top-level frame, mirroring the
@@ -2216,6 +2221,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         _shared.facts.prepareType(function_.type.nextOf);
         if (function_.fbody !is null) {
             scout.scopePaths = scopesOf(function_);
+            scout.function_ = function_;
             function_.fbody.accept(scout);
         }
     }
@@ -2771,6 +2777,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         scope TreeFlow delegate() body_,
         scope TreeFlow delegate() cleanup,
     ) {
+        const cleansOnThrow = runsCleanups(_function);
         _activeExceptionScopes.push(ActiveExceptionScope(plan.candidates));
         auto scopeActive = true; // Cleared after the scope is removed explicitly.
         scope (exit)
@@ -2780,10 +2787,16 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         TreeFlow flow;
         Throwable pendingException;
         bool runFinalizer;
+        // Whether an exception passes with no cleanup.
+        bool isPassed;
         auto running = RunningCall(this);
         try
             flow = body_();
         catch (GuestException exception) {
+            if (!cleansOnThrow) {
+                isPassed = true;
+                throw exception;
+            }
             pendingException = exception.take;
             const unwind = exceptionPlan(pendingException.classinfo);
             assert(unwind.finalizers.length != 0);
@@ -2792,7 +2805,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         } finally {
             _activeExceptionScopes.pop;
             scopeActive = false;
-            if (pendingException is null)
+            if (pendingException is null && !isPassed)
                 runFinalizer = runsFinally(statement, plan, flow);
             if (runFinalizer && !_halted) {
                 running.restore(this);

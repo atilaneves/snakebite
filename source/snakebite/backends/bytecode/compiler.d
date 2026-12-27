@@ -36,7 +36,7 @@ import snakebite.language.control.protection: CodeRange, eachOutside;
 import snakebite.language.control.transfer:
     ScopeFrame, ScopePaths, labelTargetOf, scopePathsOf;
 import snakebite.language.control.unwinding:
-    UnwindPlan, catchPlanOf, unwindPlanOf;
+    UnwindPlan, catchPlanOf, endsTemporaries, runsCleanups, unwindPlanOf;
 import snakebite.language.checks:
     AssertFailure, BoundsCheck, CAssertCall, hookOf;
 import snakebite.language.call.druntimehook: DruntimeHook, planOf;
@@ -1640,6 +1640,9 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         compileFinallyBody(statement.finalbody);
         const cleanupFinished = _finished;
         const cleanupEnd = _code.instructions.length;
+        _finished = bodyFinished || cleanupFinished;
+        if (!runsCleanups(_function))
+            return;
         _code.endRange;
         foreach (range; protectedRanges(bodyStart, bodyEnd, finallyDepth))
             _code.addCleanup(
@@ -1647,7 +1650,6 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 range,
                 CodeRange(handler, cleanupEnd),
             );
-        _finished = bodyFinished || cleanupFinished;
     }
 
     protected override void visitReturnOperand(
@@ -2709,25 +2711,31 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             evaluated = true;
         }, {
             if (evaluated)
-                endLifetime(marker, firstTemporary);
+                endLifetime(root, marker, firstTemporary);
         });
     }
 
-    private void endLifetime(in size_t marker, in size_t firstTemporary) {
+    private void endLifetime(
+        Expression root,
+        in size_t marker,
+        in size_t firstTemporary,
+    ) {
         if (_temporaries.length == firstTemporary)
             return;
 
         const slot = reserveTemp(pointerFacts);
         _code.instructions[marker] = Instruction(&opTemporaryBegin, slot, 0, 0);
-        finishLifetime(slot, firstTemporary);
+        finishLifetime(slot, firstTemporary, endsTemporaries(_function, root));
     }
 
     private void finishLifetime(
         in size_t marker,
         in size_t firstTemporary,
+        in bool cleansOnThrow,
     ) {
         const jump = _code.jump;
         foreach_reverse (temporary; _temporaries[firstTemporary .. $]) {
+            _code.callSites[temporary.site].cleansOnThrow = cleansOnThrow;
             _code.callSites[temporary.site].cleanupStartIndex = _code.instructions.length;
             _emittingCleanup = true;
             compileEffect(temporary.destructor);
