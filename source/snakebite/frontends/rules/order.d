@@ -70,14 +70,12 @@ package enum Division {
 // expression at `later` ran.
 package Value heldBefore(Reading)(
     ref Reading reading,
-    auto ref in Value value,
+    Value value,
     in NodeIndex later,
     in Division division = Division.inOrder,
 ) {
-    // Not `auto`, which is `const` here: it can get another place.
-    Value held = value;
-    hold(reading, held, later, division);
-    return held;
+    hold(reading, value, later, division);
+    return value;
 }
 
 

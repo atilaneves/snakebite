@@ -334,6 +334,13 @@ private Nullable!Match valueMatch(Lookup)(
 }
 
 
+// Whether an argument that means `meaning` can be a function: only what it
+// declares says if `isFunction` is true for it.
+package bool canBeFunction(in Meaning meaning) @safe @nogc nothrow pure {
+    return meaning.isFunction || meaning.isSymbol;
+}
+
+
 // Whether `argument` is a function that is no template.
 package bool isFunction(Lookup)(
     ref Elaboration!Lookup elaboration,

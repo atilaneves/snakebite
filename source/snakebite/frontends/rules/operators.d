@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, isOf, lastNumber, valueOperand;
+    anyOperand, castInPlace, castRange, castTo, lastNumber, valueOperand;
 import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
     floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
@@ -193,22 +193,19 @@ private bool isComparedInMemory(Reading)(
 // The operands of an operator on integers, converted to one type.
 package Operands unified(Reading)(
     ref Reading reading,
-    auto ref in Operands operands,
+    Operands operands,
     in BoolOperands bools,
 ) {
     if (reading.isInvalid)
         return Operands.init;
-    // Most operands have the type already, so one copy of them is enough.
-    // Not `auto`, which is `const` here: the others get a new value.
-    Operands result = operands;
     const areBool = operands.left.basic == BasicType.bool_
         && operands.right.basic == BasicType.bool_;
     if (!areBool || bools != BoolOperands.kept) {
         const type = commonType(operands.left.basic, operands.right.basic);
-        convert(reading, result.left, type);
-        convert(reading, result.right, type);
+        convert(reading, operands.left, type);
+        convert(reading, operands.right, type);
     }
-    return result;
+    return operands;
 }
 
 
@@ -217,8 +214,7 @@ private void convert(Reading)(
     ref Value operand,
     in BasicType type,
 ) {
-    if (!operand.isOf(type))
-        operand = castTo(reading, operand, type);
+    castInPlace(reading, operand, type);
     reading.settle(operand);
 }
 
