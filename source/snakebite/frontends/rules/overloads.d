@@ -380,6 +380,7 @@ private NodeIndex calledFor(Lookup)(
 ) {
     import snakebite.frontends.rules.arguments: isFunction;
     import snakebite.frontends.syntax.representation: TemplateParameterParts;
+    import std.algorithm.searching: any;
 
     const scope_ = elaboration.scopeOf(instance);
     const index = elaboration.instance(instance).template_;
@@ -388,6 +389,13 @@ private NodeIndex calledFor(Lookup)(
         || !scope_.isAbsent(template_.constraint)
         || arguments.numArguments != template_.numParameters;
     if (hasOthers)
+        return NodeIndex.init;
+    // Most arguments are types, so most templates need no walk over their
+    // parameters.
+    const isWithFunction = elaboration
+        .heldFrom(arguments.first)[0 .. arguments.numArguments]
+        .any!(meaning => meaning.isFunction || meaning.isSymbol);
+    if (!isWithFunction)
         return NodeIndex.init;
     const parameters = Parameters(scope_, scope_.parametersOf(index));
     uint numDone;
