@@ -29,7 +29,7 @@ public void eachCompiledPosition(
 ) {
     size_t[2][const(Function)*] positions;
     foreach (m, module_; backend.compiledProgram._modules)
-        foreach (f, function_; module_._functions)
+        foreach (f, function_; module_.functions)
             positions[function_] = [m, f];
     backend.eachCompiled((declaration, compiled) {
         if (const position = compiled in positions)
@@ -42,7 +42,7 @@ public const(Function)* functionAt(
     ref imported!"snakebite.backends.bytecode.program".Program program,
     size_t module_, size_t index,
 ) {
-    return program._modules[module_]._functions[index];
+    return program._modules[module_].functions[index];
 }
 
 // Whether the role table says that the handler's `field` holds an address

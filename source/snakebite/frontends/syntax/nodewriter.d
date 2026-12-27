@@ -206,7 +206,7 @@ package struct NodeWriter {
         const start = _expressionStart.value;
         const numNodes = _outermost.length;
         _places.truncate(0);
-        _places.extend(numNodes);
+        _places.addUnset(numNodes);
         _syntax.addNodes(numLate);
 
         // The index after the last node that is before the end `end`, when
