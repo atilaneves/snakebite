@@ -10,12 +10,15 @@ private:
 // output. The paths are those that dmd used: a relative one is relative to the
 // working directory.
 public struct LoadedFiles {
+    import std.typecons: Nullable;
+
     // The path of the file of each imported module that dmd checked: it
     // analysed all declarations of the module and reported each error.
     public string[] checkedFiles;
     // The path of each other file that dmd read, without the root files. One
-    // is the file of a string import, or of a module that dmd analysed only
-    // for a `__traits(compiles)` or an `is()`, where it reports no error.
+    // is the file of a string import, or of a module that has an error in a
+    // part that dmd analysed only for a `__traits(compiles)` or an `is()`,
+    // where it reports no error.
     public string[] otherFiles;
     // Each path where dmd looked for a file and found none. When a directory
     // of the path does not exist, the path is that of the directory.
@@ -23,18 +26,19 @@ public struct LoadedFiles {
     // The indexes of the root modules that an imported module imports, itself
     // or through other modules.
     public size_t[] reachedRoots;
-    // The statements in the root modules that decide too. An edit of a
-    // function body that has one can change what dmd finds in the imported
-    // modules. An edit of another body changes it only if dmd then loads a
-    // module that it did not load, or loads modules that import each other in
-    // another order.
+    // The statements in the root modules that decide too: those that dmd read
+    // before it finished the last imported module.
     public RootPosition[] decidingStatements;
     // What in the root modules decides with its line or its column too: what
-    // dmd took a position from while it analysed the declarations, and what
-    // made dmd load modules that import each other.
+    // dmd took a position from before it finished the last imported module.
     public RootPosition[] decidingPositions;
-    // Whether each byte of the root modules can decide.
-    public bool dependsOnAllText;
+    // Whether the unit tests decide that have no name and that nothing uses.
+    public bool dependsOnUnitTests;
+    // Where dmd was in its last pass over the declarations of the root modules
+    // when it finished the last imported module. dmd goes through them in the
+    // order of the modules and of the text, and it reads the function bodies
+    // in this pass. Null when it was not in this pass.
+    public Nullable!RootPosition lastDeclaration;
 }
 
 
@@ -42,75 +46,95 @@ public struct LoadedFiles {
 public struct RootPosition {
     public size_t root;
     public uint offset;
+
+    // The offset of what is in no text: dmd comes to it after all that the
+    // text of the module declares.
+    public enum afterText = uint.max;
 }
 
 
 // Collects `LoadedFiles` while dmd loads a whole program.
 //
-// dmd analyses the declarations of the root modules first, and then the
-// function bodies that the declarations did not need. The first part is the
-// same again when the same text decides it: the declarations, and the bodies
-// that dmd read for them. After it, dmd is done with each module that it
-// loaded, so a body can only decide what a module that dmd loads later finds.
+// dmd is deterministic: when it gets the same input in the same order up to a
+// point, it finds the same up to that point. So after an edit of the program,
+// all that dmd found before it first read the changed text is found again.
+// Nothing is known of what it found later, also of what does not name the
+// changed text: the analysis has state, such as which instances exist and how
+// far each function is analysed.
+//
+// dmd analyses the declarations of the root modules first, with the modules
+// that they import. Then it reads the function bodies that the declarations
+// did not need, in the order of the text. A body can make it load a module
+// that it did not load before: a late module. So the text that decides the
+// imported modules is what dmd read before it finished the last late module.
+// The function bodies that it read after that decide nothing in them.
 //
 // The positions in the text decide too when the analysis takes a value from
 // one, such as a line number. The text does not say if it does: an imported
 // module can take the position of a declaration of the program. So `Observer`
 // of dmd says it, at the places where a position becomes a value. While it says
-// nothing, the first part does not depend on the positions, and it is the same
-// again when the text moves.
+// nothing, the analysis is the same again when the text moves.
 //
 // A name that the program looks for is such a value too, also when the search
 // finds nothing: `__traits(hasMember, m, "__unittest_L7_C1")` gives another
-// result when a unit test moves to line 7. What the declarations look for is in
+// result when a unit test moves to line 7. What the program looks for is in
 // the table of names of dmd, because dmd makes each name from a text there.
 package struct Loading {
     import core.stdc.stdarg: va_list;
     import dmd.dmodule: Module;
     import dmd.dscope: Scope;
+    import dmd.dsymbol: Dsymbol;
     import dmd.func: FuncDeclaration;
-    import dmd.location: Loc;
+    import dmd.location: Loc, SourceLoc;
     import dmd.statement: Statement;
     import snakebite.frontend.madenames: MadeNames;
     import std.array: Appender;
     import std.container.array: Array;
     import std.typecons: Nullable;
 
-    // A statement in the analysis of dmd, and the function that has it.
-    private static struct Analysed {
-        private Loc _location;
-        private FuncDeclaration _function;
+    // A member of a root module that dmd comes to in its last pass.
+    private static struct Member {
+        private const(char)[] _fileName;
+        // More than the number of members when dmd is done with all of them.
+        private size_t _index;
     }
 
-    // The modules that dmd loaded for one statement, as indexes in its list
-    // of modules, and the locations that made dmd load them.
-    private static struct LateLoad {
-        private size_t _start;
-        private size_t _end;
-        private Loc[] _causes;
+    // What dmd read of the root modules up to a point.
+    private static struct Prefix {
+        private size_t _numStatements;
+        private size_t _numPositions;
+        private bool _hasUnitTests;
+        // The member that dmd was in. It has no file name before the last pass.
+        private Member _member;
+        // Whether dmd left a function of an imported module for later.
+        private bool _isWorkLeft;
     }
 
-    // The statements that dmd is in, the outer ones first.
-    private Appender!(Analysed[]) _statements;
-    private bool _isInDeclarations = true;
-    // The statements of root modules that dmd read for the declarations.
-    private Appender!(Loc[]) _neededStatements;
-    // The locations whose position dmd took for the declarations. It is not a
-    // GC array: dmd is `@nogc` where it calls `notePosition`.
+    // A statement of each function body of a root module that dmd read, in the
+    // order of dmd. A body can be here more than one time.
+    private Appender!(Loc[]) _statements;
+    // The function of the last one.
+    private FuncDeclaration _lastFunction;
+    // The locations whose position dmd took. It is not a GC array: dmd is
+    // `@nogc` where it calls `notePosition`.
     private Array!Loc _observedPositions;
     private MadeNames _madeNames;
-    // Whether the analysis of the declarations took a name with a number.
-    private bool _hasNumberedName;
+    // Whether the program got the unit tests of something, or a value that has
+    // their number.
+    private bool _hasUnitTests;
     // Whether the program got the time of the compile.
     private bool _hasTime;
-    // The modules that dmd is done with after the declarations. A function
-    // body cannot make dmd analyse one of them again.
-    private bool[Module] _modulesOfDeclarations;
-    // The files of the modules of which dmd analysed a part for a function body
-    // and did not report the errors. dmd does each part only one time.
+    private Member _member;
+    // The member that dmd was in when it finished a module that is not in
+    // `_deciding` yet.
+    private Nullable!Member _finished;
+    // What dmd read before it finished the last imported module.
+    private Prefix _deciding;
+    // The files of the modules of which dmd analysed a part without a report of
+    // the errors.
     private bool[const(char)[]] _unreportedFiles;
-    private size_t _numKnownModules;
-    private LateLoad[] _lateLoads;
+    // The files where dmd found an error that it did not report.
+    private bool[const(char)[]] _wrongFiles;
 
     private bool _isComplete = true;
     // The modules that dmd did not find, as the names of their files with no
@@ -128,51 +152,76 @@ package struct Loading {
     }
 
     package void startStatement(Statement statement, Scope* scope_) {
-        noteLoads;
-        _statements.put(Analysed(statement.loc, scope_.func));
-        if (_isInDeclarations && scope_._module.isRoot)
-            _neededStatements.put(statement.loc);
-    }
-
-    package void endStatement() {
-        noteLoads;
-        _statements.shrinkTo(_statements[].length - 1);
+        // A statement in a `typeof` is in no function.
+        const isKnown = scope_.func && scope_.func is _lastFunction;
+        if (isKnown || !scope_._module.isRoot)
+            return;
+        // dmd starts to read a function body. What it did up to now does not
+        // depend on that body.
+        if (!_finished.isNull)
+            endPrefix;
+        _lastFunction = scope_.func;
+        _statements.put(statement.loc);
     }
 
     // The declarations are analysed. dmd goes on with the function bodies.
     package void startBodies() {
-        noteLoads;
-        noteSearchedNames;
-        foreach (module_; Module.amodules)
-            if (isAnalysed(module_))
-                _modulesOfDeclarations[module_] = true;
-        _isInDeclarations = false;
+        _finished = Member.init;
+        endPrefix;
     }
 
-    // Finds the names that the program looked for and that depend on a
-    // position. The names in the text of the function bodies are among them:
-    // the worst is a check that is not needed.
-    private void noteSearchedNames() {
-        import dmd.identifier: Identifier;
-
-        static if (hasObserver)
-            Identifier.eachUsedName((const(char)[] name) {
-                const hasNumbered =
-                    _madeNames.findSearched(name, _observedPositions);
-                _hasNumberedName = _hasNumberedName || hasNumbered;
-            });
+    // Takes all that dmd read up to now as what decides.
+    private void endPrefix() {
+        _deciding = Prefix(
+            _statements[].length,
+            _observedPositions.length,
+            _hasUnitTests,
+            _finished.get,
+            isWorkLeft,
+        );
+        _finished.nullify;
     }
 
-    private static bool isAnalysed(in Module module_) {
+    // Whether dmd left a part of the analysis of an imported module for the
+    // time after the function bodies. An instance can be such a part too, when
+    // a declaration of an imported module made it.
+    private static bool isWorkLeft() {
         import dmd.dsymbol: PASS;
+        import dmd.dtemplate: TemplateInstance;
+        import std.algorithm.searching: any;
 
-        return module_.semanticRun >= PASS.semantic2done;
+        static bool isOfImported(Dsymbol symbol) {
+            // `auto`: dmd gives the instance as a mutable one.
+            auto instance = symbol.isTemplateInstance;
+            if (instance is null)
+                instance = symbol.isInstantiated;
+            // A mixin is a part of the module that has it. The type information
+            // that dmd adds is in no module, but it has the scope of its use.
+            if (instance is null || instance.isTemplateMixin) {
+                // `auto`: `isRoot` takes a mutable one.
+                auto module_ = symbol.getModule;
+                if (module_ is null && symbol._scope)
+                    module_ = symbol._scope._module;
+                return module_ is null || !module_.isRoot;
+            }
+            return !instance.gagged
+                && (instance.minst is null || !instance.minst.isRoot);
+        }
+        static bool isInstanceLeft(Dsymbol member) {
+            return member.isTemplateInstance
+                && member.semanticRun < PASS.semantic3
+                && isOfImported(member);
+        }
+        return Module.deferred.length != 0
+            || Module.deferred3[].any!isOfImported
+            || Module.amodules[].any!(module_ => module_.isRoot
+                && module_.members
+                && (*module_.members)[].any!isInstanceLeft);
     }
 
     // dmd took a value from the position of `location`.
     package void notePosition(Loc location) nothrow @nogc {
-        if (_isInDeclarations)
-            _observedPositions.insertBack(location);
+        _observedPositions.insertBack(location);
     }
 
     // dmd made a name from `prefix` and `location`, which is at `line` and
@@ -186,11 +235,6 @@ package struct Loading {
         _madeNames.addLocated(location, prefix, line, column);
     }
 
-    // dmd made the name `name`, which ends with a number of its counter.
-    package void noteNumberedName(in char[] name) nothrow {
-        _madeNames.addNumbered(name);
-    }
-
     // The program got the time or the date of the compile.
     package void noteTime() @safe @nogc nothrow pure {
         _hasTime = true;
@@ -199,48 +243,31 @@ package struct Loading {
     // dmd starts a part of the analysis of the module in the file `fileName`
     // and will not report an error in it.
     package void noteUnreported(const(char)[] fileName) nothrow {
-        if (!_isInDeclarations)
-            _unreportedFiles[fileName] = true;
+        _unreportedFiles[fileName] = true;
+    }
+
+    // dmd analysed all declarations of an imported module.
+    package void noteFinishedModule() @safe @nogc nothrow pure {
+        _finished = _member;
+    }
+
+    // dmd comes to the member `index` of the root module in the file
+    // `fileName`, in its last pass.
+    package void noteRootMember(const(char)[] fileName, in size_t index)
+        @safe @nogc nothrow pure
+    {
+        _member = Member(fileName, index);
+    }
+
+    // The program got the unit tests of something.
+    package void noteUnitTests() @safe @nogc nothrow pure {
+        _hasUnitTests = true;
     }
 
     // The program gets the value `text`.
     package void noteText(in char[] text) nothrow {
-        if (!_isInDeclarations)
-            return;
-        const hasNumbered = _madeNames.findIn(text, _observedPositions);
-        _hasNumberedName = _hasNumberedName || hasNumbered;
-    }
-
-    // Notes the modules that dmd loaded since the last call: the statements
-    // did not change since then.
-    private void noteLoads() {
-        const numModules = Module.amodules.length;
-        if (numModules == _numKnownModules)
-            return;
-        if (!_isInDeclarations)
-            _lateLoads ~= LateLoad(_numKnownModules, numModules, causes);
-        _numKnownModules = numModules;
-    }
-
-    // The locations of the statements that dmd is in, and of the instances of
-    // the templates that have them: dmd can analyse the body of an instance
-    // after the statement that made the instance.
-    private Loc[] causes() {
-        Loc[] locations;
-        foreach (analysed; _statements[]) {
-            locations ~= analysed._location;
-            // A statement in a `typeof` is in no function.
-            if (analysed._function is null)
-                continue;
-            // `auto`: the loops go to the outer symbols and instances.
-            auto symbol = analysed._function.parent;
-            for (; symbol; symbol = symbol.parent) {
-                auto instance = symbol.isTemplateInstance;
-                for (; instance; instance = instance.tinst)
-                    locations ~= instance.loc;
-            }
-        }
-        return locations;
+        _madeNames.findIn(text, _observedPositions);
+        _hasUnitTests = _hasUnitTests || MadeNames.hasMixin(text);
     }
 
     // Finds what in the root modules decided the declarations of the imported
@@ -266,35 +293,73 @@ package struct Loading {
                 ))
                 .array;
         }
-        loaded.decidingStatements = positionsOf(_neededStatements[]);
-        loaded.decidingPositions = positionsOf(_observedPositions[]);
-        // The number of a name depends on all that dmd read before it.
-        loaded.dependsOnAllText = _hasNumberedName;
-        foreach (load; _lateLoads) {
-            // What a module finds depends on the order only if it imports
-            // itself through other modules, which are late ones too.
-            const first = _lateLoads[0]._start;
-            const hasOrder = Module.amodules[load._start .. load._end]
-                .any!(module_ => importsItself(module_, first));
-            if (!hasOrder)
-                continue;
-            const positions = positionsOf(load._causes);
-            if (positions.length == 0)
-                loaded.dependsOnAllText = true;
-            // A call or an instance there can have its line as an argument.
-            loaded.decidingPositions ~= positions;
-        }
+        // `auto`: a slice of an `Array` needs a mutable one.
+        auto names = searched;
+        loaded.decidingStatements =
+            positionsOf(_statements[][0 .. _deciding._numStatements]);
+        loaded.decidingPositions =
+            positionsOf(_observedPositions[][0 .. _deciding._numPositions])
+            ~ positionsOf(names._locations[]);
+        loaded.dependsOnUnitTests =
+            _deciding._hasUnitTests || names._hasMixin;
+        const member = _deciding._member;
+        if (const root = member._fileName in roots)
+            loaded.lastDeclaration = RootPosition(
+                *root,
+                offsetOf(rootModules[*root], member._index),
+            );
     }
 
-    // Whether `module_` imports itself through modules that have at least the
-    // index `first` in the list of dmd.
-    private static bool importsItself(Module module_, in size_t first) {
-        bool[Module] late;
-        foreach (loaded; Module.amodules[first .. Module.amodules.length])
-            late[loaded] = true;
-        return (module_ in reachedFrom!(
-            imported_ => (imported_ in late) !is null,
-        )([module_])) !is null;
+    // What the program looked for by a name that dmd makes.
+    private static struct Searched {
+        // Where the declarations are that can have one of these names.
+        private Array!Loc _locations;
+        private bool _hasMixin;
+    }
+
+    // The names that the program looked for after the last imported module are
+    // among them: the worst is a check that is not needed.
+    private Searched searched() {
+        import dmd.identifier: Identifier;
+
+        Searched result;
+        static if (hasObserver)
+            Identifier.eachUsedName((const(char)[] name) {
+                _madeNames.findSearched(name, result._locations);
+                result._hasMixin =
+                    result._hasMixin || MadeNames.hasMixin(name);
+            });
+        return result;
+    }
+
+    // How far dmd is in the text of `module_` when it comes to the member
+    // `index`. What dmd adds to the module is behind the members from the text.
+    private static uint offsetOf(Module module_, in size_t index) {
+        import std.algorithm.comparison: max;
+        import std.algorithm.iteration: filter, fold, map;
+
+        if (index >= module_.members.length)
+            return RootPosition.afterText;
+        const fileName = module_.srcfile.toString;
+        // `auto`: a range.
+        auto places = (*module_.members)[0 .. index + 1].map!placeOfMember;
+        if (places[index]._fileName != fileName)
+            return RootPosition.afterText;
+        return places
+            .filter!(place => place._fileName == fileName)
+            .map!(place => place._offset)
+            .fold!max(0u);
+    }
+
+    // Where `member` is, or a place in no file for an instance, which dmd adds.
+    private static Place placeOfMember(Dsymbol member) {
+        if (member.isTemplateInstance && !member.isTemplateMixin)
+            return Place.init;
+        // `auto`: dmd gives a mutable one.
+        auto block = member.isAttribDeclaration;
+        return block is null || block.decl is null || block.decl.length == 0
+            ? placeOf(member.loc)
+            : placeOfMember((*block.decl)[0]);
     }
 
     // A module or a file that dmd does not find in a `__traits(compiles)` or
@@ -305,11 +370,13 @@ package struct Loading {
     // compare them, and the searches of `Search`, with the source of dmd.
     static assert(import("VERSION") == "v2.113.0");
     package void noteGaggedError(
+        const ref SourceLoc location,
         const(char)* format,
         va_list arguments,
     ) nothrow {
         import core.stdc.stdarg: va_arg, va_copy, va_end;
-        import std.algorithm.searching: any, canFind, startsWith;
+        import std.algorithm.searching:
+            any, canFind, findSplitBefore, startsWith;
         import std.path: stripExtension;
 
         // These say that dmd looked for a file.
@@ -337,6 +404,10 @@ package struct Loading {
             "found end of file instead of initializer",
             "premature end of file",
         ];
+
+        // The name of a string mixin has the name of its file before this.
+        enum mixinMark = "-mixin-";
+        _wrongFiles[location.filename.findSplitBefore(mixinMark)[0]] = true;
 
         const message = format.fromC;
         va_list copy;
@@ -389,7 +460,15 @@ package struct Loading {
         import std.typecons: nullable;
         import snakebite.frontend.compiler: filesRead;
 
-        noteLoads;
+        // What dmd did after the function bodies can depend on each of them.
+        // It does not finish a module that it loads then.
+        const hasUnfinished = Module.amodules[].any!(
+            module_ => !module_.isRoot && !isFinished(module_),
+        );
+        if (_deciding._isWorkLeft || hasUnfinished)
+            _finished = _member;
+        if (!_finished.isNull)
+            endPrefix;
         Search search;
         // The files that dmd found with a search that is repeated here.
         bool[const(char)[]] explained;
@@ -449,37 +528,24 @@ package struct Loading {
     }
 
     // The files of the imported modules that need no check when a function body
-    // imports them: dmd reported each error in the module, and in each module
-    // that it imports.
+    // imports them. dmd analyses a module one time only, so it does nothing in
+    // these again, and it reported each error in them.
     private bool[const(char)[]] checkedFiles() {
-        import std.algorithm.iteration: filter;
-        import std.algorithm.searching: any;
-
-        bool[Module] unchecked;
-        foreach (module_; Module.amodules)
-            if (!module_.isRoot && !isReported(module_))
-                unchecked[module_] = true;
-        size_t numFound;
-        do {
-            numFound = unchecked.length;
-            foreach (module_; Module.amodules)
-                if (module_.aimports[].any!(
-                        imported_ => (imported_ in unchecked) !is null))
-                    unchecked[module_] = true;
-        } while (unchecked.length != numFound);
-
         bool[const(char)[]] result;
-        foreach (module_; Module.amodules[]
-                .filter!(module_ => !module_.isRoot && module_ !in unchecked))
-            result[module_.srcfile.toString] = true;
+        foreach (module_; Module.amodules) {
+            const fileName = module_.srcfile.toString;
+            const isWrong = fileName in _unreportedFiles
+                && fileName in _wrongFiles;
+            if (!module_.isRoot && !isWrong && isFinished(module_))
+                result[fileName] = true;
+        }
         return result;
     }
 
-    // Whether dmd reported each error in the declarations of `module_`.
-    private bool isReported(Module module_) const {
-        return module_ in _modulesOfDeclarations
-            || (isAnalysed(module_)
-                && module_.srcfile.toString !in _unreportedFiles);
+    private static bool isFinished(in Module module_) {
+        import dmd.dsymbol: PASS;
+
+        return module_.semanticRun >= PASS.semantic2done;
     }
 }
 
@@ -723,10 +789,6 @@ static if (hasObserver) {
             _loading.noteLocatedName(location, prefix, line, column);
         }
 
-        void onNumberedName(const(char)[] name) {
-            _loading.noteNumberedName(name);
-        }
-
         void onText(const(char)[] text) {
             _loading.noteText(text);
         }
@@ -737,6 +799,18 @@ static if (hasObserver) {
 
         void onGaggedAnalysis(const(char)[] fileName) {
             _loading.noteUnreported(fileName);
+        }
+
+        void onFinishedModule() {
+            _loading.noteFinishedModule;
+        }
+
+        void onRootMember(const(char)[] fileName, size_t index) {
+            _loading.noteRootMember(fileName, index);
+        }
+
+        void onUnitTests() {
+            _loading.noteUnitTests;
         }
     }
 }

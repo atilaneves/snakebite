@@ -1,9 +1,9 @@
 What the saved check of snakebite (ADR-0023) asks of the dmd frontend: which
-values the analysis takes from the position of something in a source file, from
-the counter that the frontend uses for names, or from the clock, and which
-modules it analyses with no report of their errors. `Observer` in
-`dmd/location.d` says how. The analysis gives the same result with it and
-without it.
+values the analysis takes from the position of something in a source file or from
+the clock, if the program gets the unit tests of something, how far the analysis
+is when it is done with an imported module, and which modules it analyses with
+no report of their errors. `Observer` in `dmd/location.d` says how. The analysis
+gives the same result with it and without it.
 
 Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 
@@ -130,24 +130,6 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
  nothrow:
  
      /// Construct an identifier from the given name.
-@@ -160,7 +163,7 @@
-      */
-     extern(D) static Identifier generateId(const(char)[] prefix)
-     {
--        return generateId(prefix, newSuffix, false);
-+        return numbered(generateId(prefix, newSuffix, false));
-     }
- 
-     /**
-@@ -172,7 +175,7 @@
-      */
-     extern(D) static Identifier generateAnonymousId(const(char)[] name)
-     {
--        return generateId("__anon" ~ name, newSuffix, true);
-+        return numbered(generateId("__anon" ~ name, newSuffix, true));
-     }
- 
-     /**
 @@ -207,7 +210,7 @@
          OutBuffer buf;
          buf.write(prefix);
@@ -166,19 +148,13 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          OutBuffer idBuf;
          idBuf.writestring(prefix);
          idBuf.writestring("_L");
-@@ -282,7 +285,23 @@
+@@ -282,7 +285,17 @@
                  counters[key] = 1;
          }
  
 -        return idPool(idBuf[]);
 +        Observer.locatedName(loc, prefix, sl.line, sl.column);
 +        return lookUp(idBuf[], false);
-+    }
-+
-+    extern (D) private static Identifier numbered(Identifier id)
-+    {
-+        Observer.numberedName(id.name);
-+        return id;
 +    }
 +
 +    /// Calls `receive` with each name that came from a text until now, whether or not something
@@ -191,7 +167,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      /********************************************
-@@ -295,6 +314,13 @@
+@@ -295,6 +308,13 @@
  
      extern (D) static Identifier idPool(scope const(char)[] s, bool isAnonymous = false)
      {
@@ -351,19 +327,19 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      extern (C++) const(char)* toChars(
-@@ -285,6 +329,75 @@
+@@ -285,6 +329,94 @@
  
  }
  
 +/**
 + * Gets what decides the analysis and is not in the text of the files: each value that comes from
-+ * the place of something in a source file, from the order in which the parser reads the files, or
-+ * from the clock. It also gets the modules that the analysis reads without a report of the errors.
++ * the place of something in a source file, or from the clock. It also gets how far the analysis is,
++ * and the modules that it reads without a report of the errors.
 + *
 + * There are two ways from a place to a value. A `Loc` gives its position only through its members
 + * and through `SourceLoc`, because its index is private. A name that the frontend makes from a
-+ * position or from a counter becomes a value only as the text of a `StringExp`, or when the
-+ * program looks for a name. `Identifier.eachUsedName` gives the names that it can look for.
++ * position becomes a value only as the text of a `StringExp`, or when the program looks for a
++ * name. `Identifier.eachUsedName` gives the names that it can look for.
 + */
 +abstract class Observer
 +{
@@ -377,8 +353,6 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 +    /// The frontend made a name from the prefix and the location, which has this line and this
 +    /// column.
 +    abstract void onLocatedName(Loc, string prefix, uint line, uint column);
-+    /// The frontend made this name, which ends with a number of its counter.
-+    abstract void onNumberedName(const(char)[]);
 +    /// The program got a text of one byte per character.
 +    abstract void onText(const(char)[]);
 +    /// The program got a date or a time.
@@ -386,6 +360,13 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 +    /// A part of the analysis of the declarations of the module in this file starts, and no error
 +    /// in it will be reported.
 +    abstract void onGaggedAnalysis(const(char)[] fileName);
++    /// The analysis of the declarations of a module that is not a root module is complete.
++    abstract void onFinishedModule();
++    /// The last part of the analysis of the root module in this file comes to the member with this
++    /// index, or is done with `allMembers`.
++    abstract void onRootMember(const(char)[] fileName, size_t index);
++    /// The program got the unit tests of something.
++    abstract void onUnitTests();
 +
 +    static void position(Loc loc) @nogc @trusted
 +    {
@@ -397,12 +378,6 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 +    {
 +        if (current !is null)
 +            current.onLocatedName(loc, prefix, line, column);
-+    }
-+
-+    static void numberedName(const(char)[] name)
-+    {
-+        if (current !is null)
-+            current.onNumberedName(name);
 +    }
 +
 +    static void text(const(char)[] value)
@@ -422,12 +397,32 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 +        if (current !is null)
 +            current.onGaggedAnalysis(fileName);
 +    }
++
++    static void finishedModule()
++    {
++        if (current !is null)
++            current.onFinishedModule();
++    }
++
++    enum allMembers = size_t.max;
++
++    static void rootMember(const(char)[] fileName, size_t index)
++    {
++        if (current !is null)
++            current.onRootMember(fileName, index);
++    }
++
++    static void unitTests()
++    {
++        if (current !is null)
++            current.onUnitTests();
++    }
 +}
 +
  /// Given the `index` of a `Loc`, find the index in `locFileTable` of the corresponding `BaseLoc`
  private size_t fileTableIndex(uint index) nothrow @nogc
  {
-@@ -370,6 +483,7 @@
+@@ -370,6 +502,7 @@
      int startLine = 1; /// Line number at index 0
      uint[] lines; /// For each line, the file offset at which it starts. At index 0 there's always a 0 entry.
      BaseLoc[] substitutions; /// Substitutions from #line / #file directives
@@ -437,7 +432,15 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      private size_t lastLineIndex = 0;
 --- a/dmd/semantic2.d
 +++ b/dmd/semantic2.d
-@@ -367,6 +367,7 @@
+@@ -48,6 +48,7 @@
+ import dmd.init;
+ import dmd.initsem;
+ import dmd.hdrgen;
++import dmd.location: Observer;
+ import dmd.mtype;
+ import dmd.nogc;
+ import dmd.nspace;
+@@ -367,6 +368,7 @@
          //printf("Module::semantic2('%s'): parent = %p\n", toChars(), parent);
          if (mod.semanticRun != PASS.semanticdone) // semantic() not completed yet - could be recursive call
              return;
@@ -445,9 +448,34 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          mod.semanticRun = PASS.semantic2;
          // Note that modules get their own scope, from scratch.
          // This is so regardless of where in the syntax a module
+@@ -389,6 +391,8 @@
+         sc = sc.pop();
+         sc.pop();
+         mod.semanticRun = PASS.semantic2done;
++        if (!mod.isRoot())
++            Observer.finishedModule();
+         //printf("-Module::semantic2('%s'): parent = %p\n", toChars(), parent);
+     }
+ 
 --- a/dmd/semantic3.d
 +++ b/dmd/semantic3.d
-@@ -334,7 +334,7 @@
+@@ -219,11 +219,15 @@
+             {
+                 Dsymbol s = (*mod.members)[i];
+                 //printf("Module %s: %s.semantic3()\n", toChars(), s.toChars());
++                if (mod.isRoot())
++                    Observer.rootMember(mod.srcfile.toString(), i);
+                 s.semantic3(sc);
+ 
+                 runDeferredSemantic2();
+             }
+         }
++        if (mod.isRoot())
++            Observer.rootMember(mod.srcfile.toString(), Observer.allMembers);
+         if (mod.userAttribDecl)
+         {
+             mod.userAttribDecl.semantic3(sc);
+@@ -334,7 +338,7 @@
              auto ss = new ScopeDsymbol(funcdecl.loc, null);
              // find enclosing scope symbol, might skip symbol-less CTFE and/or FuncExp scopes
              ss.parent = sc.inner().scopesym;
@@ -456,7 +484,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
              Scope* sc2 = sc.push(ss);
              sc2.func = funcdecl;
              sc2.parent = funcdecl;
-@@ -570,10 +570,10 @@
+@@ -570,10 +574,10 @@
                  /* https://issues.dlang.org/show_bug.cgi?id=3657
                   * Set the correct end line number for fensure scope.
                   */
@@ -469,7 +497,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
  
                  if ((needEnsure && global.params.useOut == CHECKENABLE.on) || fpostinv)
                  {
-@@ -591,7 +591,7 @@
+@@ -591,7 +595,7 @@
              {
                  auto sym = new ScopeDsymbol(funcdecl.loc, null);
                  sym.parent = sc2.scopesym;
@@ -478,7 +506,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
                  sc2 = sc2.push(sym);
  
                  auto ad2 = funcdecl.isMemberLocal();
-@@ -1047,7 +1047,7 @@
+@@ -1047,7 +1051,7 @@
                   */
                  auto sym = new ScopeDsymbol(funcdecl.loc, null);
                  sym.parent = sc2.scopesym;
@@ -578,3 +606,13 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
              }
              else
              {
+--- a/dmd/traits.d
++++ b/dmd/traits.d
+@@ -1958,6 +1958,7 @@
+     }
+     if (e.ident == Id.getUnitTests)
+     {
++        Observer.unitTests();
+         if (dim != 1)
+             return dimError(1);
+ 

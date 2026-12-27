@@ -127,8 +127,14 @@ The result "dmd finds no error in the modules that this program imports", in a
 record on disk. dmd rejects an error in a declaration that nothing uses, and
 the fused frontend does not read that declaration. So dmd checks the program
 when no record holds, and the record says for the next processes that dmd does
-not have to. It belongs to one build of `sb` (ADR-0020). ADR-0023 states what
-it does not see.
+not have to. It belongs to one build of `sb` (ADR-0020). It holds while dmd
+would read the same text up to the point where it is done with these modules
+(ADR-0023).
+
+**Late module**:
+A module that dmd loads only when it reads a function body, and not for the
+declarations of the program. An import in a function body or in an instance
+of a template can make one.
 
 **Root modules**:
 The modules that are given to a compile as the files to compile. The meaning

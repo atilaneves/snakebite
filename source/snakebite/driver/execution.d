@@ -393,10 +393,14 @@ public struct CheckedProgram {
     ) {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
+        import snakebite.frontends.syntax.source: CheckBeforeEnd;
         import snakebite.project.loading: Project;
         import core.memory: GC;
         import std.datetime.stopwatch: AutoStart;
 
+        // dmd prints the errors of a program that also has something that the
+        // fused frontend does not have.
+        scope checkBeforeEnd = CheckBeforeEnd(&_check.ensureProgram);
         // `auto`: it gets the two delegates.
         auto input = fusedInput(_directory, _sources, _hostImportPaths);
         input.onImportedFile = &_check.ensureModule;
