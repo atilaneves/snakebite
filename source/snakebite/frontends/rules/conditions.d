@@ -874,12 +874,18 @@ private Value chosenArm(Reading)(
     const chosenNode = takesFirst ? parts.first : parts.second;
     const chosen = reading.settled(expression(reading, chosenNode));
     const setInChosen = reading.fieldsSet;
+    // `auto`: the expression can be the same slice.
+    auto slice = reading.fixedSlice;
     reading.fieldsSet = beforeArms;
     Value other;
     const isOtherRefused = reading.readDropped({
         other = expression(reading, takesFirst ? parts.second : parts.first);
     });
     joinPaths(reading, setInChosen);
+    if (slice.node == chosenNode) {
+        slice.node = node;
+        reading.fixedSlice = slice;
+    }
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     const isUnified =

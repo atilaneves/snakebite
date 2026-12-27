@@ -105,16 +105,9 @@ package Meaning traitsMeaning(Lookup)(
         }
         case isLazy_.value, isOut_.value, isRef_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
-            if (!meaning.isLocal)
-                return meaning.isValid ? Meaning.ofBool(false) : meaning;
-            const local = elaboration.locals[meaning.local];
-            if (local.isTemporary || local.isThis)
-                scope_.notImplemented(node, "this trait of such a variable");
-            if (name.value == isOut_.value)
-                return Meaning.ofBool(local.isOut);
-            const isRef =
-                local.isSecondName || (local.isRef && !local.isOut);
-            return Meaning.ofBool(name.value == isRef_.value && isRef);
+            if (meaning.isLocal)
+                scope_.notImplemented(node, "this trait of a variable");
+            return meaning.isValid ? Meaning.ofBool(false) : meaning;
         }
         case isStaticFunction_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);

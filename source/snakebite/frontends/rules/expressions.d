@@ -27,7 +27,7 @@ import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.structinfos: initialSymbol, isInitialSymbol;
 import snakebite.frontends.rules.typeids: typeidValue;
 import snakebite.frontends.rules.types: factsOf;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isArray, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, EnumTarget, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -762,6 +762,13 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         if (value.isInteger)
             same.conversions.enum_ = enumTargetAfterCast(value, type.get);
         same.type = type.get;
+        // It is the same slice for D.
+        // `auto`: it gets the place of the cast.
+        auto slice = reading.fixedSlice;
+        if (slice.node == parts.operand) {
+            slice.node = node;
+            reading.fixedSlice = slice;
+        }
         return same;
     }
     if (type.get.isAny(BasicType.bool_) && isPointerOrNull(reading, value))
@@ -775,11 +782,9 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return value.reinterpreted(type.get);
     }
     if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
-        return castToSlice(reading, value, type.get, node);
+        return castToSlice(reading, value, type.get, parts.operand, node);
     const kind = reading.elaboration.kindOf(value.type);
-    const isArray = kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
-    if (isArray && reading.elaboration.kindOf(type.get)
+    if (kind.isArray && reading.elaboration.kindOf(type.get)
             == TypeTable.Kind.pointer)
         return elementsAsPointer(reading, value, type.get, node);
     const basic = type.get.basicOfValues;
@@ -851,11 +856,13 @@ private Value elementsAsPointer(Reading)(
 }
 
 
-// The cast of `value` to the slice `type` at `node`.
+// The cast of `value`, the expression at `operand`, to the slice `type` at
+// `node`.
 private Value castToSlice(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
+    in NodeIndex operand,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.pointers: isSafeCast;
@@ -866,6 +873,13 @@ private Value castToSlice(Reading)(
     // A later conversion of the text itself follows other rules after a cast.
     if (value.isConstant && !value.type.isAny(BasicType.null_))
         reading.notImplemented(node, "a cast of a constant to a slice");
+    // `auto`: it gets the cast.
+    auto slice = reading.fixedSlice;
+    if (slice.node == operand) {
+        slice.node = node;
+        slice.isCast = true;
+        reading.fixedSlice = slice;
+    }
     if (conversionOf(*elaboration, value.type, type) != Match.none)
         return implicitlyConverted(reading, value, type, node);
     const kind = elaboration.kindOf(value.type);

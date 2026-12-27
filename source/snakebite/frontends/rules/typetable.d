@@ -156,6 +156,13 @@ package bool isAggregate(in TypeTable.Kind kind) @safe @nogc nothrow pure {
 }
 
 
+// Whether a type of `kind` is a slice or a static array.
+package bool isArray(in TypeTable.Kind kind) @safe @nogc nothrow pure {
+    return kind == TypeTable.Kind.dynamicArray
+        || kind == TypeTable.Kind.staticArray;
+}
+
+
 // Whether a type of `kind` is one that a declaration gives a name to.
 package bool isDeclaredByName(in TypeTable.Kind kind)
     @safe @nogc nothrow pure

@@ -1238,6 +1238,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
+    import snakebite.frontends.rules.variables: numElementsOfLocal;
 
     const start = reading.mark;
     const startOfCode = reading.position;
@@ -1341,7 +1342,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isRenewed)
         reading.guardRenewed(startOfCode, place, reading.factsOf(type).size);
     // `auto`: it can get a value.
-    auto declared = Local(type, place, /*isRef*/ false);
+    auto declared = Local(type, place);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     if (value.isNumber && (type.qualifiers & fixed)
@@ -1355,6 +1356,10 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             declared.instance = reading.source.instance;
         }
     }
+    if (value.isConstant && !value.isNumber && !isInitial
+            && (type.qualifiers & fixed))
+        declared.numElements =
+            numElementsOfLocal(reading, value, parts.initializer);
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);

@@ -8,12 +8,13 @@ private:
 
 import snakebite.frontends.rules.expressions: implicitlyConverted, valueOperand;
 import snakebite.frontends.rules.mixins: unmixed;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    isAggregate, isArray, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, LeftChain, Node, OperandParts, Operator, Qualifiers;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
 // What is on the left of a `~`.
@@ -64,21 +65,62 @@ package Value concatenated(Reading)(
     do {
         node = chain.front;
         chain.popFront;
-        left = joined(reading, node, left, firstCalled);
+        left = afterOperator(reading, node, left, firstCalled);
     } while (!reading.isInvalid && !chain.empty
         && reading.node(chain.front).operator == Operator.concatenate);
     if (reading.isInvalid)
         return Value.init;
     return left.get._value.isNull
-        ? called(reading, node, left.get._type, firstCalled)
+        ? druntimeCall(reading, node, left.get._type, firstCalled)
         : left.get._value.get;
 }
 
 
-// Reads the right operand of the `~` at `node`, and the left one when `before`
-// is null. The operands of the result become arguments of the innermost call,
-// which has its own from `firstCalled` on.
-private Left joined(Reading)(
+// The value of the call that joins the arguments of the innermost call from
+// `firstCalled` on to an array of the type `type`.
+private Value druntimeCall(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    in uint firstCalled,
+) {
+    import snakebite.frontends.rules.aggregates: hasDisabledPostblit;
+    import snakebite.frontends.rules.calls: callOfObject;
+    import snakebite.frontends.rules.functions: Finding;
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.language.call.druntimehook: ObjectMember;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const element = elaboration.nextOf(type);
+    if (hasDisabledPostblit(*elaboration, element))
+        return reading.invalid;
+    if (hasLifetime(reading, element))
+        foreach (argument; elaboration.callArgumentsFrom(firstCalled))
+            if (argument.value.type.unqualified == element.unqualified
+                    && !argument.value.hasAddress)
+                reading.notImplemented(
+                    argument.node,
+                    "a `~` of a new value that the program destroys",
+                );
+    const Type[1] types = [type];
+    const value = callOfObject(
+        reading,
+        node,
+        ObjectMember._d_arraycatnTX,
+        types,
+        firstCalled,
+    );
+    reading.findings.nogc = Finding.broken;
+    return value;
+}
+
+
+// What is on the left of the next `~` after the one at `node`. Reads the right
+// operand of that one, and the left one when `before` is null. The operands of
+// the result become arguments of the innermost call, which has its own from
+// `firstCalled` on.
+private Left afterOperator(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Nullable!Left before,
@@ -171,7 +213,7 @@ private Left joined(Reading)(
         implicitlyConverted(reading, right, joining._right, rightNode);
     if (reading.isInvalid)
         return Left.init;
-    add(reading, asOperand(right, converted), rightNode);
+    addOperand(reading, asOperand(right, converted), rightNode);
     return Left(Nullable!Value.init, joining._type);
 }
 
@@ -278,9 +320,8 @@ private void hold(Reading)(
     }
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    foreach (i; firstCalled .. elaboration.callArguments.length)
-        elaboration.callArguments[i].value =
-            held(elaboration.callArguments[i].value);
+    foreach (ref argument; elaboration.callArgumentsFrom(firstCalled))
+        argument.value = held(argument.value);
 }
 
 
@@ -298,7 +339,7 @@ private Value literalFor(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (!isArray(reading, other))
+    if (!elaboration.kindOf(other).isArray)
         reading.notImplemented(node, "a `~` of a literal and an element");
     const next = elaboration.nextOf(other);
     const whole = elaboration.arrayOf(next);
@@ -308,12 +349,9 @@ private Value literalFor(Reading)(
     const type = literal.value.type;
     if (type == next) {
         const isLeft = side == Side.left;
-        joining = Joining(
-            whole,
-            isLeft ? next : other,
-            isLeft ? other : next,
-            /*hasElement*/ true,
-        );
+        const first = isLeft ? next : other;
+        const second = isLeft ? other : next;
+        joining = Joining(whole, first, second, /*hasElement*/ true);
         return literal.value;
     }
     const isEmpty = reading.children(node).empty;
@@ -340,13 +378,6 @@ private Value literalFor(Reading)(
 }
 
 
-private bool isArray(Reading)(ref Reading reading, in Type type) {
-    const kind = reading.elaboration.kindOf(type);
-    return kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
-}
-
-
 // What D makes of `left` and `right`, the operands of the `~` at `node`: it
 // first looks for two arrays of the same elements, then for an element on the
 // right, and then for one on the left (`visit(CatExp)` of `expressionsem.d`).
@@ -362,8 +393,8 @@ private Joining joiningOf(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const parts = reading.parts!OperandParts(node);
-    const isLeftArray = isArray(reading, left._type);
-    const isRightArray = isArray(reading, right.type);
+    const isLeftArray = elaboration.kindOf(left._type).isArray;
+    const isRightArray = elaboration.kindOf(right.type).isArray;
     Type nextOf(in Type type) {
         return elaboration.nextOf(type);
     }
@@ -404,11 +435,16 @@ private Joining joiningOf(Reading)(
                 /*hasElement*/ true,
             );
     }
-    // `null` is an array of the type of the other one.
-    if (isSlice(left._type) && right.type.isAny(BasicType.null_))
-        return Joining(left._type, left._type, left._type);
-    if (isSlice(right.type) && left._type.isAny(BasicType.null_))
-        return Joining(right.type, right.type, right.type);
+    // `null` is an array of the type of the other one, without the qualifiers
+    // of the array itself.
+    if (isSlice(left._type) && right.type.isAny(BasicType.null_)) {
+        const type = elaboration.arrayOf(nextOf(left._type));
+        return Joining(type, type, type);
+    }
+    if (isSlice(right.type) && left._type.isAny(BasicType.null_)) {
+        const type = elaboration.arrayOf(nextOf(right.type));
+        return Joining(type, type, type);
+    }
     if (!isLeftArray || !isRightArray) {
         reading.invalid;
         return Joining.init;
@@ -418,22 +454,16 @@ private Joining joiningOf(Reading)(
     const next = nextOf(left._type);
     const other = nextOf(right.type);
     const areCharacters = isCharacter(next) && isCharacter(other);
-    if (areCharacters && isLeftText != isFreeText(right))
+    if (areCharacters && isLeftText != isFreeText(right)) {
+        const kept = isLeftText ? other : next;
+        const converted = isLeftText ? next : other;
+        const written = elaboration.arrayOf(
+            elaboration.qualified(kept.unqualified, converted.qualifiers),
+        );
         return isLeftText
-            ? ofArrays(
-                reading,
-                elaboration.arrayOf(
-                    elaboration.qualified(other.unqualified, next.qualifiers),
-                ),
-                right.type,
-            )
-            : ofArrays(
-                reading,
-                left._type,
-                elaboration.arrayOf(
-                    elaboration.qualified(next.unqualified, other.qualifiers),
-                ),
-            );
+            ? ofArrays(reading, written, right.type)
+            : ofArrays(reading, left._type, written);
+    }
     if (areCharacters || !next.isBasic || !other.isBasic)
         reading.notImplemented(node, "a `~` of arrays of these two types");
     reading.invalid;
@@ -455,9 +485,12 @@ private bool isFreeText(in Value value) @safe @nogc nothrow pure {
 
 
 // The `~` of an array of the type `left` and one of the type `right`, whose
-// elements differ only in their qualifiers. When these differ, D makes the
-// elements of both `const`. The elements of the result lose the `const` when
-// they are not structs or unions (`toHeadMutable` of dmd).
+// elements differ only in their qualifiers. dmd first gives the two one type:
+// that of both when they are equal, or else a slice of elements that are `const`
+// when their qualifiers differ. Then the array itself loses its qualifiers
+// (`toHeadMutable`). Those of a static array are the ones of its elements too.
+// When the qualifiers of the elements differ, the elements then lose the `const`
+// again, if they are not structs or unions.
 private Joining ofArrays(Reading)(
     ref Reading reading,
     in Type left,
@@ -467,23 +500,27 @@ private Joining ofArrays(Reading)(
     auto elaboration = reading.elaboration;
     const next = elaboration.nextOf(left);
     const other = elaboration.nextOf(right);
+    const ofMutable = elaboration.arrayOf(next.unqualified);
     if (next.qualifiers != other.qualifiers) {
         const element =
             elaboration.qualified(next.unqualified, Qualifiers.const_);
         const type = elaboration.arrayOf(element);
-        const whole = elaboration.kindOf(element).isAggregate
-            ? type
-            : elaboration.arrayOf(next.unqualified);
+        const isKept = elaboration.kindOf(element).isAggregate;
+        const whole = isKept ? type : ofMutable;
         return Joining(whole, type, type);
     }
     const whole = elaboration.arrayOf(next);
-    return left == right
-        ? Joining(whole, left, right)
-        : Joining(whole, whole, whole);
+    if (left != right)
+        return Joining(whole, whole, whole);
+    const isStatic = elaboration.kindOf(left) == TypeTable.Kind.staticArray;
+    const result = isStatic ? ofMutable : whole;
+    return Joining(result, left, right);
 }
 
 
-// The result of the `~` at `node` when it is a string constant, or null.
+// The result of the `~` at `node` when it is a constant, or null: one of the
+// operands is a string or `null`, and the other one is a constant too (`Cat` of
+// `constfold.d`).
 private Nullable!Value constantOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -494,31 +531,76 @@ private Nullable!Value constantOf(Reading)(
     if (left._value.isNull)
         return Nullable!Value.init;
     const first = left._value.get;
-    const isLeftText = first.isText;
-    if (!isLeftText && !right.isText)
+    const isLeftWhole = isConstantArray(reading, first);
+    const isRightWhole = isConstantArray(reading, right);
+    if (joining._hasElement) {
+        const isWhole = isLeftWhole || isRightWhole;
+        const element = isLeftWhole ? right : first;
+        const whole = isLeftWhole ? first : right;
+        return isWhole && element.isConstant && element.isInteger
+            ? ofElement(reading, whole, element, joining).nullable
+            : Nullable!Value.init;
+    }
+    if (!isLeftWhole || !isRightWhole)
         return Nullable!Value.init;
-    if (isLeftText && right.isText) {
+    if (!first.isText && !right.isText)
+        return Value.ofInitial(joining._type).nullable;
+    if (first.isText && right.isText) {
         if (first.type != right.type)
             reading.notImplemented(node, "a `~` of strings of two types");
-        const type = joining._type;
         const text = reading.elaboration.joined(first.text, right.text);
-        const value = Value.ofText(text, type);
+        const value = Value.ofText(text, joining._type);
         const isKept = first.keepsType || right.keepsType;
         return Nullable!Value(isKept ? value.withKeptType : value);
     }
-    const element = isLeftText ? right : first;
-    if (!joining._hasElement || !element.isConstant || !element.isInteger)
-        return Nullable!Value.init;
-    const whole = isLeftText ? first : right;
+    // D casts the string to the type of the result when it has another one.
+    const string_ = first.isText ? first : right;
+    const own = first.isText ? joining._left : joining._right;
+    if (reading.elaboration.nextOf(string_.type).unqualified
+            != reading.elaboration.nextOf(joining._type).unqualified)
+        reading.notImplemented(node, "a `~` of strings of two types");
+    const value = Value.ofText(string_.text, joining._type);
+    const isKept = string_.keepsType || own != joining._type;
+    return Nullable!Value(isKept ? value.withKeptType : value);
+}
+
+
+// Whether `value` is a constant with elements, or a `null` that is an array.
+private bool isConstantArray(Reading)(ref Reading reading, in Value value) {
+    if (value.isText)
+        return true;
+    if (!value.isConstant)
+        return false;
+    return value.type.isAny(BasicType.null_)
+        || reading.elaboration.kindOf(value.type)
+            == TypeTable.Kind.dynamicArray;
+}
+
+
+// The constant that `whole` and the constant `element` give. `whole` is a
+// constant array.
+private Value ofElement(Reading)(
+    ref Reading reading,
+    in Value whole,
+    in Value element,
+    in Joining joining,
+) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const size = reading.factsOf(elaboration.nextOf(whole.type)).size;
-    const character = elaboration.ofText(bytesOf(element.constant)[0 .. size]);
-    const text = isLeftText
-        ? elaboration.joined(whole.text, character)
-        : elaboration.joined(character, whole.text);
+    const next = elaboration.nextOf(joining._type);
+    const size = reading.factsOf(next).size;
+    const own = elaboration.ofText(bytesOf(element.constant)[0 .. size]);
+    if (!whole.isText) {
+        // D makes a string of a character, and an array literal of a number.
+        const value = Value.ofText(own, joining._type);
+        return isCharacter(next) ? value.withKeptType : value;
+    }
+    const isAfter = joining._right == next;
+    const text = isAfter
+        ? elaboration.joined(whole.text, own)
+        : elaboration.joined(own, whole.text);
     const value = Value.ofText(text, joining._type);
-    return Nullable!Value(whole.keepsType ? value.withKeptType : value);
+    return whole.keepsType ? value.withKeptType : value;
 }
 
 
@@ -554,9 +636,9 @@ private void addLeft(Reading)(
     Value value = left._value.get(Value.init);
     if (left._value.isNull) {
         value = reading.settled(
-            called(reading, parts.left, left._type, firstCalled),
+            druntimeCall(reading, parts.left, left._type, firstCalled),
         );
-        reading.elaboration.callArguments.truncate(firstCalled);
+        reading.elaboration.dropCallArguments(firstCalled);
     }
     const converted = asOperand(value, implicitlyConverted(
         reading,
@@ -569,7 +651,8 @@ private void addLeft(Reading)(
     // The code of the other operand ran when druntime gets this one.
     const isCopied = Reading.hasCode && converted.isShared
         && !converted.hasAddress && canAssign(reading, parts.right);
-    add(reading, isCopied ? reading.owned(converted) : converted, parts.left);
+    const operand = isCopied ? reading.owned(converted) : converted;
+    addOperand(reading, operand, parts.left);
 }
 
 
@@ -589,7 +672,7 @@ private Value asOperand(in Value value, in Value converted)
 }
 
 
-private void add(Reading)(
+private void addOperand(Reading)(
     ref Reading reading,
     in Value value,
     in NodeIndex node,
@@ -598,44 +681,4 @@ private void add(Reading)(
 
     reading.elaboration
         .addCallArgument(CallArgument(reading.settled(value), node));
-}
-
-
-// The value of the call that joins the arguments of the innermost call from
-// `firstCalled` on to an array of the type `type`.
-private Value called(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Type type,
-    in uint firstCalled,
-) {
-    import snakebite.frontends.rules.aggregates: hasDisabledPostblit;
-    import snakebite.frontends.rules.calls: callOfObject;
-    import snakebite.frontends.rules.functions: Finding;
-    import snakebite.frontends.rules.lifetimes: hasLifetime;
-    import snakebite.language.call.druntimehook: ObjectMember;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const element = elaboration.nextOf(type);
-    if (hasDisabledPostblit(*elaboration, element))
-        return reading.invalid;
-    if (hasLifetime(reading, element))
-        foreach (argument; elaboration.callArguments.items[firstCalled .. $])
-            if (argument.value.type.unqualified == element.unqualified
-                    && !argument.value.hasAddress)
-                reading.notImplemented(
-                    argument.node,
-                    "a `~` of a new value that the program destroys",
-                );
-    const Type[1] types = [type];
-    const value = callOfObject(
-        reading,
-        node,
-        ObjectMember._d_arraycatnTX,
-        types,
-        firstCalled,
-    );
-    reading.findings.nogc = Finding.broken;
-    return value;
 }

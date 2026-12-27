@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue, VariableIndex;
-import snakebite.frontends.rules.reading: NamedVariable;
+import snakebite.frontends.rules.reading: FixedSlice;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
@@ -419,9 +419,8 @@ package Value storedVariable(Reading)(
 
     const variable = reading.elaboration.variableAt(index);
     noteUse(reading, variable);
-    if (variable.record.isStatic
-            && (variable.type.qualifiers & Qualifiers.immutable_))
-        reading.namedConstant = NamedVariable(index, node);
+    if (variable.type.isFixed)
+        reading.fixedSlice = FixedSlice(node, Nullable!VariableIndex(index));
     const place = reading.reserveTemporary(TypeFacts.pointer);
     // `auto`: it gets the access.
     auto value =
@@ -443,12 +442,13 @@ package Value storedVariable(Reading)(
 }
 
 
-// The number of elements of the slice that the `static immutable` variable at
-// `index` gets, or null when the source gives it none. D takes the length of
-// such a variable for a constant (`visitArrayLength` in `optimize.d` of dmd).
+// The number of elements of `slice`, which the expression at `node` is, or null
+// when D does not take it for a constant. D does so for a string and for `null`,
+// and for an array literal that a `static immutable` variable has
+// (`visitArrayLength` in `optimize.d` of dmd).
 package Nullable!size_t numElementsOf(Reading)(
     ref Reading reading,
-    in VariableIndex index,
+    in FixedSlice slice,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.checking: valueOfTyped;
@@ -456,26 +456,70 @@ package Nullable!size_t numElementsOf(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    if (slice.variable.isNull)
+        return Nullable!size_t(slice.numElements);
+    const index = slice.variable.get;
     const variable = elaboration.variableAt(index);
     if (variable.record.isExtern || !hasInitializer(*elaboration, variable))
+        return Nullable!size_t.init;
+    const scope_ = elaboration.scopeOf(variable);
+    const initializer =
+        scope_.parts!StaticVariableParts(variable.node).initializer;
+    const takesLiteral = !slice.isCast && variable.record.isStatic
+        && (variable.type.qualifiers & Qualifiers.immutable_);
+    const isLiteral = scope_.node(initializer).kind == Node.Kind.arrayLiteral;
+    if (isLiteral && !takesLiteral)
         return Nullable!size_t.init;
     if (!demandInitial(*elaboration, index)) {
         reading.invalid;
         return Nullable!size_t.init;
     }
     const initial = elaboration.variableAt(index).initial;
-    if (initial == Meaning.unset) {
-        const scope_ = elaboration.scopeOf(variable);
-        const parts = scope_.parts!StaticVariableParts(variable.node);
-        return Nullable!size_t(scope_.children(parts.initializer).walkLength);
-    }
+    if (initial == Meaning.unset)
+        return takesLiteral
+            ? Nullable!size_t(scope_.children(initializer).walkLength)
+            : Nullable!size_t.init;
     const value = valueOfTyped(elaboration.valueOf(initial));
+    if (value.isText && !takesLiteral && !isString(*elaboration, value))
+        return Nullable!size_t.init;
     if (value.isText)
         return Nullable!size_t(reading.lengthOfText(value));
     if (!value.isConstant)
         reading.notImplemented(node, "the length of this variable");
     // The one constant that is a slice and no string is `null`.
     return Nullable!size_t(0);
+}
+
+
+// Whether `value`, a constant with elements, is one of characters.
+private bool isString(Lookup)(ref Elaboration!Lookup elaboration, in Value value)
+{
+    import snakebite.frontends.rules.types: isCharacter;
+
+    const element = elaboration.nextOf(value.type);
+    return element.isBasic && element.basic.isCharacter;
+}
+
+
+// As `numElementsOf`, for a variable of a function that is not `static`, that
+// cannot change, and that gets `value` from the expression at `node`.
+package Nullable!uint numElementsOfLocal(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isSlice =
+        elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
+    const isLiteral = reading.node(node).kind == Node.Kind.arrayLiteral;
+    if (!value.isConstant || !isSlice || isLiteral)
+        return Nullable!uint.init;
+    if (!value.isText)
+        return Nullable!uint(0);
+    return isString(*elaboration, value)
+        ? Nullable!uint(cast(uint) reading.lengthOfText(value))
+        : Nullable!uint.init;
 }
 
 

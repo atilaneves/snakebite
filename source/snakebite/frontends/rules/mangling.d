@@ -492,10 +492,11 @@ private struct Mangler(Lookup) {
             _elaboration.parametersOf(function_)[function_.hasThis .. $];
         const isTyped =
             template_.extraArguments == Template.ExtraArguments.typed;
+        const lastIndex = parameters.length - 1;
         foreach (i, parameter; parameters) {
             // `auto`: it loses what D does not count.
             auto storage = scope_.storageOf(parameter.node);
-            const isLast = i + 1 == parameters.length;
+            const isLast = i == lastIndex;
             const isOnStack = isTyped && isLast
                 && _elaboration.kindOf(parameter.type)
                     == TypeTable.Kind.dynamicArray;

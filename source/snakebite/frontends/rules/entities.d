@@ -5,15 +5,17 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.elaboration: Scope;
+import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-import snakebite.frontends.rules.meanings: FieldIndex, FunctionIndex, Meaning;
+import snakebite.frontends.rules.meanings:
+    FieldIndex, FunctionIndex, Meaning, VariableIndex;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.properties: isOfNumber, isOfType, isTextOf;
-import snakebite.frontends.rules.reading: Code, CodeTurn, FieldOfLiteral;
+import snakebite.frontends.rules.reading:
+    Code, CodeTurn, FieldOfLiteral, FixedSlice;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Access, Addressable, Assignment, Owner, Path, Unused, Value;
@@ -498,11 +500,21 @@ private Value localValue(Reading)(
     value.owner = owner;
     value.access = local.isRef ? Access.behindPointer : Access.direct;
     value.isVariable = !local.isRef;
-    value.path = Path(local.isThis ? Path.Kind.object : Path.Kind.variable);
+    value.path = Path(
+        local.reference == Local.Reference.this_
+            ? Path.Kind.object
+            : Path.Kind.variable,
+    );
     if (!local.range.isNull)
         value.range = local.range.get;
     if (local.isTemporary)
         value.unused = Unused.ofTemporary;
+    if (!local.numElements.isNull)
+        reading.fixedSlice = FixedSlice(
+            node,
+            /*variable*/ Nullable!VariableIndex.init,
+            local.numElements.get,
+        );
     return value;
 }
 
@@ -1327,13 +1339,10 @@ private Nullable!size_t constantLength(Reading)(
         reading.notImplemented(node, "the length of a cast of a literal");
     if (array.isConstant && !array.isText && isSliceValue(reading, array))
         return Nullable!size_t(0);
-    const last = reading.namedConstant;
+    const last = reading.fixedSlice;
     const isLast = !last.node.isNone && last.node == named;
-    const isSlice = isLast && reading.elaboration.kindOf(
-        reading.elaboration.variableAt(last.variable).type,
-    ) == TypeTable.Kind.dynamicArray;
-    return isSlice
-        ? numElementsOf(reading, last.variable, node)
+    return isLast && isSliceValue(reading, array)
+        ? numElementsOf(reading, last, node)
         : Nullable!size_t.init;
 }
 

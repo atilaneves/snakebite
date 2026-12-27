@@ -16,7 +16,7 @@ import snakebite.frontends.rules.arrayconstants: arrayMeaning, arrayMeaningAs;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.reading: Wanted;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isArray, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node;
@@ -30,7 +30,7 @@ package Nullable!Value literalOf(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    if (!isArray(*reading.elaboration, type))
+    if (!reading.elaboration.kindOf(type).isArray)
         return Nullable!Value.init;
     if (isForCompile(reading))
         return knownLiteral!arrayMeaningAs(reading, node, type).nullable;
@@ -151,7 +151,7 @@ private Value knownAsOneOf(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (candidate; candidates) {
-        if (!isArray(*elaboration, candidate))
+        if (!elaboration.kindOf(candidate).isArray)
             continue;
         const meaning =
             arrayMeaningAs(*elaboration, reading.source, node, candidate);
@@ -167,16 +167,6 @@ package struct Literal {
     package Value value;
     // The type that the elements give it, whatever its use needs.
     package Type own;
-}
-
-
-private bool isArray(Lookup)(
-    ref const Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    const kind = elaboration.kindOf(type);
-    return kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
 }
 
 
@@ -739,7 +729,7 @@ private Literal innerLiteral(Reading)(
     in Type element,
     in Wanted wanted,
 ) {
-    if (isArray(*reading.elaboration, element))
+    if (reading.elaboration.kindOf(element).isArray)
         return typedLiteral(reading, node, choice, level, element, wanted);
     const own = literalValue(reading, node);
     return Literal(own, own.type);

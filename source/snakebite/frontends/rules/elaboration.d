@@ -1418,6 +1418,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         callArguments.put(argument);
     }
 
+    // The arguments of the innermost call, which has its own from `first` on.
+    package inout(CallArgument)[] callArgumentsFrom(in uint first) inout return
+        @safe @nogc nothrow pure
+    {
+        return callArguments.items[first .. $];
+    }
+
+    // The innermost call has none of its arguments from `first` on any more.
+    package void dropCallArguments(in uint first) @safe @nogc nothrow pure {
+        callArguments.truncate(first);
+    }
+
     // The names of modules.
 
     private Names* namesOf(in ModuleIndex module_) @safe nothrow pure {
@@ -1771,18 +1783,10 @@ package struct Local {
     package Type type;
     // Where the frame of the function has it.
     package size_t place;
-    // Whether the frame has its address instead.
-    package bool isRef;
-    // Whether it is a `ref` variable for another one of the same function. Both
-    // are then at the same place.
-    package bool isSecondName;
-    // Whether it is an `out` parameter.
-    package bool isOut;
-    // Whether it is the variable of a `foreach` over numbers, which dmd takes
-    // for one that it made.
+    package Reference reference;
+    // Whether dmd takes it for a variable that it made: the variable of a
+    // `foreach` over numbers, or a parameter of a sequence.
     package bool isTemporary;
-    // Whether it is the `this` of a function.
-    package bool isThis;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
@@ -1792,12 +1796,29 @@ package struct Local {
     package InstanceIndex instance;
     // The code that gives a variable its first value, or null for a parameter.
     package Nullable!(CodeWriter.Part) declaration;
+    // The number of elements of a slice that cannot change and that gets a
+    // string or `null`. D takes its length for a constant.
+    package Nullable!uint numElements;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;
     // The slot that means it.
     private InstanceIndex _instance;
     private MemberSlot _slot;
+
+    // How a local refers to another variable.
+    package enum Reference : ubyte {
+        none,
+        // It is a `ref`: the frame has the address of the variable.
+        ref_,
+        // As above, for the `this` of a function.
+        this_,
+    }
+
+    // Whether the frame has its address instead of the value.
+    package bool isRef() const @safe @nogc nothrow pure {
+        return reference != Reference.none;
+    }
 }
 
 

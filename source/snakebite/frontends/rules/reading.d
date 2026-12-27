@@ -26,10 +26,16 @@ import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
 
 
-// The variable that the expression at `node` names.
-package struct NamedVariable {
-    package VariableIndex variable;
+// The expression at `node` names a slice that cannot change, and D can take its
+// length for a constant.
+package struct FixedSlice {
     package NodeIndex node;
+    // Null for a variable of a function that is not `static`.
+    package Nullable!VariableIndex variable;
+    // The number of elements of such a variable of a function.
+    package uint numElements;
+    // Whether a cast gives its elements another type.
+    package bool isCast;
 }
 
 
@@ -309,7 +315,7 @@ package struct Reading(Lookup, Writer) {
     // The last such use.
     package FieldOfLiteral fieldOfLiteral;
     // The last name of a variable whose length D takes for a constant.
-    package NamedVariable namedConstant;
+    package FixedSlice fixedSlice;
     // The last operand of `&`.
     package NodeIndex addressed;
     // The last `?:` whose constant arms lose something when code stores them.

@@ -126,9 +126,11 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const type = operand.value.basic.promoted;
             return discardedCast(reading, operand, type);
         }
+        case index:
+            return discardedElement(reading, node);
         case integer, boolean, binary, not:
         case null_, floating_, string_, dollar, functionLiteral, missing,
-                addressOf, dereference, index, slice, arrayLiteral, is_, traits,
+                addressOf, dereference, slice, arrayLiteral, is_, traits,
                 typeid_, fileName, lineNumber, namedArgument, basicType,
                 obsoleteType, qualified, pointer, functionType, parameterType,
                 typeof_, vector:
@@ -146,6 +148,22 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// As `discarded`, for `a[b]`. When `a` is a sequence of parameters, it is a
+// variable that dmd made.
+private Discarded discardedElement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: kept;
+
+    const value = expression(reading, node);
+    const isVariable = value.unused == Unused.ofTemporary;
+    reading.drop(kept(reading, value, node));
+    const use = isVariable ? Use.accepted : Use.useless;
+    return Discarded(value.withNoUse, use);
 }
 
 

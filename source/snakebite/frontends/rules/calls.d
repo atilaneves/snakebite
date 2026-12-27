@@ -658,8 +658,9 @@ private bool readArguments(Reading)(
             return false;
         const sequence = sequenceAt(reading, argument);
         const isItem = sequence.isSequence;
+        enum numOfOther = 1;
         const numItems =
-            isItem ? elaboration.itemsOf(sequence).length : 1;
+            isItem ? elaboration.itemsOf(sequence).length : numOfOther;
         foreach (item; 0 .. numItems) {
             const before = reading.mark;
             const numBefore = elaboration.callArguments.length;

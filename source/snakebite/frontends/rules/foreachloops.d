@@ -212,7 +212,7 @@ private Flow overNumbers(Reading)(
             declareLocal(reading, parts.variable, Local(
                 type,
                 counter.value.place,
-                /*isRef*/ false,
+                Local.Reference.none,
                 /*isTemporary*/ true,
             ));
         else if (isRef)
@@ -377,7 +377,7 @@ private void declareNumber(Reading)(
     const place = reading.reserveVariable(reading.factsOf(type));
     reading.store(value, place);
     // `auto`: it gets its range.
-    auto local = Local(type, place, /*isRef*/ false, isTemporary);
+    auto local = Local(type, place, Local.Reference.none, isTemporary);
     // dmd uses the range only of a variable that cannot change.
     if (type.qualifiers & fixed)
         local.range = range;
@@ -393,7 +393,8 @@ private void declareAt(Reading)(
     in size_t place,
     in bool isRef = false,
 ) {
-    declareLocal(reading, node, Local(type, place, isRef));
+    const reference = isRef ? Local.Reference.ref_ : Local.Reference.none;
+    declareLocal(reading, node, Local(type, place, reference));
 }
 
 
@@ -681,8 +682,7 @@ package void declareItem(Reading)(
             reading.notImplemented(node, "a `ref` to a variable of a module");
         // `auto`: it is a second variable at the same place.
         auto local = elaboration.locals[item.local];
-        local.isSecondName = true;
-        local.isOut = false;
+        local.isTemporary = false;
         declareLocal(reading, node, local);
         return;
     }

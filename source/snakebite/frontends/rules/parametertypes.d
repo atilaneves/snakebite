@@ -54,6 +54,52 @@ package struct ParameterTypes {
             : _meaning;
         return item.isType ? item.type.nullable : Nullable!Type.init;
     }
+
+    // The parameters that these are, after `numBefore` other ones of the
+    // function. `numBefore` then has these too.
+    pragma(inline, true)
+    package auto numbered(Lookup)(
+        ref const Elaboration!Lookup elaboration,
+        ref uint numBefore,
+    ) const return {
+        const first = numBefore;
+        numBefore += length;
+        return NumberedTypes!Lookup(this, &elaboration, first);
+    }
+}
+
+
+// One of the parameters of a function that the types of one text give.
+package struct NumberedType {
+    // Its position in all of the parameters.
+    package uint number;
+    // Null when it is not valid.
+    package Nullable!Type type;
+}
+
+
+// The range of the parameters that `types` gives.
+private struct NumberedTypes(Lookup) {
+    private const(ParameterTypes) _types;
+    private const(Elaboration!Lookup)* _elaboration;
+    // The position of the first one.
+    private uint _first;
+    private uint _index;
+
+    pragma(inline, true)
+    package bool empty() const @safe @nogc nothrow pure {
+        return _index == _types.length;
+    }
+
+    pragma(inline, true)
+    package NumberedType front() const {
+        return NumberedType(_first + _index, _types.at(*_elaboration, _index));
+    }
+
+    pragma(inline, true)
+    package void popFront() @safe @nogc nothrow pure {
+        ++_index;
+    }
 }
 
 
@@ -73,10 +119,8 @@ package ParameterTypes parameterTypesAt(Lookup)(
             cast(uint) elaboration.itemsOf(meaning).length,
         );
     const type = typeOfMeaning(elaboration, scope_, meaning, node);
-    return ParameterTypes(
-        type.isNull ? Meaning.invalid : Meaning(type.get),
-        /*length*/ 1,
-    );
+    const ofOne = type.isNull ? Meaning.invalid : Meaning(type.get);
+    return ParameterTypes(ofOne, /*length*/ 1);
 }
 
 
@@ -101,8 +145,13 @@ package void bindSequences(Lookup)(
         if (!types.isSequence)
             continue;
         scope held = elaboration.startHolding;
-        foreach (local; start .. number)
-            elaboration.hold(Meaning(LocalIndex(local)));
+        foreach (each; start .. number) {
+            const local = LocalIndex(each);
+            // `auto`: dmd makes the name of such a parameter.
+            auto parameter = &elaboration.locals[local];
+            parameter.isTemporary = true;
+            elaboration.hold(Meaning(local));
+        }
         elaboration.bind(
             scope_,
             scope_.node(node).memberSlot,

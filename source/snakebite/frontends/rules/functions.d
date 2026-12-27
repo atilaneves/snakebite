@@ -189,7 +189,7 @@ package void declareThis(Lookup)(
     in MemberSlot slot,
 ) {
     const type = typeOfThis(elaboration, scope_.instance);
-    const local = Local(type, /*place*/ 0, /*isRef*/ true);
+    const local = Local(type, /*place*/ 0, Local.Reference.ref_);
     elaboration.addLocal(scope_, slot, local);
 }
 
@@ -203,7 +203,7 @@ package Meaning functionMeaning(Lookup)(
     in ulong refs,
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
-    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
     import snakebite.frontends.rules.parametertypes: parameterTypesAt;
@@ -254,8 +254,8 @@ package Meaning functionMeaning(Lookup)(
 
     result.hasThis = !template_.thisSlot.isNone;
     // Not `auto`, which is `const` here: a sequence needs more.
-    uint room = template_.numCalledWith + result.hasThis;
-    result.firstParameter = elaboration.addParameters(room);
+    uint numReserved = template_.numCalledWith + result.hasThis;
+    result.firstParameter = elaboration.addParameters(numReserved);
     bool hasInoutParameter;
     // The text of the parameters can use `this`.
     const truncated = elaboration.startLocals;
@@ -282,20 +282,31 @@ package Meaning functionMeaning(Lookup)(
         );
         if (types.isSequence) {
             result.hasSequence = true;
-            room += types.length - 1;
+            const default_ = scope_.parts!ParameterParts(node).default_;
+            // D converts one value to the sequence, which only another sequence
+            // can do.
+            if (types.length != 0 && !scope_.isAbsent(default_)) {
+                if (meaningOf(elaboration, scope_, default_).isSequence)
+                    scope_.notImplemented(
+                        node,
+                        "a default argument that is a sequence",
+                    );
+                return Meaning.invalid;
+            }
+            // The text of the parameter has room for one.
+            enum numInText = 1;
+            numReserved += types.length - numInText;
             result.firstParameter = elaboration.moveParameters(
                 result.firstParameter,
                 result.numParameters,
-                room,
+                numReserved,
             );
         }
-        foreach (item; 0 .. types.length) {
+        foreach (item; types.numbered(elaboration, numDone)) {
             // `auto`: it gets its place.
-            auto parameter =
-                parameterOf(scope_, node, types.at(elaboration, item));
+            auto parameter = parameterOf(scope_, node, item.type);
             if (parameter.isNull)
                 return Meaning.invalid;
-            const number = numDone++;
             const place = result.firstParameter + result.numParameters++;
             const passedAs = scope_.node(node).passedAs;
             if (passedAs.isAuto && template_.form == Template.Form.function_) {
@@ -304,7 +315,7 @@ package Meaning functionMeaning(Lookup)(
                     scope_.notImplemented(node, defaultOfAutoRef);
                 return Meaning.invalid;
             }
-            parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
+            parameter.get.isRef = passedAs.isRefFor((refs >> item.number & 1) != 0);
             // D reads the default argument here, and not at each call.
             if (!scope_.isAbsent(parameter.get.default_)) {
                 const value = defaultValue(elaboration, scope_, parameter.get);
@@ -1350,12 +1361,14 @@ private void bindParameter(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
-    // `auto`: it gets what the parameter is.
-    auto local = Local(parameter.type, placeOf(parameter), parameter.isRef);
     const thisSlot = elaboration.templateOf(scope_.instance).thisSlot;
-    local.isThis = parameter.isRef && parameter.slot == thisSlot;
-    local.isOut = parameter.isRef && !parameter.node.isNone
-        && scope_.storageOf(parameter.node).isOut;
+    // `auto`: a parameter that has an address changes it.
+    auto reference = Local.Reference.none;
+    if (parameter.isRef && parameter.slot == thisSlot)
+        reference = Local.Reference.this_;
+    else if (parameter.isRef)
+        reference = Local.Reference.ref_;
+    const local = Local(parameter.type, placeOf(parameter), reference);
     elaboration.addLocal(scope_, parameter.slot, local);
 }
 
