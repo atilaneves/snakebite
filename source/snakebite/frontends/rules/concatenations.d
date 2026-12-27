@@ -18,6 +18,9 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: nullable, Nullable;
 
 
+private enum ofNullAndElement = "a `~` of a constant `null` and an element";
+
+
 // What is on the left of a `~`.
 private struct Left {
     // Null when it is the result of a `~` that has no code yet: the arguments
@@ -571,6 +574,8 @@ private Nullable!Value constantOf(Reading)(
         const isWhole = isLeftWhole || isRightWhole;
         const element = isLeftWhole ? right : first;
         const whole = isLeftWhole ? first : right;
+        if (isWhole && !whole.isText)
+            checkLiteral(reading, node, element);
         return isWhole && element.isConstant && element.isInteger
             ? ofElement(reading, node, whole, element, joining).nullable
             : Nullable!Value.init;
@@ -604,10 +609,26 @@ private Nullable!Value constantOf(Reading)(
 }
 
 
+// Stops at the `~` at `node` of a constant `null` and `element` when `element`
+// can be the literal of a struct or a union for D. The result is then an array
+// literal, which has conversions that another array does not have.
+private void checkLiteral(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value element,
+) {
+    const isVariable =
+        element.hasAddress && element.type.qualifiers == Qualifiers.none;
+    if (!isVariable && reading.elaboration.kindOf(element.type).isAggregate)
+        reading.notImplemented(node, ofNullAndElement);
+}
+
+
 // Whether `value` is a constant with elements, or a `null` that is an array.
 private bool isConstantArray(Reading)(ref Reading reading, in Value value) {
+    // A constant of a struct has a text too.
     if (value.isText)
-        return true;
+        return !reading.elaboration.kindOf(value.type).isAggregate;
     if (!value.isConstant)
         return false;
     return value.type.isAny(BasicType.null_)
@@ -633,10 +654,7 @@ private Value ofElement(Reading)(
     if (!whole.isText) {
         // D makes an array literal of a number, and can then convert it.
         if (!isCharacter(next))
-            reading.notImplemented(
-                node,
-                "a `~` of a constant `null` and an element",
-            );
+            reading.notImplemented(node, ofNullAndElement);
         return Value.ofText(own, joining._type).withKeptType;
     }
     const isAfter = joining._right == next;
