@@ -362,7 +362,9 @@ private Flow guarded(Reading)(ref Reading reading, in uint guard) {
     const flow = statement(reading, open.statement);
     // dmd reads the statement of a scope guard where the guard is, and that of
     // a `finally` here.
-    if (open.isRead && reading.fieldsSet != before)
+    const isFirstValue = open.isRead && reading.isOfConstructor
+        && reading.fieldsSet != before;
+    if (isFirstValue)
         reading.notImplemented(
             open.statement,
             "a scope guard that gives a field its first value",
@@ -649,6 +651,9 @@ private Flow compoundStatement(Reading)(
             }
             // D checks the statements of the guards in it too.
             rest.endScope(reading, first);
+            // dmd can find that control gets here where it never does: see
+            // `endSuccess`.
+            result.assumed.follow(rest.assumed);
         });
     return result;
 }
