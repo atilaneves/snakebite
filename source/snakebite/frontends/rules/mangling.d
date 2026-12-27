@@ -146,7 +146,8 @@ private const(char)[] mangledFunction(Lookup)(
     if (!function_.isFunction)
         return null;
     const index = function_.function_;
-    demandInherited(elaboration, index);
+    if (elaboration.functionAt(index).hasObject)
+        demandInherited(elaboration, index);
     const instance = elaboration.functionAt(index).instance;
     if (needsCall(elaboration, instance))
         scope_.notImplemented(

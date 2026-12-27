@@ -604,10 +604,15 @@ package bool demandBody(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    demandInherited(elaboration, index);
+    // Most functions are not of a class.
+    if (elaboration.functionAt(index).hasObject) {
+        demandInherited(elaboration, index);
+        if (isWithoutBody(elaboration, elaboration.functionAt(index)))
+            return true;
+    }
     // `auto`: its state changes.
     auto function_ = &elaboration.functionAt(index);
-    if (function_.isCompiled || isWithoutBody(elaboration, *function_))
+    if (function_.isCompiled)
         return true;
     const isUnread = function_.state == DeclaredFunction.State.unread;
     if (isUnread && !function_.isQueued)
@@ -624,8 +629,8 @@ package bool demandBody(Lookup)(
 }
 
 
-// Finds what the function `index` gets from the one that it replaces, if nothing
-// did before.
+// Finds what the function `index`, which is one of an object of a class, gets
+// from the one that it replaces, if nothing did before.
 package void demandInherited(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
@@ -634,8 +639,7 @@ package void demandInherited(Lookup)(
 
     const function_ = &elaboration.functionAt(index);
     const instance = function_.instance;
-    const isOverride = elaboration.templateOf(instance).attributes.isOverride;
-    if (isOverride && function_.hasObject)
+    if (elaboration.templateOf(instance).attributes.isOverride)
         methodsOf(elaboration, typeOfThis(elaboration, instance).unqualified);
 }
 
@@ -684,7 +688,8 @@ package(snakebite.frontends) bool readNow(Lookup)(
     in FunctionIndex index,
 ) {
     if (elaboration.functionAt(index).state == DeclaredFunction.State.unread) {
-        demandInherited(elaboration, index);
+        if (elaboration.functionAt(index).hasObject)
+            demandInherited(elaboration, index);
         compile(elaboration, index);
     }
     return elaboration.functionAt(index).state

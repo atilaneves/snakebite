@@ -216,8 +216,7 @@ private struct Compilation {
         const parameters = elaboration.parametersOf(function_);
         foreach (parameter; parameters[function_.hasObject .. $]) {
             const facts = factsOf(elaboration, scope_, parameter);
-            const class_ = shapeClassOf(elaboration, parameter);
-            _shapes.put(Shape.of(facts, class_));
+            _shapes.put(shapeOf(elaboration, parameter, facts));
         }
         return _program.signatureOf(_shapes.items);
     }
@@ -236,22 +235,22 @@ private struct Compilation {
         layout.name = nameOf(elaboration, function_);
         const scope_ = elaboration.scopeOf(function_.instance);
         const parameters = elaboration.parametersOf(function_);
-        HostCallLayout.Argument argumentOf(
-            in DeclaredFunction.Parameter parameter,
-        ) {
-            return HostCallLayout.Argument.of(
-                parameter.offset,
-                factsOf(elaboration, scope_, parameter),
-            );
-        }
         if (function_.hasObject) {
             layout.hasHiddenThis = true;
-            layout.hiddenThis = argumentOf(parameters[0]);
+            layout.hiddenThis = HostCallLayout.Argument.of(
+                parameters[0].offset,
+                TypeFacts.pointer,
+            );
         }
         layout.parameters = _hostArguments
             .take(function_.numParameters - function_.hasObject);
-        foreach (i, parameter; parameters[function_.hasObject .. $])
-            layout.parameters[i] = argumentOf(parameter);
+        _shapes.truncate(0);
+        foreach (i, parameter; parameters[function_.hasObject .. $]) {
+            const facts = factsOf(elaboration, scope_, parameter);
+            layout.parameters[i] =
+                HostCallLayout.Argument.of(parameter.offset, facts);
+            _shapes.put(shapeOf(elaboration, parameter, facts));
+        }
         const type = function_.returnType;
         const returnFacts = function_.returnsPlace
             ? TypeFacts.pointer
@@ -261,7 +260,7 @@ private struct Compilation {
         const guards = writer.completeInto(
             function_.code,
             returnFacts,
-            signatureOf(elaboration, function_),
+            _program.signatureOf(_shapes.items),
             layout,
             *_runner,
             _functionArrays,
@@ -271,21 +270,22 @@ private struct Compilation {
         putBack(writer);
     }
 
-    private static Shape.Class shapeClassOf(
+    private static Shape shapeOf(
         ref Elaboration!Compilation elaboration,
         in DeclaredFunction.Parameter parameter,
+        in TypeFacts facts,
     ) {
         import snakebite.frontends.rules.typetable: TypeTable;
 
         if (parameter.hasAddress)
-            return Shape.Class.integer;
+            return Shape.of(facts, Shape.Class.integer);
         final switch (elaboration.kindOf(parameter.type))
                 with (TypeTable.Kind) {
             case basic, pointer, class_, interface_, associativeArray:
-                return Shape.Class.integer;
+                return Shape.of(facts, Shape.Class.integer);
             case dynamicArray, staticArray, enum_, struct_, union_,
                     functionLiteral, placeholder:
-                return Shape.Class.other;
+                return Shape.of(facts, Shape.Class.other);
         }
     }
 
