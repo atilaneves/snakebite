@@ -315,7 +315,7 @@ private Changed changedAt(Reading)(ref Reading reading, in NodeIndex written) {
 
 
 // Whether the expression at `node` is the `this` of the function itself.
-private bool isThis(Reading)(ref Reading reading, in NodeIndex node) {
+package bool isThis(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(unmixed(reading, node));
     if (item.kind != Node.Kind.slot)
         return false;

@@ -166,8 +166,10 @@ private Meaning memberOfPath(Lookup)(
     const own = typeOfPart(elaboration, base);
     if (own.isNull) {
         const member = memberNamed(elaboration, scope_, node, base, name);
-        // An instance, a module and a package have only declarations.
-        return member.isValue && base.isSequence
+        // An instance, a module and a package have only declarations. The
+        // symbol of a function or a template is a text.
+        const isMade = base.isSequence || name == WellKnown.mangleof_;
+        return member.isValue && isMade
             ? asExpression(elaboration.valueOf(member).type)
             : member;
     }

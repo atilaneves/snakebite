@@ -37,6 +37,11 @@ public enum DruntimeHook {
 }
 
 
+// The symbol that druntime calls for the D `main` of a program. The mangler of
+// dmd gives it for the default frontend.
+public enum mainSymbol = "_Dmain";
+
+
 // The names that druntime gives the types of string literals. The compiler
 // writes them in the name of a type that has one of these in it.
 public enum stringName = "string";

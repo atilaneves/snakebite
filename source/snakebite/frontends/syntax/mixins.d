@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, Extent, Node, Template;
+    Block, Extent, FunctionAttributes, Node, Template;
 import snakebite.frontends.syntax.templates: newSlot;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
@@ -53,6 +53,7 @@ package bool readsMixedText(ref Parser parser) @safe {
         return false;
     }
     parser.close(mixin_);
+    checkAttributes(parser);
     if (!parser.isInTemplate) {
         startWaiting(parser, /*isMixin*/ true);
         return true;
@@ -63,6 +64,14 @@ package bool readsMixedText(ref Parser parser) @safe {
     parser.setMixin(slot);
     parser.setMemberSlot(mixin_, slot);
     return true;
+}
+
+
+// Stops when the text around a mixin has attributes: dmd gives them to the
+// declarations of the mixin too.
+private void checkAttributes(ref Parser parser) @safe {
+    if (parser.outerAttributes != FunctionAttributes.init)
+        parser.missing("a mixin with attributes around it");
 }
 
 
@@ -105,6 +114,7 @@ package NameIndex templateMixin(ref Parser parser) @safe {
     parser.close(mixin_);
     if (parser.isInvalid)
         return name;
+    checkAttributes(parser);
     if (!parser.isInTemplate) {
         startWaiting(parser, /*isMixin*/ true);
         return name;
@@ -251,6 +261,8 @@ private void startMixed(
         parser.notImplementedAt(place, "a mixin of a text with a Unicode end");
     const start = parser.addMixedText(text, mixin_);
     parser.moveAroundMixin(around, place);
+    // `checkAttributes` permits no others.
+    parser.outerAttributes = FunctionAttributes.init;
     parser.startAt(start);
 }
 

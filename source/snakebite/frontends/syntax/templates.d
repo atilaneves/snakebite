@@ -9,7 +9,8 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    AggregateParts, Node, ParameterUse, SlotUse, Template, TemplateName;
+    AggregateParts, FunctionAttributes, Node, ParameterUse, SlotUse, Template,
+    TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
@@ -27,6 +28,9 @@ package(snakebite.frontends) Validity parseTemplateBody(
     const record = parser.template_(template_);
     const start = parser.bodyStart(template_);
     parser.moveIntoTemplate(template_, start);
+    parser.outerAttributes = record.isFunction
+        ? FunctionAttributes.init
+        : record.attributes;
     parser.moveTo(start);
     if (record.form == Template.Form.literal)
         literalBody(parser);
@@ -464,6 +468,9 @@ package TemplateIndex templateDeclaration(
     const outer = parser.enterTemplate(template_);
     // Not `auto`, which is `const` here: it gets what the text says.
     Template record = parser.template_(template_);
+    // Those around a mixin of the template count in place of these.
+    if (form != Template.Form.mixinTemplate)
+        record.attributes = parser.outerAttributes;
     templateParameters(parser, record);
 
     // The short forms of `alias` and `enum` have no constraint.

@@ -170,7 +170,7 @@ package Nesting nestingOfBody(Lookup)(
     const owner = elaboration.originOf(outer);
     const isOfFunction =
         isFunction(elaboration, elaboration.instance(outer).result)
-        || hasNameOfTemplate(elaboration, index);
+        || hasNameOfTemplate(elaboration, instance);
     if (owner.isFirst || isOfFunction)
         return ofFunctionsIn(owner);
     if (isInferred(elaboration, index))

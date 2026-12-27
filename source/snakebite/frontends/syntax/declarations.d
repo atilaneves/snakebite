@@ -4,15 +4,16 @@ module snakebite.frontends.syntax.declarations;
 private:
 
 
+import snakebite.frontends.syntax.functions: AttributesOf;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.members: IsStatic, members;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex,
-    MemberSlot, NameIndex, NodeIndex;
+    ConditionIndex, DeclarationIndex, GroupIndex, IdentifierNumber,
+    ImportIndex, MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Declaration, EnumConstantParts, ForeachUse, Node, Template,
-    TemplateParts, TypeKeyword;
+    Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
+    Template, TemplateParts, TypeKeyword;
 import snakebite.frontends.syntax.templates:
     declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -26,11 +27,34 @@ package(snakebite.frontends) Validity parseDeclaration(
     in DeclarationIndex index,
 ) @safe {
     const start = parser.declaration(index).start;
+    parser.isImported = true;
+    parser.outerAttributes =
+        attributesOf(parser, parser.declaration(index).group);
     parser.moveTo(start);
     const node = parser.nextNode;
     moduleMember(parser);
     parser.setNode(index, node);
     return parser.validity;
+}
+
+
+// The attributes of `group`, which can be none, and of the ones around it.
+private FunctionAttributes attributesOf(
+    ref Parser parser,
+    in GroupIndex group,
+) @safe {
+    import snakebite.frontends.syntax.functions: attributesOfGroup;
+
+    if (group.isNone)
+        return FunctionAttributes.init;
+    const known = parser.group(group);
+    if (!known.attributes.isNull)
+        return known.attributes.get;
+    const outer = attributesOf(parser, known.outer);
+    parser.moveTo(known.start);
+    const attributes = attributesOfGroup(parser).within(outer);
+    parser.setAttributes(group, attributes);
+    return attributes;
 }
 
 
@@ -54,8 +78,22 @@ package void conditionInParentheses(ref Parser parser) @safe {
 }
 
 
-// Reads a declaration of the module of the program.
-package void moduleDeclaration(ref Parser parser) @safe {
+// Whether a declaration is all of a branch of a condition.
+package enum IsBranch : bool {
+    no,
+    yes,
+}
+
+
+package enum conditionWithColon = "a condition with a `:`";
+
+
+// Reads a declaration of the module of the program, or attributes and the
+// declarations in the `{}` after them.
+package void moduleDeclaration(
+    ref Parser parser,
+    in IsBranch isBranch = IsBranch.no,
+) @safe {
     import snakebite.frontends.syntax.mixins:
         readsMixedText, templateMixin;
     import snakebite.frontends.syntax.moduleblocks:
@@ -84,7 +122,21 @@ package void moduleDeclaration(ref Parser parser) @safe {
             declare(parser, name, start, node);
         return;
     }
-    moduleMember(parser);
+    const outer = parser.outerAttributes;
+    if (moduleMember(parser) == AttributesOf.manyDeclarations) {
+        if (parser.token == Token.Kind.colon && isBranch)
+            parser.missing(conditionWithColon);
+        if (parser.accept(Token.Kind.colon))
+            return;
+        parser.advance;
+        while (parser.token != Token.Kind.braceClose
+                && parser.token != Token.Kind.end)
+            if (!parser.accept(Token.Kind.semicolon))
+                moduleDeclaration(parser);
+        parser.expect(Token.Kind.braceClose);
+        parser.outerAttributes = outer;
+        return;
+    }
     if (parser.isInvalid)
         return;
     declare(parser, nameAt(parser, node), start, node);
@@ -110,15 +162,15 @@ private void declare(
 
 
 // A declaration that gives a name to the module, as one node.
-private void moduleMember(ref Parser parser) @safe {
+private AttributesOf moduleMember(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionDeclaration;
 
     const isKnown = knownDeclaration(parser);
     if (isKnown)
-        return;
+        return AttributesOf.oneDeclaration;
     if (parser.token == Keyword.class_ || parser.token == Keyword.interface_)
         parser.missingAtToken("this declaration");
-    functionDeclaration(parser);
+    return functionDeclaration(parser);
 }
 
 

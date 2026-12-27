@@ -12,7 +12,9 @@ import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
 import snakebite.frontends.rules.conversions: conversionsAfterCast;
 import snakebite.frontends.rules.entities: entityOf, sliceOfArray, valueOf;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.operators:
     binaryValue, operatorOnOther, typedOnly, unaryValue;
 import snakebite.frontends.rules.reading: unplaced;
@@ -288,13 +290,16 @@ package Value implicitlyConverted(Reading)(
     // D knows the value of a constant of an enum, as of any other constant.
     if (isInteger && value.isConstant && !value.type.isBasic) {
         const values = reading.elaboration.valuesOf(value.type);
-        if (values.isNumber)
+        if (values.isNumber) {
+            if (value.isChoice)
+                reading.notImplemented(node, otherConversion);
             return implicitlyConverted(
                 reading,
                 Value.ofConstant(value.constant, values.basic),
                 type,
                 node,
             );
+        }
     }
     if (!value.isInteger || !isInteger)
         return otherConverted(reading, value, type, node);
@@ -341,12 +346,16 @@ private Value otherConverted(Reading)(
     const match = conversionOf(*elaboration, value.type, type);
     if (match == Match.none) {
         // A new value can become `immutable`, a constant can become an enum,
-        // and a slice with a known length a static array.
+        // and a slice with a known length a static array. D converts each arm
+        // of a `?:` that has string literals.
         // A variable that can change is none of these.
         const isVariable = value.hasAddress && !value.isConstant
             && value.type.qualifiers == Qualifiers.none;
+        const isChoice = from == TypeTable.Kind.dynamicArray
+            && reading.node(unmixed(reading, node)).kind
+                == Node.Kind.conditional;
         // An assignment to a static array takes each array.
-        const isUnknown = to == TypeTable.Kind.staticArray
+        const isUnknown = to == TypeTable.Kind.staticArray || isChoice
             || (!isVariable && (to == TypeTable.Kind.enum_
             || (from == to
                 && withNoQualifiers(*elaboration, value.type)
@@ -445,7 +454,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.checking: stopAtTemplate;
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.pointers: asWord, isPointerOrNull;
+    import snakebite.frontends.rules.pointers:
+        asWord, isPointerOrNull, isSafeCast;
 
     const parts = reading.parts!CastParts(node);
     const type = typeAt(*reading.elaboration, reading.source, parts.type);
@@ -469,8 +479,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return castTo(reading, value.asWord, BasicType.bool_);
     if (isPointerOrNull(reading, value) && reading.elaboration
             .kindOf(type.get) == TypeTable.Kind.pointer) {
-        // It says that the memory has values of another type.
-        reading.findings.isSafe = false;
+        if (!isSafeCast(reading, value.type, type.get))
+            reading.findings.safe = Finding.broken;
         stopNext(reading, node, StoppedOperation.pointerCast);
         return value.reinterpreted(type.get);
     }

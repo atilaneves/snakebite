@@ -308,16 +308,13 @@ private Meaning calledMeaning(Lookup)(
     in Nullable!Type wanted,
 ) {
     import snakebite.frontends.rules.evaluation: evaluated;
-    import snakebite.frontends.rules.plainfunctions:
-        checkNoFunction, isFunctionSymbol;
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 
     const isFunction =
         meaning.isFunction || isFunctionSymbol(elaboration, meaning);
-    if (isFunction)
-        return evaluated(elaboration, scope_, node, wanted);
-    if (meaning.isSymbol)
-        checkNoFunction(elaboration, scope_, node, meaning);
-    return meaning;
+    return isFunction
+        ? evaluated(elaboration, scope_, node, wanted)
+        : meaning;
 }
 
 

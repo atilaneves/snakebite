@@ -7,7 +7,8 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
-import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
+import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.numbers: TemplateIndex;
 import snakebite.frontends.syntax.representation: Template;
 
 
@@ -27,18 +28,38 @@ package bool areFunctions(Lookup)(
 
 
 // Whether `meaning` is a symbol that stands for functions or for templates of
-// functions.
+// functions. Other templates can have the same name.
 package bool isFunctionSymbol(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    import std.algorithm.searching: any;
+
     if (!meaning.isSymbol)
         return false;
     const set = elaboration.symbolOf(meaning);
+    const scope_ = elaboration.scopeOf(set.module_);
     return elaboration
-        .scopeOf(set.module_)
-        .template_(set.template_)
-        .isFunction;
+        .overloadsOf(set)
+        .any!(each => scope_.template_(each).isFunction);
+}
+
+
+// Whether `set` has a function, or a template of one, and also a template of
+// something else.
+package bool isMixed(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Symbol set,
+) {
+    import std.algorithm.iteration: map;
+    import std.algorithm.searching: all, any;
+
+    const scope_ = elaboration.scopeOf(set.module_);
+    // `auto`: a range is no `const`.
+    auto areFunctions = elaboration
+        .overloadsOf(set)
+        .map!(each => scope_.template_(each).isFunction);
+    return areFunctions.save.any && !areFunctions.all;
 }
 
 
@@ -83,27 +104,8 @@ package void checkNoTemplate(Lookup)(
         if (!isPlain(scope_, each))
             scope_.notImplemented(
                 scope_.template_(each).parameters,
-                functionAndTemplate,
+                "a function and a template with one name",
             );
-}
-
-
-private enum functionAndTemplate = "a function and a template with one name";
-
-
-// Stops at `node`, which uses `symbol` as a value, when one of its overloads is
-// a function and the first one is another template: D calls the function.
-package void checkNoFunction(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning symbol,
-) {
-    const set = elaboration.symbolOf(symbol);
-    const module_ = elaboration.scopeOf(set.module_);
-    foreach (each; elaboration.overloadsOf(set))
-        if (module_.template_(each).isFunction)
-            scope_.notImplemented(node, functionAndTemplate);
 }
 
 
@@ -129,10 +131,17 @@ package bool isNewOverload(Lookup)(
     in Symbol set,
     in TemplateIndex template_,
 ) {
+    import snakebite.frontends.rules.mangling: hasPlainSymbol;
     import snakebite.frontends.rules.requests: plainFunction;
 
     if (set.template_ == template_)
         return true;
+    // A struct has one destructor and one postblit.
+    const identifier =
+        scope_.identifierOf(scope_.template_(template_).name);
+    if (identifier == Identifiers.WellKnown.__dtor_
+            || identifier == Identifiers.WellKnown.__postblit_)
+        return false;
     const node = scope_.template_(template_).calledWith;
     const own = plainFunction(elaboration, scope_, node, set, template_);
     foreach (each; elaboration.overloadsOf(set)) {
@@ -142,6 +151,20 @@ package bool isNewOverload(Lookup)(
             continue;
         const other = plainFunction(elaboration, scope_, node, set, each);
         if (!own.isFunction || !other.isFunction)
+            return false;
+        // D permits a declaration with no body beside any other one.
+        const isOnlyDeclared = scope_.template_(each).block.isNone
+            || scope_.template_(template_).block.isNone;
+        if (isOnlyDeclared)
+            continue;
+        // Two functions of a module cannot have one such symbol, but D permits
+        // it when only one of them is `static` (`semantic2.d`).
+        const isOneSymbol = set.instance.isNone
+            && scope_.template_(each).attributes.isStatic
+                == scope_.template_(template_).attributes.isStatic
+            && hasPlainSymbol(scope_.template_(each).attributes.linkage)
+            && hasPlainSymbol(scope_.template_(template_).attributes.linkage);
+        if (isOneSymbol)
             return false;
         if (!haveSameParameters(
             elaboration,
@@ -160,6 +183,86 @@ package bool isNewOverload(Lookup)(
 }
 
 
+// Whether `one` and `other`, two of the functions of `set` that a call can
+// mean, are declarations of one function: at least one of them has no body.
+package bool isRepeated(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Symbol set,
+    in TemplateIndex one,
+    in TemplateIndex other,
+) {
+    import snakebite.frontends.rules.requests: plainFunction;
+
+    const isOnlyDeclared = scope_.template_(one).block.isNone
+        || scope_.template_(other).block.isNone;
+    if (!isOnlyDeclared || !isPlain(scope_, one) || !isPlain(scope_, other))
+        return false;
+    const node = scope_.template_(one).calledWith;
+    const own = plainFunction(elaboration, scope_, node, set, one);
+    const second = plainFunction(elaboration, scope_, node, set, other);
+    if (own.isFunction && second.isFunction) {
+        const function_ = elaboration.functionAt(own.function_);
+        const known = elaboration.functionAt(second.function_);
+        const isSame = haveSameParameters(elaboration, function_, known)
+            && function_.findings.returnType == known.findings.returnType
+            && !canDiffer(scope_, one, other);
+        if (isSame)
+            return true;
+    }
+    scope_.notImplementedAt(
+        scope_.positionOf(node),
+        "the choice between two declarations that both match",
+    );
+    return false;
+}
+
+
+// Whether dmd can prefer one of `one` and `other`, two functions of `set` that
+// match a call in the same way, because its type is covariant with that of the
+// other (`covariant` in `typesem.d`). That needs parameters that are the same
+// but for the qualifiers, or for what they point to.
+package bool canBeCovariant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Symbol set,
+    in TemplateIndex one,
+    in TemplateIndex other,
+) {
+    import snakebite.frontends.rules.requests: plainFunction;
+    import snakebite.frontends.rules.typetable: TypeTable;
+    import std.algorithm.comparison: equal;
+
+    const node = scope_.template_(one).calledWith;
+    const own = plainFunction(elaboration, scope_, node, set, one);
+    const second = plainFunction(elaboration, scope_, node, set, other);
+    if (!own.isFunction || !second.isFunction)
+        return false;
+    const owns = elaboration.parametersOf(
+        elaboration.functionAt(own.function_));
+    const others = elaboration.parametersOf(
+        elaboration.functionAt(second.function_));
+    if (equal!((a, b) => a.type == b.type)(owns, others))
+        return false;
+    return equal!((a, b) {
+        if (a.type == b.type)
+            return true;
+        const kind = elaboration.kindOf(a.type);
+        if (kind != elaboration.kindOf(b.type))
+            return false;
+        final switch (kind) with (TypeTable.Kind) {
+            case struct_, union_:
+                return a.type.unqualified == b.type.unqualified;
+            case pointer, dynamicArray:
+                return true;
+            case basic, enum_, staticArray, associativeArray, functionLiteral,
+                    placeholder:
+                return false;
+        }
+    })(owns, others);
+}
+
+
 // Whether D can take two functions with one name and the same types of
 // parameters for different ones, or for one function with one body.
 private bool canDiffer(
@@ -170,15 +273,27 @@ private bool canDiffer(
     import std.algorithm.searching: any;
     import std.range: only;
 
-    const attributes = scope_.template_(first).attributes;
+    const own = &scope_.template_(first);
+    const other = &scope_.template_(second);
     // D infers the attributes of a function that has no type.
-    return attributes != scope_.template_(second).attributes
+    return own.attributes != other.attributes
+        || own.extraArguments != other.extraArguments
         || only(first, second).any!((index) {
             const function_ = &scope_.template_(index);
-            return function_.block.isNone || function_.attributes.isStatic
-                || function_.attributes.saysWhere
+            return function_.attributes.isStatic || hasStorage(scope_, index)
                 || scope_.isAbsent(function_.type);
         });
+}
+
+
+// Whether a parameter of the function has more storage classes than `ref`.
+private bool hasStorage(in Scope scope_, in TemplateIndex index)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.searching: any;
+
+    return scope_.calledWith(index)
+        .any!(node => scope_.node(node).passedAs.hasStorage);
 }
 
 

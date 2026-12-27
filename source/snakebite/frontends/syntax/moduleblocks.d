@@ -58,22 +58,25 @@ private void moduleBranch(ref Parser parser, in ConditionIndex condition)
 }
 
 
-// `{ ... }` or one declaration.
+// `{ ... }` or one declaration. The attributes with a `:` in it end with it.
 private void branchDeclarations(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.declarations: moduleDeclaration;
+    import snakebite.frontends.syntax.declarations:
+        conditionWithColon, IsBranch, moduleDeclaration;
 
     if (parser.token == Token.Kind.colon)
-        parser.missing("a condition with a `:`");
+        parser.missing(conditionWithColon);
     if (parser.token == Token.Kind.semicolon)
         return parser.fail;
     if (!parser.accept(Token.Kind.braceOpen))
-        return moduleDeclaration(parser);
+        return moduleDeclaration(parser, IsBranch.yes);
+    const outer = parser.outerAttributes;
     const braces = parser.enterBraces;
     while (parser.token != Token.Kind.braceClose
             && parser.token != Token.Kind.end)
         if (!parser.accept(Token.Kind.semicolon))
             moduleDeclaration(parser);
     parser.expect(Token.Kind.braceClose);
+    parser.outerAttributes = outer;
 }
 
 

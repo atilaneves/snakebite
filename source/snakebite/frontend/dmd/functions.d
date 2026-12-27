@@ -66,49 +66,82 @@ public bool isRootOwned(
     return (moduleOf(declaration) in rootModules) !is null;
 }
 
-// The one decision of where `declaration` is defined. A function literal and
-// what a template instance holds are defined by the root modules and possibly
-// elsewhere. The exception is an instance whose body no backend executes: the
-// dependency image holds it (ADR-0009, decision 1). What is nested in a
-// function (its static locals and nested functions) is defined where that
-// function is: in the archive for a function of a dependency that is not in a
-// template instance. A declaration that a dependency module declares is never
-// `rootOwned`, even when it is nested in a root function (a dependency
-// template instance with a lambda that captures a local): another object can
-// define it too. The answer comes from the declaration alone, never from a
-// loaded image, so a compile with no image gives the same answer.
+// Where `declaration` is defined (`snakebite.language.definition`).
 public imported!"snakebite.language.definition".Definition whereDefined(
     imported!"dmd.dsymbol".Dsymbol declaration,
     in bool[imported!"dmd.dmodule".Module] rootModules,
 ) {
-    import dmd.astenums: STC;
+    import snakebite.language.definition: definitionOf;
+
+    return definitionOf(DmdDeclaration(declaration, rootModules));
+}
+
+// What `definitionOf` asks of a dmd declaration.
+private struct DmdDeclaration {
+    import dmd.dmodule: Module;
+    import dmd.dsymbol: Dsymbol;
+    import dmd.func: FuncDeclaration;
     import snakebite.language.definition: Definition;
+    import std.typecons: Nullable;
 
-    auto function_ = declaration.isFuncDeclaration;
-    if (function_ !is null && function_.fbody is null)
-        return Definition.definedElsewhere;
-    if (auto named = declaration.isDeclaration)
-        if (named.storage_class & STC.extern_)
-            return Definition.definedElsewhere;
-    if (isRootOwned(declaration, rootModules))
-        return Definition.rootOwned;
+    private Dsymbol _declaration;
+    // The declaration when it is a function, or null.
+    private FuncDeclaration _function;
+    private const(bool[Module]) _rootModules;
+    private Nullable!Owner _owner;
 
-    auto owner = function_ is null ? ownerOf(declaration)
-        : Owner(contextOf(function_).outerFunction,
-            contextOf(function_).instantiated);
-    if (owner.outer !is null) {
-        const outer = whereDefined(owner.outer, rootModules);
-        return outer == Definition.rootOwned
-            ? Definition.rootOrElsewhere
-            : outer;
+    private this(Dsymbol declaration, in bool[Module] rootModules) {
+        _declaration = declaration;
+        _function = declaration.isFuncDeclaration;
+        _rootModules = rootModules;
     }
-    if (function_ !is null && function_.isFuncLiteralDeclaration !is null)
-        return Definition.rootOrElsewhere;
-    if (!owner.instantiated)
-        return Definition.definedElsewhere;
-    return function_ is null || backendExecutes(function_)
-        ? Definition.rootOrElsewhere
-        : Definition.definedElsewhere;
+
+    public bool isWithoutBody() {
+        return _function !is null && _function.fbody is null;
+    }
+
+    public bool isExtern() {
+        import dmd.astenums: STC;
+
+        // `auto`: dmd has no `const` for a node.
+        auto declaration = _declaration.isDeclaration;
+        return declaration !is null
+            && (declaration.storage_class & STC.extern_) != 0;
+    }
+
+    public bool isInRootModule() {
+        return isRootOwned(_declaration, _rootModules);
+    }
+
+    public Nullable!Definition definitionOfOuter() {
+        // `auto`: dmd has no `const` for a node.
+        auto outer = owner.outer;
+        return outer is null
+            ? Nullable!Definition.init
+            : Nullable!Definition(whereDefined(outer, _rootModules));
+    }
+
+    public bool isLiteral() {
+        return _function !is null
+            && _function.isFuncLiteralDeclaration !is null;
+    }
+
+    public bool isExecutedInstance() {
+        return owner.instantiated
+            && (_function is null || backendExecutes(_function));
+    }
+
+    // The question takes the lock of the frontend, so it is asked one time.
+    private Owner owner() {
+        if (_owner.isNull)
+            _owner = _function is null
+                ? ownerOf(_declaration)
+                : Owner(
+                    contextOf(_function).outerFunction,
+                    contextOf(_function).instantiated,
+                );
+        return _owner.get;
+    }
 }
 
 private struct Owner {

@@ -8,12 +8,12 @@ private:
 // AMD64 registers (`Register`, `ArgumentPlan`), the host-compiler switches
 // a plan reads to interpret that shape, and the calling convention
 // (`Linkage`). This module imports no part of the dmd frontend, so code that
-// executes a plan needs nothing from it. `snakebite.ffi.abi` classifies dmd
-// types into these shapes.
+// executes a plan needs nothing from it. `snakebite.ffi.abi` classifies
+// the types of a frontend into these shapes.
 
 // The calling convention of a function, as far as a plan cares. It has one
 // member for each member of dmd's `LINK`;
-// `snakebite.ffi.abi.linkageOf` converts one.
+// `snakebite.ffi.dmdtype.linkageOf` converts one.
 public enum Linkage {
     default_,
     d,
@@ -22,6 +22,18 @@ public enum Linkage {
     windows,
     objc,
     system,
+}
+
+// Whether a function with a `...` and this linkage gets the arguments for it as
+// a function of C does. One of D gets their types too, and one of Windows is
+// for an ABI that this does not have.
+public bool isVariadicOfC(in Linkage linkage) @safe @nogc nothrow pure {
+    final switch (linkage) with (Linkage) {
+        case c, cpp, objc, system:
+            return true;
+        case default_, d, windows:
+            return false;
+    }
 }
 
 // The integer register limit is separate: values after the first six

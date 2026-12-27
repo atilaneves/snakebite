@@ -58,12 +58,10 @@ package Nullable!Match defaultMatch(Lookup)(
     in Parameters parameters,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
-
     const scope_ = parameters.scope_;
     const default_ = scope_.parts!TemplateParameterParts(node).default_;
     if (!scope_.isAbsent(default_)) {
-        const meaning = oneMeaningOf(elaboration, scope_, default_);
+        const meaning = defaultMeaning(elaboration, scope_, node);
         return meaning.isValid
             ? argumentMatch(elaboration, parameters, node, Argument(meaning))
             : Nullable!Match.init;
@@ -87,6 +85,53 @@ package Nullable!Match deducedMatch(Lookup)(
     const known = elaboration.meaningIn(scope_, slot);
     const argument = Argument(known, Argument.Kind.deduced);
     return argumentMatch(elaboration, parameters, node, argument);
+}
+
+
+// What the default argument of the parameter at `node` means. For an `alias`
+// parameter, dmd takes the declaration of an enum, a struct or a union and not
+// the type, so the qualifiers of the type are not there
+// (`aliasParameterSemantic` in `templatesem.d`).
+package Meaning defaultMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.syntax.representation: Node, Qualifiers;
+    import std.algorithm.searching: any;
+
+    const default_ = scope_.parts!TemplateParameterParts(node).default_;
+    const meaning = oneMeaningOf(elaboration, scope_, default_);
+    const isAlias =
+        scope_.node(node).parameterUse.kind == ParameterUse.Kind.alias_;
+    const written = unmixed(elaboration, scope_, default_);
+    if (written.isNone)
+        return Meaning.invalid;
+    // dmd reads `a.b` as a type here, so it refuses a property such as
+    // `a.sizeof`, but not a constant that `a` has.
+    const kind = scope_.node(written).kind;
+    const isReadAsType = kind == Node.Kind.dot || kind == Node.Kind.index
+        || kind == Node.Kind.slice;
+    if (isAlias && isReadAsType && meaning.isValue)
+        scope_.notImplemented(
+            default_,
+            "a value that dmd reads as a type",
+        );
+    const isDeclaration = isAlias
+        && meaning.isType
+        && elaboration.kindOf(meaning.type).isDeclaredByName;
+    if (!isDeclaration || meaning.type.qualifiers == Qualifiers.none)
+        return meaning;
+    const canBeOfValue = scope_.tree(written).any!(item =>
+        item.kind == Node.Kind.typeof_ || item.kind == Node.Kind.mixedPart);
+    if (canBeOfValue)
+        scope_.notImplemented(
+            default_,
+            "a qualified `typeof` as the default of an `alias` parameter",
+        );
+    return Meaning(meaning.type.unqualified);
 }
 
 

@@ -8,6 +8,7 @@ import snakebite.ffi.callplanstore: CallPlanStore;
 import snakebite.ffi: CallAdapter, PlanCache;
 import snakebite.ffi.abi:
     argumentPlanOf, needsHiddenReturnPointer;
+import snakebite.ffi.dmdtype: DmdType;
 import snakebite.ffi.argumentplan: ArgumentPlan, Register;
 import snakebite.frontend.compiler: parseSnippet;
 import snakebite.frontend.dmd.functions:
@@ -509,7 +510,7 @@ unittest {
         "No `snakebite_ut_fieldless_param` in the guest program");
 
     auto parameterType = typeFunctionOf(function_).parameterList[0].type;
-    const plan = argumentPlanOf(parameterType);
+    const plan = argumentPlanOf(DmdType(parameterType));
 
     plan.memory.should == true;
 }
@@ -528,7 +529,8 @@ unittest {
         "No `snakebite_ut_integer128` in the guest program");
 
     const plan = argumentPlanOf(
-        typeFunctionOf(function_).parameterList[0].type);
+        DmdType(typeFunctionOf(function_).parameterList[0].type),
+    );
 
     plan.memory.should == false;
     plan.count.should == 2;
@@ -556,7 +558,7 @@ unittest {
         "No `snakebite_ut_union_real_only_return` in the guest program");
 
     auto returnType = typeFunctionOf(function_).nextOf;
-    needsHiddenReturnPointer(returnType).should == false;
+    needsHiddenReturnPointer(DmdType(returnType)).should == false;
 }
 
 
@@ -572,7 +574,7 @@ unittest {
         "No `snakebite_ut_union_conflict_param` in the guest program");
 
     auto parameterType = typeFunctionOf(function_).parameterList[0].type;
-    const plan = argumentPlanOf(parameterType);
+    const plan = argumentPlanOf(DmdType(parameterType));
 
     plan.memory.should == true;
     plan.memoryBytes.should == 16;
@@ -599,7 +601,7 @@ unittest {
         "No `snakebite_ut_complex_pair_return` in the guest program");
 
     auto returnType = typeFunctionOf(function_).nextOf;
-    needsHiddenReturnPointer(returnType).should == true;
+    needsHiddenReturnPointer(DmdType(returnType)).should == true;
 }
 
 
