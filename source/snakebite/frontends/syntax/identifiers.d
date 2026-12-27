@@ -9,12 +9,16 @@ import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.token: keywords;
 
 
+private alias ObjectMember =
+    imported!"snakebite.language.call.druntimehook".ObjectMember;
+
+
 // The identifiers of one compile. Each spelling has one number, so code after
 // the lexer compares numbers and no text. The keywords have the first ones.
 package(snakebite) struct Identifiers {
     // Spellings that the rules of D name and that are not keywords: the entry
     // point, the properties of each type, the traits, the attributes, the
-    // module that each module imports, and the variable of the compiler.
+    // module that each module imports, and what the compiler takes from it.
     private enum string[] wellKnown = [
         "main",
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
@@ -24,7 +28,7 @@ package(snakebite) struct Identifiers {
         "stringof", "tupleof", "values",
         "allMembers", "compiles", "derivedMembers", "getAliasThis",
         "getAttributes", "getMember", "hasCopyConstructor", "hasMember",
-        "hasPostblit", "identifier", "isAbstractClass",
+        "hasPostblit", "identifier", "initSymbol", "isAbstractClass",
         "isAbstractFunction", "isArithmetic", "isAssociativeArray",
         "isCopyable", "isDisabled", "isFinalClass", "isFinalFunction",
         "isFloating", "isIntegral", "isLazy", "isNested", "isOut",
@@ -40,7 +44,7 @@ package(snakebite) struct Identifiers {
         // one.
         "C", "D", "System", "Windows", "Objective",
         "mangle", "inline", "printf", "scanf", "crt_constructor",
-        "crt_destructor",
+        "crt_destructor", "LDC_intrinsic",
         // The names that dmd gives to `this(...)`, `~this()` and `this(this)`.
         "__ctor", "__dtor", "__postblit",
         // The functions of a struct that an operator calls.
@@ -49,7 +53,9 @@ package(snakebite) struct Identifiers {
         "opIndex", "opIndexAssign", "opIndexOpAssign", "opIndexUnary",
         "opOpAssign", "opSlice", "opSliceAssign", "opSliceOpAssign",
         "opSliceUnary", "opUnary", "opUnaryRight",
-    ];
+        // The functions of a struct that its type information has.
+        "toHash", "toString",
+    ] ~ [__traits(allMembers, ObjectMember)];
     // The number of each, after the keywords, with a `_` after its spelling:
     // `sizeof` and others cannot be the name of a member.
     package(snakebite.frontends) mixin(() {
@@ -66,6 +72,21 @@ package(snakebite) struct Identifiers {
             );
         return code ~ "}";
     }());
+
+    // The identifier that `member` is.
+    package(snakebite.frontends) static IdentifierNumber identifierOf(
+        in ObjectMember member,
+    ) @safe @nogc nothrow pure {
+        enum first = wellKnown.length - (ObjectMember.max + 1);
+        return IdentifierNumber(cast(uint) (keywords.length + first + member));
+    }
+
+    // Whether the rules treat this name in another way than other names.
+    package(snakebite.frontends) static bool isWellKnown(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
+        return identifier.value < keywords.length + wellKnown.length;
+    }
 
     // Whether an operator calls the member of a struct with this name.
     package(snakebite.frontends) static bool isOperator(

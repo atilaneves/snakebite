@@ -19,6 +19,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     BasicType, Condition, Declaration, Node, SlotUse, TemplateName,
     Visibility;
+import snakebite.language.call.druntimehook: ObjectMember;
 
 
 // What the slot that the node `node` uses means.
@@ -145,8 +146,8 @@ private Meaning meaningOutside(Lookup)(
             return parameter;
     }
     const meaning = place.module_ == scope_.module_
-        ? moduleMeaning(elaboration, scope_, name, node)
-        : moduleMeaningAt(
+        ? outerMeaningAt(elaboration, scope_, name, place.position)
+        : outerMeaningAt(
             elaboration,
             elaboration.scopeOf(place.module_),
             elaboration.nameIn(place.module_, identifier),
@@ -573,6 +574,80 @@ package Meaning declaredIn(Lookup)(
 }
 
 
+// As `moduleMeaning`, for a name with no dot before it. In a function, the
+// imports of the blocks around the name come after the declarations of the
+// module and before the imports of the module.
+pragma(inline, true)
+package Meaning outerMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in NodeIndex node,
+) {
+    return scope_.functionImports.length == 0
+        ? moduleMeaning(elaboration, scope_, name, node)
+        : outerMeaningAt(elaboration, scope_, name, scope_.positionOf(node));
+}
+
+
+// As above, for a use at the byte `position` of the text.
+private Meaning outerMeaningAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in uint position,
+) {
+    if (scope_.functionImports.length != 0
+            && scope_.declarationOf(name).isNone) {
+        const meaning = blockMeaning(elaboration, scope_, name, position);
+        if (meaning != Meaning.unset)
+            return meaning;
+    }
+    return moduleMeaningAt(elaboration, scope_, name, position);
+}
+
+
+// What the imports of the functions around the byte `position` say of `name`,
+// or `Meaning.unset`.
+private Meaning blockMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in uint position,
+) {
+    import snakebite.frontends.rules.mixins: mixedInModule;
+
+    const identifier = scope_.identifierOf(name);
+    const place = scope_.source.placeInFile(position);
+    Found result;
+    foreach (index; scope_.functionImports) {
+        const import_ = scope_.import_(index);
+        if (!import_.isVisibleAt(place))
+            continue;
+        if (scope_.pathOf(index)[0] == identifier)
+            scope_.notImplementedAt(
+                position,
+                "the name of a module that a function imports",
+            );
+        const from = elaboration.importedModule(scope_.module_, index);
+        const found =
+            publicMeaning(elaboration, scope_.module_, from, identifier);
+        if (found.meaning == Meaning.unset || found.isSameAs(result))
+            continue;
+        if (result.meaning != Meaning.unset)
+            scope_.notImplementedAt(position, "one name in two imported modules");
+        result = found;
+    }
+    const isMixed = result.meaning != Meaning.unset
+        && mixedInModule(elaboration, scope_, identifier) != Meaning.unset;
+    if (isMixed)
+        return Meaning.unset;
+    if (result.meaning != Meaning.unset && scope_.hasHiddenNames)
+        scope_.notImplementedAt(position, hiddenName);
+    return result.meaning;
+}
+
+
 // What `name`, which `node` uses, means at the level of the module of
 // `scope_`.
 package Meaning moduleMeaning(Lookup)(
@@ -625,7 +700,7 @@ package Meaning moduleMeaningAt(Lookup)(
 
 
 // As `moduleMeaning`, for the `a` of `.a` at `node`: the name of the module
-// itself, and of a package around it, is not visible there.
+// itself, of a package around it, and `__ctfe` are not visible there.
 package Meaning globalMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -633,7 +708,9 @@ package Meaning globalMeaning(Lookup)(
 ) {
     const name = scope_.node(node).name;
     const meaning = moduleMeaning(elaboration, scope_, name, node);
-    if (!meaning.isModule)
+    const isCtfe =
+        scope_.identifierOf(name) == Identifiers.WellKnown.__ctfe_;
+    if (!meaning.isModule && !isCtfe)
         return meaning;
     const position = scope_.positionOf(node);
     const inModule = foundInModule(elaboration, scope_, name, position);
@@ -809,6 +886,25 @@ package Meaning memberOfModule(Lookup)(
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier).meaning;
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
+}
+
+
+// What `member` of the module `object` means.
+package Meaning objectMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ObjectMember member,
+) {
+    const known = elaboration.objectMembers[member];
+    if (known != Meaning.unset)
+        return known;
+    const object = elaboration.objectModule;
+    const meaning = publicMeaning(
+        elaboration,
+        object,
+        object,
+        Identifiers.identifierOf(member),
+    ).meaning;
+    return elaboration.objectMembers[member] = meaning;
 }
 
 
@@ -1004,6 +1100,15 @@ private struct Found {
     // is none for a name that is not one of a declaration.
     private ModuleIndex _module;
     private DeclarationIndex _declaration;
+
+    // Two declarations can be constants with one value: they are not the same
+    // thing, and an alias of one of them is.
+    private bool isSameAs(in Found other) const @safe @nogc nothrow pure {
+        return meaning == other.meaning
+            && (!meaning.isValue
+                || (_module == other._module
+                    && _declaration == other._declaration));
+    }
 }
 
 
@@ -1062,13 +1167,7 @@ private Found searchedMeaning(Lookup)(
     void search(in ModuleIndex from, in uint position) {
         const found =
             publicMeaning(elaboration, scope_.module_, from, identifier);
-        // Two declarations can be constants with one value: they are not the
-        // same thing, and an alias of one of them is.
-        const isSame = found.meaning == result.meaning
-            && (!found.meaning.isValue
-                || (found._module == result._module
-                    && found._declaration == result._declaration));
-        if (found.meaning == Meaning.unset || isSame)
+        if (found.meaning == Meaning.unset || found.isSameAs(result))
             return;
         if (result.meaning != Meaning.unset)
             scope_.notImplementedAt(position, "one name in two imported modules");

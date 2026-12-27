@@ -77,7 +77,8 @@ package struct Parameters {
                     functionLiteral, compound, expression, comma, assign,
                     conditional, andAnd, orOr, binary, unary, not, prefixStep,
                     postfixStep, cast_, call, addressOf, dereference,
-                    arrayLiteral, is_, traits, namedArgument, mixedPart:
+                    arrayLiteral, is_, traits, namedArgument, mixedPart,
+                    typeid_, fileName, lineNumber, new_:
                 return false;
             // The deduction stops at the ones that it does not know.
             case slot, basicType, name, moduleScope, dot, typeof_, functionType,
@@ -334,7 +335,7 @@ private bool canLoseQualifiers(Lookup)(
         }
         case associativeArray:
             return false;
-        case struct_, union_, functionLiteral, function_, parameter,
+        case struct_, union_, class_, functionLiteral, function_, parameter,
                 placeholder:
             scope_.notImplemented(node, "a copy of this argument");
     }
@@ -414,7 +415,8 @@ private Match deduced(Lookup)(
                 enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, fullImport, message,
-                lateName, mixedPart, expansion, templateMixin:
+                lateName, mixedPart, expansion, templateMixin,
+                typeid_, fileName, lineNumber, new_:
             break;
     }
     scope_.notImplemented(node, "this part of a type that `is()` compares");
@@ -465,7 +467,7 @@ private void checkArgument(Lookup)(
         case staticArray:
             const next = elaboration.nextOf(type);
             return checkArgument(elaboration, scope_, node, next);
-        case basic, pointer, dynamicArray, enum_, struct_, union_,
+        case basic, pointer, dynamicArray, enum_, struct_, union_, class_,
                 functionLiteral, function_, parameter:
             return;
     }
@@ -497,8 +499,8 @@ private Match withType(Lookup)(
                     return Match.none;
                 final switch (elaboration.kindOf(base)) {
                     // As for two basic types.
-                    case basic, struct_, union_, functionLiteral, function_,
-                            parameter, placeholder:
+                    case basic, struct_, union_, class_, functionLiteral,
+                            function_, parameter, placeholder:
                         return Match.exact;
                     // dmd compares the elements of the values, which are the
                     // same, when there is an `inout`.
@@ -548,7 +550,7 @@ private Match withType(Lookup)(
                     elaboration.nextOf(type),
                 );
             break;
-        case struct_, union_, functionLiteral, function_, parameter,
+        case struct_, union_, class_, functionLiteral, function_, parameter,
                 placeholder:
             break;
     }
@@ -934,7 +936,8 @@ private bool isMadeTwice(Lookup)(
     in Qualifiers outer,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, functionLiteral, placeholder:
+        case basic, enum_, struct_, union_, class_, functionLiteral,
+                placeholder:
             return false;
         case pointer, dynamicArray, staticArray, associativeArray, function_,
                 parameter:
