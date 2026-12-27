@@ -84,12 +84,15 @@ package(snakebite.frontends) struct NumberTable(Key, Value) {
     }
 
     private void grow() @safe nothrow pure {
+        import snakebite.memory.arrays: initialItems;
+
         enum firstCapacity = 16;
         enum growthFactor = 2;
 
         const old = _slots;
-        _slots = new Slot[
-            old.length == 0 ? firstCapacity : old.length * growthFactor];
+        _slots = initialItems!Slot(
+            old.length == 0 ? firstCapacity : old.length * growthFactor,
+        );
         foreach (slot; old)
             if (!slot._key.isNone)
                 _slots[slotOf(slot._key)] = slot;

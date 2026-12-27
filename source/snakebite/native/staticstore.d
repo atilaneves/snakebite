@@ -4,6 +4,7 @@ module snakebite.native.staticstore;
 private:
 
 
+import snakebite.memory.arrays: appendWithin;
 import snakebite.memory.program: appendedBytes, loadedProgramGrows, MemoryNeed,
     ProgramMemory;
 import snakebite.native.address: DatumRef, Target;
@@ -66,7 +67,7 @@ public struct StaticBlocks {
     private void[] _available;
     private Datum[] _data;
     // The memory of the blocks and of their lists, for a program that a load
-    // made (`takeFrom`), or null for the GC heap. The lists hold
+    // made (`takeFrom`), or null for the GC heap. The lists have room for
     // `_blocksCapacity` and `_dataCapacity` elements.
     private ProgramMemory* _memory;
     private size_t _blocksCapacity;
@@ -223,7 +224,7 @@ public struct StaticBlocks {
             const size = max(4096, needed);
             if (_memory is null) {
                 _available = GC.calloc(size, 0)[0 .. size];
-                _blocks ~= _available;
+                _blocks.appendWithin(_blocksCapacity, _available);
             } else {
                 _available = _memory.scanned.allocateAtPage(size);
                 _memory.data.append(_blocks, _blocksCapacity, _available);
@@ -235,7 +236,7 @@ public struct StaticBlocks {
             _blocks[$ - 1].length - _available.length + start, facts.size,
             facts.alignment, facts.canHoldAddress);
         if (_memory is null)
-            _data ~= datum;
+            _data.appendWithin(_dataCapacity, datum);
         else
             _memory.data.append(_data, _dataCapacity, datum);
         _available = _available[start + facts.size .. $];

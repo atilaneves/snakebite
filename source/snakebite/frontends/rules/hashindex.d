@@ -9,6 +9,8 @@ private:
 package struct HashIndex(Index) {
     @safe nothrow pure:
 
+    import snakebite.memory.arrays: initialItems;
+
     @disable this(this);
 
     private static struct Slot {
@@ -30,7 +32,7 @@ package struct HashIndex(Index) {
     package this(in size_t numExpected) {
         import std.math.algebraic: nextPow2;
 
-        _slots = new Slot[nextPow2(minSlotsPerItem * numExpected)];
+        _slots = initialItems!Slot(nextPow2(minSlotsPerItem * numExpected));
     }
 
     // The item with the hash `hash` that `isWanted` says yes to, or none.
@@ -68,7 +70,7 @@ package struct HashIndex(Index) {
         enum growthFactor = 2;
 
         const old = _slots;
-        _slots = new Slot[growthFactor * old.length];
+        _slots = initialItems!Slot(growthFactor * old.length);
         foreach (slot; old)
             if (!slot._index.isNone)
                 put(slot);

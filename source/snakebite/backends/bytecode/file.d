@@ -1429,8 +1429,11 @@ private size_t[3] linkReference(ref Archive archive, in StaticBlocks.Link link) 
 private void transferModule(
     ref Archive archive, ref Program program, ref Module module_,
 ) {
-    // The fields of `Module`: the `ModuleStart`, the blocks and the functions.
-    static assert(FieldNameTuple!Module == AliasSeq!("start", "blocks", "_functions"));
+    // The fields of `Module`: the `ModuleStart`, the blocks, the functions, and
+    // the room for more functions, which a loaded module does not have.
+    static assert(FieldNameTuple!Module == AliasSeq!(
+        "start", "blocks", "_functions", "_functionsCapacity",
+    ));
     // `blocks` is set by `transferBlocks`, before the functions.
     archive.transfer(module_.start);
     foreach (function_; module_._functions) {

@@ -10,6 +10,7 @@ import snakebite.backends.bytecode.vm: bindHostCode,
 import snakebite.ffi.callplanstore: CallPlanStore;
 import snakebite.host.threads: heapNew;
 import snakebite.image.dependency: DependencyImage;
+import snakebite.memory.arrays: appendWithin;
 import snakebite.memory.program: loadedProgramGrows, ProgramMemory;
 import snakebite.native.signature: Shape, Signature, SignatureTable;
 import snakebite.native.staticstore: StaticBlocks, StaticStore;
@@ -183,6 +184,8 @@ public struct Module {
     // Each is a heap block that never moves: a call site embeds the address
     // of its callee before the callee is filled. One append per function.
     @plain package Function*[] _functions;
+    // How many functions a compile can add before `_functions` moves.
+    @plain private size_t _functionsCapacity;
 
     // An empty function for the compiler to fill. A compile that fails
     // takes it out again with `discardFunction`. A loaded program does not
@@ -191,7 +194,7 @@ public struct Module {
         if (blocks.isLoaded)
             loadedProgramGrows;
         auto function_ = new Function;
-        _functions ~= function_;
+        _functions.appendWithin(_functionsCapacity, function_);
         return function_;
     }
 
@@ -211,6 +214,7 @@ public struct Module {
         foreach_reverse (i, kept; _functions)
             if (kept is function_) {
                 _functions = _functions[0 .. i] ~ _functions[i + 1 .. $];
+                _functionsCapacity = _functions.length;
                 return;
             }
     }
