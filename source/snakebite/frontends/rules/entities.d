@@ -1490,12 +1490,7 @@ private Meaning functionFor(Reading)(
             );
         instance = around.outer;
     }
-    return outerMeaning(
-        *reading.elaboration,
-        reading.source,
-        name,
-        reading.source.positionOf(nameNode),
-    );
+    return outerMeaning(*reading.elaboration, reading.source, name, nameNode);
 }
 
 

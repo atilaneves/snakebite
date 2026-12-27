@@ -146,8 +146,8 @@ private Meaning meaningOutside(Lookup)(
             return parameter;
     }
     const meaning = place.module_ == scope_.module_
-        ? outerMeaning(elaboration, scope_, name, place.position)
-        : outerMeaning(
+        ? outerMeaningAt(elaboration, scope_, name, place.position)
+        : outerMeaningAt(
             elaboration,
             elaboration.scopeOf(place.module_),
             elaboration.nameIn(place.module_, identifier),
@@ -574,10 +574,24 @@ package Meaning declaredIn(Lookup)(
 }
 
 
-// As `moduleMeaningAt`, for a name with no dot before it. In a function, the
+// As `moduleMeaning`, for a name with no dot before it. In a function, the
 // imports of the blocks around the name come after the declarations of the
 // module and before the imports of the module.
+pragma(inline, true)
 package Meaning outerMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameIndex name,
+    in NodeIndex node,
+) {
+    return scope_.functionImports.length == 0
+        ? moduleMeaning(elaboration, scope_, name, node)
+        : outerMeaningAt(elaboration, scope_, name, scope_.positionOf(node));
+}
+
+
+// As above, for a use at the byte `position` of the text.
+private Meaning outerMeaningAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NameIndex name,

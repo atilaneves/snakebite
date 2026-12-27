@@ -79,12 +79,7 @@ private Meaning anyMeaningOf(Lookup)(
         case lateName:
             return lateMeaning(elaboration, scope_, node);
         case name:
-            return outerMeaning(
-                elaboration,
-                scope_,
-                item.name,
-                scope_.positionOf(node),
-            );
+            return outerMeaning(elaboration, scope_, item.name, node);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
             return property == Meaning.unset

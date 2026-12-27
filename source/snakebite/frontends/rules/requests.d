@@ -530,7 +530,10 @@ package Meaning holdArguments(Lookup)(
                 argument,
                 "an argument of a template that is a part of a function",
             );
-        elaboration.holdEach(asArgument(elaboration, scope_, meaning, argument));
+        const held = meaning.isValue
+            ? asArgument(elaboration, scope_, meaning, argument)
+            : meaning;
+        elaboration.holdEach(held);
         canHaveFields |= meaning.isField || meaning.isSequence;
     }
     if (canHaveFields && elaboration.heldFrom(first).any!(m => m.isField))
@@ -539,8 +542,8 @@ package Meaning holdArguments(Lookup)(
 }
 
 
-// What `meaning`, that of the argument of a template at `node`, is there. A
-// slice of a string constant gives a literal.
+// What the value `meaning`, that of the argument of a template at `node`, is
+// there. A slice of a string constant gives a literal.
 private Meaning asArgument(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -550,8 +553,6 @@ private Meaning asArgument(Lookup)(
     import snakebite.frontends.rules.checking: valueOfTyped;
     import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
 
-    if (!meaning.isValue)
-        return meaning;
     const typed = elaboration.valueOf(meaning);
     // A number can have this bit too.
     if ((typed.bits & keptTypeBit) == 0 || !valueOfTyped(typed).keepsType)

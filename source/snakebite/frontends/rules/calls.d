@@ -564,6 +564,7 @@ package Nullable!Value calledInstance(Reading)(
 
 // Whether `template_` is more than one function, and the first one is a
 // `@property`: then a call decides which one a name with no parentheses means.
+pragma(inline, true)
 package bool isOneOfProperties(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning template_,
