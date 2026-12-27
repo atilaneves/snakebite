@@ -2216,9 +2216,9 @@ package(snakebite.frontends) struct Representation {
     package void useAbsentVersion(
         in Versions.Kind kind,
         in IdentifierNumber identifier,
-        in bool isInStaticIf,
+        in bool isReadLater,
     ) @safe nothrow pure {
-        _versions.useAbsent(kind, identifier, isInStaticIf);
+        _versions.useAbsent(kind, identifier, isReadLater);
     }
 
     // Whether the source of a `debug` with no identifier is in the program.

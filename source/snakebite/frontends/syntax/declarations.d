@@ -287,12 +287,15 @@ private bool readVersion(ref Parser parser, in bool isDebug) @safe {
     parser.advance;
     const kind = kindOf(isDebug);
     const isDefined = parser.hasVersion(kind, token.identifier);
-    // dmd reads the functions after all definitions.
-    if (!isDefined && !parser.isInTemplate && !parser.isDiscarded)
+    // dmd reads the functions after all definitions, and also the members of a
+    // type, which this parser reads now.
+    const isInMembers = parser.isInMembers;
+    const isReadNow = isInMembers || !parser.isInTemplate;
+    if (!isDefined && isReadNow && !parser.isDiscarded)
         parser.useAbsentVersion(
             kind,
             token.identifier,
-            /*isInStaticIf*/ !parser.moduleCondition.isNone,
+            /*isReadLater*/ isInMembers || !parser.moduleCondition.isNone,
         );
     return isDefined;
 }
