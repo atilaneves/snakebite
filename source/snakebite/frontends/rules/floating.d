@@ -46,6 +46,21 @@ package real realOf(Lookup)(
 }
 
 
+// Whether the constant `value` is zero in its type and not before it is rounded
+// to that. While dmd compiles, it does not round a constant.
+package bool isZeroInType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    if (!value.basic.isFloating)
+        return false;
+    const number = realOf(elaboration, value);
+    return withFloating!(
+        zero => number != 0 && cast(typeof(zero)) number == 0
+    )(value.basic);
+}
+
+
 // Whether dmd can have an integer for the constant of `type` with the bits
 // `bits`, so that it converts to an integer type. It has one for the first
 // member of an enum when the source gives that member no value, also when the

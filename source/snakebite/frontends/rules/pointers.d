@@ -265,9 +265,15 @@ private Value otherAsCondition(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
+    import snakebite.frontends.rules.floating: isZeroInType;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
     if (value.isFloating) {
+        // dmd folds a condition in an expression with the number that it has
+        // while it compiles. The one of a statement or of an `assert` has the
+        // number after it is rounded.
+        if (value.isConstant && isZeroInType(*reading.elaboration, value))
+            reading.notImplemented(node, "a condition that rounds to zero");
         // `auto`: it gets what D knows of the expression.
         auto truth = castTo(reading, value, BasicType.bool_);
         truth.assignment = value.assignment;
