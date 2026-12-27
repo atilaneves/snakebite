@@ -28,8 +28,10 @@ package void variables(
     const isShared = (attributes.qualifiers & Qualifiers.shared_) != 0;
     if (attributes.isRef || (isShared && attributes.isGshared))
         return parser.fail;
+    // D refuses one for a member of a class here. It accepts one from a block
+    // around the variable.
     const isOther = attributes.isScope || attributes.isReturn
-        || attributes.isDisabled
+        || attributes.isDisabled || attributes.isOfClass
         || (attributes.isAuto && !typeStart.isNull);
     if (isOther)
         parser.missing("this attribute of a variable");
