@@ -1980,13 +1980,22 @@ package(snakebite) struct CodeWriter {
         return result;
     }
 
+    // What `completeInto` does for the speed of a function.
+    package(snakebite) enum Passes {
+        // The function can run often: it gets the handlers of `chooseHandlers`.
+        forSpeed,
+        // It runs one time, and to choose the handlers takes longer than that.
+        // It also counts no events for the JIT.
+        none,
+    }
+
     // Completes a function that no other function copies and that has no
     // closure and no context, and makes it ready to run on `runner`. The rules
     // wrote each instruction with its final operands, so no pass moves or
     // removes one. `returnFacts` is of the value that it
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
     // guards of the function, for a run while the program compiles.
-    package(snakebite) Guard[] completeInto(
+    package(snakebite) Guard[] completeInto(Passes passes)(
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
@@ -1999,7 +2008,8 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
-        code.chooseHandlers;
+        static if (passes == Passes.forSpeed)
+            code.chooseHandlers;
         guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
@@ -2030,7 +2040,8 @@ package(snakebite) struct CodeWriter {
             _countingSites,
         );
         result.targetWords = arrays.targetWords.keep(_targetWords);
-        result.countingSites = arrays.countingSites.keep(_countingSites);
+        static if (passes == Passes.forSpeed)
+            result.countingSites = arrays.countingSites.keep(_countingSites);
         writeHostCodeDistances(result);
         *function_ = result;
         if (const reason = Program.complete(
