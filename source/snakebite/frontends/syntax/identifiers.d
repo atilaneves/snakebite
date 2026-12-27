@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.token: keywords;
+import snakebite.memory.arrays: initialItems;
 
 
 private alias ObjectMember =
@@ -125,7 +126,8 @@ package(snakebite) struct Identifiers {
         const expected = keywords.length + numExpected;
         _entries = Column!(Entry, IdentifierNumber)(expected);
         _spellings = Column!char(meanLength * expected);
-        _slots = new IdentifierNumber[nextPow2(minSlotsPerEntry * expected)];
+        const numSlots = nextPow2(minSlotsPerEntry * expected);
+        _slots = initialItems!IdentifierNumber(numSlots);
         foreach (keyword; keywords)
             numberOf(keyword);
         foreach (name; wellKnown)
@@ -216,7 +218,7 @@ package(snakebite) struct Identifiers {
     private void grow() @safe nothrow pure {
         enum growthFactor = 2;
 
-        _slots = new IdentifierNumber[growthFactor * _slots.length];
+        _slots = initialItems!IdentifierNumber(growthFactor * _slots.length);
         const mask = _slots.length - 1;
         foreach (number, entry; _entries.items) {
             // `auto`: it goes from slot to slot.
