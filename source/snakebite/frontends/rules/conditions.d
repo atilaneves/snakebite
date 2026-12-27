@@ -8,28 +8,32 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.checking: stopAtTemplateIn;
 import snakebite.frontends.rules.conversions:
-    conversionsAfterCast, conversionsOf;
+    conversionsAfterCast, conversionsOf, enumTargetOfBoth, enumTargetOfOperand,
+    isKeptBeside;
 import snakebite.frontends.rules.commontypes:
     armOf, commonTypeOf, commonTypeOfNumbers;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, expression;
 import snakebite.frontends.rules.equality: comparisonOfOthers;
+import snakebite.frontends.rules.floating:
+    areFloating, checkZeroComparison, computedIn, floatingComparison,
+    hasExcessAs, roundedArms, unifiedNumbers;
 import snakebite.frontends.rules.operators:
-    BoolOperands, comparisonOf, foldedOperands, isComparison, Operands,
-    operandsOf, unified, wordsOf;
+    BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
+    Operands, operandsOf, unified, wordsOf;
 import snakebite.frontends.rules.pointers: asCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.reading: Wanted;
-import snakebite.frontends.rules.types: factsOf;
+import snakebite.frontends.rules.types: commonType, factsOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
-    Addressable, Assignment, Conversions, doubted, Owner, Truth, truthOf,
-    Value;
+    Addressable, Assignment, Conversions, doubted, EnumTarget, Owner, Truth,
+    truthOf, Value;
 import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, Node, OperandParts;
+    BasicType, ConditionalParts, isFloating, Node, OperandParts;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import snakebite.native.value: TypeFacts;
 
@@ -412,12 +416,31 @@ private Condition branchOnComparison(Reading)(
     if (reading.isInvalid)
         return Condition.init;
     const words = wordsOf(reading, node, operands);
+    const areFloating = operands.areFloating;
     if (!words.isNull)
         operands = words.get;
-    else if (!operands.areIntegers)
-        return branchOnOthers(reading, node, operands, jumpWhen, jumps);
+    else if (areFloating) {
+        operands = unifiedNumbers(reading, operands);
+        reading.unrounded = node;
+        checkZeroComparison(reading, operator, operands);
+    } else if (!operands.areIntegers)
+        return branchOnOthers(
+            reading,
+            comparisonOfOthers(reading, node, operands),
+            node,
+            jumpWhen,
+            jumps,
+        );
     else
         operands = unified(reading, operands, BoolOperands.kept);
+    if (areFloating && (operands.areConstant || operator.isIdentity))
+        return branchOnOthers(
+            reading,
+            reading.settled(floatingComparison(reading, operator, operands)),
+            node,
+            jumpWhen,
+            jumps,
+        );
     if (operands.areConstant)
         return Condition.of(foldedOperands(reading, operator, operands));
 
@@ -436,7 +459,9 @@ private Condition branchOnComparison(Reading)(
             return Condition.init;
     }
     const facts = operands.type.factsOf;
-    const kind = facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
+    const integerKind =
+        facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed;
+    const kind = areFloating ? CompareKind.floating : integerKind;
     const left = operands.left.place;
     size_t branchTo(Right)(in Right right) {
         return reading.branchOnComparison(
@@ -456,16 +481,14 @@ private Condition branchOnComparison(Reading)(
 }
 
 
-// As `branchOn`, for a comparison of `operands` that are arrays or structs.
+// As `branchOn`, for a comparison at `node` whose `value` no branch gives.
 private Condition branchOnOthers(Reading)(
     ref Reading reading,
+    Value value,
     in NodeIndex node,
-    in Operands operands,
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    // `auto`: the end of the full expression can change it.
-    auto value = comparisonOfOthers(reading, node, operands);
     if (reading.hasTemporaries && !reading.isConditional)
         value = beforeBranch(reading, value, node);
     if (reading.isInvalid)
@@ -539,6 +562,7 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     );
     if (condition.isConstant)
         return decided;
+    reading.addStackStore;
     reading.resolveHere(end);
     // `auto`: it can get a range.
     auto result = Value
@@ -573,9 +597,10 @@ package Value conditionalValue(Reading)(
     if (condition.truth != Truth.unknown) {
         // dmd drops the condition, also when it has effects.
         reading.discardSince(start);
-        return chosenArm(reading, condition.truth, parts, wanted);
+        return chosenArm(reading, node, condition.truth, parts, wanted);
     }
 
+    reading.addStackStore;
     const beforeArms = reading.fieldsSet;
     reading.wanted = wantedOfArm(wanted);
     const first = expression(reading, parts.first);
@@ -618,6 +643,24 @@ package Value conditionalValue(Reading)(
         return Value.init;
     }
 
+    if (first.type != second.type && Operands(first, second).areFloating) {
+        const common = commonType(first.basic, second.basic);
+        const both = storedArms(
+            reading,
+            first,
+            second,
+            common,
+            place,
+            afterFirst,
+        );
+        // `auto`: it gets what the rules know of the arms.
+        auto value = Value.ofPlace(both, common);
+        value.rounded = roundedArms(reading, first, second, common, node);
+        value.hasExcess = hasExcessAs(first, common)
+            || hasExcessAs(second, common);
+        value.computed = computedIn(common);
+        return value;
+    }
     if (!first.isInteger || !second.isInteger) {
         if (Reading.hasCode && isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
@@ -634,6 +677,12 @@ package Value conditionalValue(Reading)(
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
+        value.rounded =
+            roundedArms(reading, first, second, first.basic, node);
+        value.hasExcess = first.hasExcess || second.hasExcess;
+        value.computed = first.computed > second.computed
+            ? first.computed
+            : second.computed;
         if (isInPlace)
             storeBuilt(reading, second, place);
         else if (isInMemory)
@@ -644,20 +693,20 @@ package Value conditionalValue(Reading)(
         return value;
     }
 
-    const resultType =
-        commonTypeOfNumbers(*reading.elaboration, first.type, second.type);
+    const resultType = commonTypeOfNumbers(first.type, second.type);
     if (resultType.isNull)
         return reading.invalid;
-    const type = resultType.get.basic;
-    const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size;
-    // The type of the first arm is known only after the second one, so the
-    // conversion of the first one comes after both.
-    const resultPlace = isFirstInPlace ? place : reading.temporary(type);
+    const type = resultType.get.basicOfValues;
+    const resultPlace =
+        storedArms(reading, first, second, type, place, afterFirst);
     // `auto`: it gets what D knows of the arms.
     auto result = Value.ofPlace(resultPlace, type);
     result.isChoice = true;
     result.type = resultType.get;
-    result.addressable = addressableOfBoth(first, second);
+    // Two arms of two types give a new value.
+    if (first.type == second.type)
+        result.addressable = addressableOfBoth(first, second);
+    result.rounded = roundedArms(reading, first, second, type, node);
     result.assignment = assignmentOf(first, second, type);
     result.range = unionOf(castRange(first, type), castRange(second, type));
     const firstArm = armConversions(first, type);
@@ -666,20 +715,54 @@ package Value conditionalValue(Reading)(
         firstArm.asWritten & secondArm.asWritten,
         firstArm.folded & secondArm.folded,
         firstArm.folded & secondArm.folded,
+        resultType.get.isBasic
+            ? enumTargetOfBoth(
+                enumOfArm(first, second, type),
+                enumOfArm(second, first, type),
+            )
+            : enumTargetOfBoth(
+                first.conversions.enum_,
+                second.conversions.enum_,
+            ),
     );
+    return result;
+}
+
+
+// Stores the arm `second` of a `?:`, whose code is the last one, as a value of
+// `type`. The arm `first` is at `place`, and the jumps `afterFirst` come from
+// it. The result is the place of the value of both.
+private size_t storedArms(Reading)(
+    ref Reading reading,
+    in Value first,
+    in Value second,
+    in BasicType type,
+    in size_t place,
+    ref CodeWriter.PendingJumps afterFirst,
+) {
+    const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size
+        && type.isFloating == first.basic.isFloating;
+    // The type of the first arm is known only after the second one, so the
+    // conversion of the first one comes after both.
+    const resultPlace = isFirstInPlace ? place : reading.temporary(type);
     reading.store(castTo(reading, second, type), resultPlace);
     if (isFirstInPlace) {
         reading.resolveHere(afterFirst);
-        return result;
+        return resultPlace;
     }
 
     CodeWriter.PendingJumps end;
     reading.addPending(end, reading.jump);
     reading.resolveHere(afterFirst);
-    const storedFirst = Value.ofPlace(place, first.basic);
+    // D does not round a constant to the type of the arm first.
+    // `auto`: it keeps what the rules know of its bits.
+    auto storedFirst = first.isConstant
+        ? first.reinterpreted(first.type)
+        : Value.ofPlace(place, first.basic);
+    storedFirst.hasExcess = first.hasExcess;
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
-    return result;
+    return resultPlace;
 }
 
 
@@ -758,9 +841,11 @@ private enum conditionalOfLives =
     "a `?:` of values that have a destructor or a postblit";
 
 
-// The value of `?:` when its condition has always the value `truth`.
+// The value of the `?:` at `node` when its condition has always the value
+// `truth`.
 private Value chosenArm(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in Truth truth,
     in ConditionalParts parts,
     in Wanted wanted,
@@ -773,9 +858,8 @@ private Value chosenArm(Reading)(
     // The arm takes the place of the expression in a `return`.
     const isReturned = wanted.taker == Wanted.Taker.caller;
     reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
-    const chosen = reading.settled(
-        expression(reading, takesFirst ? parts.first : parts.second),
-    );
+    const chosenNode = takesFirst ? parts.first : parts.second;
+    const chosen = reading.settled(expression(reading, chosenNode));
     const setInChosen = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     Value other;
@@ -785,6 +869,15 @@ private Value chosenArm(Reading)(
     joinPaths(reading, setInChosen);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
+    const isUnified =
+        chosen.type != other.type && Operands(chosen, other).areFloating;
+    if (isUnified && isOtherRefused)
+        reading.notImplemented(
+            parts.first,
+            "a dropped arm that dmd can refuse when it converts it",
+        );
+    if (isUnified)
+        return castTo(reading, chosen, commonType(chosen.basic, other.basic));
     if (!chosen.isInteger || !other.isInteger) {
         if (hasLifetime(reading, chosen.type)
                 || hasLifetime(reading, other.type))
@@ -797,15 +890,11 @@ private Value chosenArm(Reading)(
         value.addressable = chosen.addressable.doubted;
         return value;
     }
-    const type = commonTypeOfNumbers(
-        *reading.elaboration,
-        chosen.type,
-        other.type,
-    );
+    const type = commonTypeOfNumbers(chosen.type, other.type);
     if (type.isNull)
         return reading.invalid;
     // `auto`: it gets what D knows of the arms.
-    auto result = castTo(reading, chosen, type.get.basic);
+    auto result = castTo(reading, chosen, type.get.basicOfValues);
     const chosenConversions = conversionsOf(result);
     const otherConversions = armConversions(other, result.basic).asWritten;
     // D converts the expression as the chosen arm, and also to the types that
@@ -819,7 +908,54 @@ private Value chosenArm(Reading)(
     result.assignment = assignmentOfChosen(chosen, other, result.basic);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);
+    result.conversions.enum_ = enumOfChosen(chosen, other, result);
     return result;
+}
+
+
+// The enum that D converts the `?:` with the value `result` to, when it always
+// chooses the arm `chosen`.
+private EnumTarget enumOfChosen(
+    in Value chosen,
+    in Value other,
+    in Value result,
+) @safe @nogc nothrow pure {
+    const folded = chosen.foldedType;
+    if (folded == result.type)
+        return chosen.conversions.enum_;
+    if (!folded.isBasic && isArmKept(chosen, other, result.basic))
+        return EnumTarget(folded, EnumTarget.Match.folded);
+    const own = enumOfArm(chosen, other, result.basic);
+    if (!chosen.isConstant)
+        return own;
+    // dmd folds the arm to a number, and then looks at the arms themselves.
+    return enumTargetOfBoth(
+        own.with_(EnumTarget.Match.undecided),
+        enumOfArm(other, chosen, result.basic),
+    );
+}
+
+
+// The enum that D converts the arm `arm` of a `?:` of the type `type` to, when
+// `other` is the other arm.
+private EnumTarget enumOfArm(in Value arm, in Value other, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return enumTargetOfOperand(arm, type, isArmKept(arm, other, type));
+}
+
+
+// Whether dmd leaves the arm `arm` of a `?:` of the type `type` as it is, when
+// `other` is the other arm. It promotes no arm when both have one basic type.
+private bool isArmKept(in Value arm, in Value other, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    if (arm.basic != type)
+        return false;
+    if (arm.basic != other.basic)
+        return isKeptBeside(arm.type, other.type);
+    return arm.type.qualifiers == other.type.qualifiers
+        || arm.type.unqualified == other.type.unqualified;
 }
 
 

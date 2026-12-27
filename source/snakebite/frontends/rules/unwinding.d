@@ -16,6 +16,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.jumps: leaveInnermost;
 import snakebite.frontends.rules.lifetimes: destroy, Live, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.syntax.column: Column;
@@ -193,6 +194,11 @@ package struct Unwinding {
     // Opens `guard` and returns its number.
     package uint open(OpenGuard guard) @safe nothrow pure {
         return _guards.put(guard);
+    }
+
+    // Whether the function had a guard up to now.
+    package bool hasGuards() const @safe @nogc nothrow pure {
+        return _guards.length != 0;
     }
 
     package ref OpenGuard guard(in uint number) return
@@ -452,9 +458,16 @@ private bool runsOnExit(in ScopeGuard kind) @safe @nogc nothrow pure {
 
 // Whether a `return` goes through the statement of a guard.
 package bool returnsThroughGuard(Reading)(ref Reading reading) {
+    return goesThroughGuard(reading, reading.firstLive);
+}
+
+
+// Whether a way out of the scopes of the values from `first` on goes through
+// the statement of a guard.
+package bool goesThroughGuard(Reading)(ref Reading reading, in uint first) {
     if (!reading.hasUnwinding)
         return false;
-    foreach (i; reading.firstLive .. reading.numLives) {
+    foreach (i; first .. reading.numLives) {
         const guard = reading.live(i).guard;
         if (!guard.isNull && runsOnExit(reading.guard(guard.get).kind))
             return true;
@@ -525,19 +538,6 @@ private void goThrough(Reading)(
 }
 
 
-// Control goes out of the innermost loop in the way `exit`.
-package void leaveLoop(Reading)(ref Reading reading, in Exit exit) {
-    if (!leave(reading, reading.loop.get.firstLive, exit))
-        return;
-    const jump = reading.jump;
-    if (exit == Exit.break_)
-        reading.addPending(reading.loop.get.breaks, jump);
-    else
-        reading.addPending(reading.loop.get.continues, jump);
-    endExit(reading);
-}
-
-
 // After the statement of the guard with the number `guard`: control goes on in
 // each way that goes through it. `falls` says whether it can also get here with
 // no way out of the scope.
@@ -572,7 +572,7 @@ package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
         if (exit == Exit.return_)
             returnResult(reading);
         else
-            leaveLoop(reading, exit);
+            leaveInnermost(reading, exit);
         reading.resolveHere(toNext);
     }
 }

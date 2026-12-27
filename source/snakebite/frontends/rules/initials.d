@@ -5,8 +5,9 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: TypedValue;
+import snakebite.frontends.rules.meanings: FieldIndex, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.representation: isNumberOrVoid;
 
 
 // Writes the image of `value`, whose type the function of `scope_` has, to
@@ -17,19 +18,20 @@ package void writeImage(Lookup)(
     in TypedValue value,
     scope ubyte[] bytes,
 ) {
-    import snakebite.frontends.rules.images: numElementsOf, wordAt;
+    import snakebite.frontends.rules.images: numberSize, numElementsOf, wordAt;
     import snakebite.frontends.rules.meanings: textOfBits;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
-    if (value.type.isBasic)
-        return writeWord(value.bits, bytes);
+    if (value.type.basicOfValues.isNumberOrVoid)
+        return writeWord(value.bits, bytes[0 .. numberSize(bytes)]);
+    const type = elaboration.valuesOf(value.type);
     const text = textOfBits(value.bits);
     if (text.isNone)
-        return writeInitial(elaboration, scope_, value.type, bytes);
+        return writeInitial(elaboration, scope_, type, bytes);
     const content = elaboration.textAt(text);
-    if (elaboration.kindOf(value.type) != TypeTable.Kind.dynamicArray)
+    if (elaboration.kindOf(type) != TypeTable.Kind.dynamicArray)
         return writeText(content, bytes);
-    const element = elaboration.nextOf(value.type);
+    const element = elaboration.nextOf(type);
     const length = numElementsOf(elaboration, scope_, text, element);
     writeWord(length, wordAt(bytes, arrayLengthOffset));
     writeWord(value.bits, wordAt(bytes, arrayPointerOffset));
@@ -46,7 +48,7 @@ package void writeInitial(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.images: noValueOf;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.rules.properties: initialBits;
+    import snakebite.frontends.rules.properties: initialBits, initialValue;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
@@ -63,7 +65,15 @@ package void writeInitial(Lookup)(
         }
         case struct_, union_:
             return writeFields(elaboration, scope_, type, bytes);
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case enum_:
+            return writeImage(
+                elaboration,
+                scope_,
+                elaboration.valueOf(initialValue(elaboration, type)),
+                bytes,
+            );
+        case associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             internalFailure(noValueOf(elaboration.kindOf(type)));
     }
 }
@@ -75,27 +85,55 @@ private void writeFields(Lookup)(
     in Type type,
     scope ubyte[] bytes,
 ) {
-    import snakebite.frontends.rules.aggregates: initialOf;
-    import snakebite.frontends.rules.layouts: factsOf;
-
     foreach (index; elaboration.aggregateOf(type).indices) {
-        const field = elaboration.field(index);
-        const initial = initialOf(elaboration, type, index);
-        const offset = cast(size_t) field.offset;
-        const end = offset + factsOf(elaboration, scope_, field.type).size;
-        if (initial.isValue)
-            writeImage(
-                elaboration,
-                scope_,
-                TypedValue(field.type, elaboration.valueOf(initial).bits),
-                bytes[offset .. end],
-            );
-        else
-            writeInitial(elaboration, scope_, field.type, bytes[offset .. end]);
+        writeField(elaboration, scope_, type, index, bytes);
         // The first field gives a union its value.
         if (elaboration.kindOf(type) == TypeTable.Kind.union_)
             break;
     }
+}
+
+
+// As above, for the field `index` of the aggregate `type`. `bytes` are those of
+// the whole value.
+package void writeField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+    in FieldIndex index,
+    scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.aggregates: initialOf;
+
+    const field = elaboration.field(index).type;
+    const initial = initialOf(elaboration, type, index);
+    // `auto`: it gets the value.
+    auto own = bytesOfField(elaboration, scope_, index, bytes);
+    if (initial.isValue)
+        writeImage(
+            elaboration,
+            scope_,
+            TypedValue(field, elaboration.valueOf(initial).bits),
+            own,
+        );
+    else
+        writeInitial(elaboration, scope_, field, own);
+}
+
+
+// The bytes of the field `index` in `bytes`, a value of its aggregate.
+package ubyte[] bytesOfField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in FieldIndex index,
+    return scope ubyte[] bytes,
+) {
+    import snakebite.frontends.rules.layouts: factsOf;
+
+    const field = elaboration.field(index);
+    const start = cast(size_t) field.offset;
+    const size = factsOf(elaboration, scope_, field.type).size;
+    return bytes[start .. start + size];
 }
 
 

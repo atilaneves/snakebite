@@ -65,6 +65,25 @@ public enum ValueKind {
 }
 
 
+// The class of the registers that take an argument of the kind `kind`, as the
+// layout of a frame records it.
+public imported!"snakebite.native.signature".Shape.Class registerClassOf(
+    in ValueKind kind,
+) @safe @nogc nothrow pure {
+    import snakebite.native.signature: Shape;
+
+    final switch (kind) with (ValueKind) {
+        case signed, unsigned, pointer, functionPointer:
+            return Shape.Class.integer;
+        case floating:
+            return Shape.Class.sse;
+        case void_, noreturn_, extended, complex, complexExtended, delegate_,
+                slice, vector, staticArray, aggregate:
+            return Shape.Class.other;
+    }
+}
+
+
 // What the signature of a call says of one function. `T` has the facts of a
 // type, as each function below asks for them.
 public struct NativeCallee(T) {

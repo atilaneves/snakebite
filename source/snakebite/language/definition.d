@@ -65,6 +65,32 @@ public Definition definitionOf(Declaration)(Declaration declaration) {
 }
 
 
+// The storage that the program uses for a variable. With both, it uses the
+// storage of another object when the process has one, because a native build
+// keeps one copy (ADR-0009).
+public struct Storage {
+    // Whether it uses that of the symbol of the variable.
+    public bool isOfSymbol;
+    // Whether it has storage of its own for the variable.
+    public bool isOwn;
+}
+
+
+// The storage for a variable that is defined as `where` says. A missing symbol
+// of a variable that only another object defines is an error, as at the link of
+// a native build, never a reason to use other storage.
+public Storage storageFor(in Definition where) @safe pure nothrow @nogc {
+    final switch (where) with (Definition) {
+        case rootOwned:
+            return Storage(isOwn: true);
+        case rootOrElsewhere:
+            return Storage(isOfSymbol: true, isOwn: true);
+        case definedElsewhere:
+            return Storage(isOfSymbol: true);
+    }
+}
+
+
 // How a compile to an SBC file defines the symbol of a declaration that is
 // defined as `where` says: a strong definition (`No.weak`) for `rootOwned`, a
 // weak one (`Yes.weak`) for `rootOrElsewhere`, as the glossary says, and none

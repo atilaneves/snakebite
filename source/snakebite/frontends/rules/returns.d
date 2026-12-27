@@ -10,6 +10,7 @@ private:
 
 import snakebite.frontends.rules.arrays: noteReturnedArray;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+import snakebite.frontends.rules.expressions: IsReturned;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
     construct, endExpression, isCopied, isDestroyed, resultAtEnd;
@@ -191,13 +192,14 @@ private void readReturns(Reading)(
             );
             break;
         }
-        case compound, if_, while_, do_, for_, with_, staticIf, scopeGuard,
-                tryFinally:
+        case compound, if_, while_, do_, for_, foreach_, with_, switch_,
+                finalSwitch, case_, caseRange, default_, label, staticIf,
+                staticForeach, scopeGuard, tryFinally:
             foreach (child; reading.children(node))
                 readReturns(
                     reading,
                     child,
-                    canBeDropped || kind == staticIf,
+                    canBeDropped || kind == staticIf || kind == staticForeach,
                     returns,
                 );
             break;
@@ -207,19 +209,21 @@ private void readReturns(Reading)(
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
-                template_, aggregate, staticAssert, staticForeach, fullImport,
-                message, foreachForm, templateMixin:
+                template_, aggregate, staticAssert, foreachForm, variableRecord,
+                breakTo, continueTo, goto_, gotoDefault, gotoCase,
+                staticVariable, fullImport, message, templateMixin:
         case Node.Kind.expression:
-        // The condition of a statement.
+        // A part of a statement, such as its condition or its name.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
-                null_, otherLiteral, string_, dollar, functionLiteral,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, is_, traits, basicType, obsoleteType,
-                qualified, pointer, typeof_, vector, lateName, mixedPart:
+                null_, floating_, string_, dollar, functionLiteral, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
+                pointer, functionType, parameterType, typeof_, vector, lateName,
+                mixedPart, parameter, plainName:
             break;
-        case parameter, plainName, typeKeyword, templateRecord, enumMember,
-                field, templateParameter, aliasAssign, namedArgument:
+        case typeKeyword, templateRecord, enumMember, successor, field,
+                templateParameter, aliasAssign, namedArgument:
             internalFailure(text(kind, " is not in a statement"));
     }
 }
@@ -266,7 +270,7 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
         return returnValue(
             reading,
             node,
-            converted(reading, operand, returned.get),
+            converted(reading, operand, returned.get, IsReturned.yes),
         );
     // `auto`: it gets the type of the function.
     auto value = expression(reading, operand);
@@ -382,7 +386,7 @@ private Value asReturned(Reading)(
     import snakebite.frontends.rules.expressions: implicitlyConverted;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
-    const isKept = value.type.isNumber && returned.isNumber
+    const isKept = value.type.isInteger && returned.isInteger
         && conversionOf(*reading.elaboration, value.type, returned)
             != Match.none;
     // D can give the function the type of the later value: the code before this

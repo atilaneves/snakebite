@@ -9,6 +9,10 @@
 //   of `elem.d` makes a temporary for such an expression. Another expression
 //   is read where the code uses it, which is after the other part (`cdeq`,
 //   `visitSlice`, `visitEqual`).
+// - An assignment `a op= b` whose target dmd promotes finds the place of `a`,
+//   reads its value and then runs `b`: see `readsTargetFirst`. The value of the
+//   assignment itself is the one at the place that `a` has after it, unless
+//   the place has an effect.
 // - The base of an index that has a check runs after the index, because the
 //   check comes first and has the length on its right (`visitIndex`).
 // - The right one of two structs that `memcmp` compares runs first
@@ -48,7 +52,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, DotParts, Node, OperandParts, Operator;
+    BasicType, DotParts, isFloating, Node, OperandParts, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -236,6 +240,37 @@ package Value withOwnPlace(Reading)(ref Reading reading, in Value value) {
 }
 
 
+// Whether `a op= b`, for the number `a` of the type `target` and a number of the
+// type `step`, reads `a` before `b` runs.
+package bool readsTargetFirst(
+    in Operator operator,
+    in BasicType target,
+    in BasicType step,
+) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.types: commonType, factsOf;
+    import snakebite.language.operators.floating: readsPromotedFirst;
+    import snakebite.language.operators.integral: readsPromotedIntegerFirst;
+
+    // dmd converts `b` to `bool` then.
+    if (target == BasicType.bool_)
+        return false;
+    const operation = commonType(target, step);
+    const targetSize = target.factsOf.size;
+    const operationSize = operation.factsOf.size;
+    return operation.isFloating
+        ? readsPromotedFirst(
+            /*crossesKind*/ !target.isFloating,
+            targetSize,
+            operationSize,
+        )
+        : readsPromotedIntegerFirst(
+            operator == Operator.divide || operator == Operator.modulo,
+            targetSize,
+            operationSize,
+        );
+}
+
+
 // Whether the code of the expression at `node` can change a variable.
 package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
     const node = unmixed(reading, written);
@@ -254,9 +289,9 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
         case dot:
             return partType(reading, node).isNull;
         // Nothing of these runs here.
-        case basicType, qualified, pointer, typeof_, vector, is_, traits,
-                functionLiteral, obsoleteType, integer, boolean, null_,
-                otherLiteral, string_, dollar:
+        case basicType, qualified, pointer, functionType, parameterType,
+                typeof_, vector, is_, traits, functionLiteral, obsoleteType,
+                integer, boolean, null_, floating_, string_, dollar:
             return false;
         // The parts of another expression say it for the expression.
         case slot, name, moduleScope, binary, unary, conditional, cast_,
@@ -265,10 +300,13 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, fullImport, message,
-                foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, staticVariable, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message, expansion,
                 templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
@@ -316,7 +354,7 @@ private bool canStop(Reading)(
                 /*invalid*/ false,
                 division,
             );
-        case integer, boolean, null_, otherLiteral, string_, dollar,
+        case integer, boolean, null_, floating_, string_, dollar,
                 basicType:
             return false;
         case binary, assign:
@@ -328,17 +366,20 @@ private bool canStop(Reading)(
         case dot:
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
-        case slot, name, lateName, moduleScope, instance, index, slice, call,
-                comma, functionLiteral, missing, arrayLiteral, is_, traits,
-                obsoleteType, qualified, pointer, typeof_, vector,
-                namedArgument:
+        case slot, name, moduleScope, instance, index, slice, call, comma,
+                functionLiteral, missing, arrayLiteral, is_, traits,
+                obsoleteType, qualified, pointer, functionType, parameterType,
+                typeof_, vector, namedArgument, lateName:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, fullImport, message,
-                foreachForm, alias_, enumConstant, enumType, enumMember,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, expansion,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, staticVariable, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message, expansion,
                 templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             return true;
@@ -397,10 +438,14 @@ private Nullable!Type partType(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const kind = reading.node(node).kind;
-    if (kind.isOwnName) {
+    if (isName(kind)) {
         const meaning = meaningOf(*elaboration, reading.source, node);
         if (meaning.isField)
             return Nullable!Type(elaboration.field(meaning.field).type);
+        if (meaning.isVariable)
+            return Nullable!Type(
+                elaboration.variableAt(meaning.variable).type,
+            );
         return meaning.isLocal
             ? Nullable!Type(elaboration.locals[meaning.local].type)
             : Nullable!Type.init;

@@ -8,10 +8,27 @@ import snakebite.frontends.syntax.representation: BasicType;
 import snakebite.native.value: TypeFacts;
 
 
-// The layout of a value of `type`. One of `void` has no bytes.
+// The layout of a value of `type`. One of `void` has no bytes. The rules ask it
+// for each value that code moves.
+pragma(inline, true)
 package(snakebite.frontends) TypeFacts factsOf(in BasicType type)
     @safe @nogc nothrow pure
 {
+    return factsOfEach[type];
+}
+
+
+private immutable TypeFacts[BasicType.max + 1] factsOfEach = () {
+    import std.traits: EnumMembers;
+
+    TypeFacts[BasicType.max + 1] result;
+    static foreach (type; EnumMembers!BasicType)
+        result[type] = computedFacts(type);
+    return result;
+}();
+
+
+private TypeFacts computedFacts(in BasicType type) @safe @nogc nothrow pure {
     TypeFacts integral(T)() {
         return TypeFacts(
             size: T.sizeof,

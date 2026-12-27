@@ -6,9 +6,11 @@ private:
 
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ImportIndex, ModuleIndex, Number, TemplateIndex, TextIndex;
+import snakebite.frontends.syntax.reals: RealBits;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
@@ -18,6 +20,11 @@ package(snakebite.frontends) alias InstanceIndex = Number!"instance";
 
 // The place of a function in `Elaboration`.
 package(snakebite.frontends) alias FunctionIndex = Number!"function";
+
+
+// The place in `Elaboration` of a variable that is not in the frame of a
+// function.
+package(snakebite.frontends) alias VariableIndex = Number!"variable";
 
 
 // The place of a field in `Elaboration.fields`. The fields of an aggregate
@@ -56,6 +63,11 @@ package(snakebite.frontends) struct Meaning {
         container,
         // A field of a struct or of a union, with no value that has it.
         field,
+        // A variable that is not in the frame of a function.
+        variable,
+        // As `runtime`, for an expression that D converts to an enum although
+        // it has another type: see `EnumTarget`. It has no address.
+        runtimeOfEnum,
         module_,
         // The start of the names of modules, such as `std`.
         package_,
@@ -127,6 +139,20 @@ package(snakebite.frontends) struct Meaning {
 
     package this(in LocalIndex local) @safe @nogc nothrow pure {
         this(Kind.local, local.value);
+    }
+
+    package this(in VariableIndex variable) @safe @nogc nothrow pure {
+        this(Kind.variable, variable.value);
+    }
+
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return kind == Kind.variable;
+    }
+
+    package VariableIndex variable() const @safe @nogc nothrow pure
+    in (isVariable)
+    {
+        return VariableIndex(index);
     }
 
     package static Meaning ofRuntime(in Type type, in bool hasAddress)
@@ -251,12 +277,21 @@ package(snakebite.frontends) struct Meaning {
 package struct TypedValue {
     package Type type;
     // The bits of an integer or a `bool`, as `normalised` gives them. For
-    // another type it is 0 and the value is the initial one of the type.
+    // another type they are what `bitsOf` gives, or 0 for the initial value of
+    // the type.
     package ulong bits;
 }
 
 
-// The bits of a constant of a type that is not an integer: the text of a string
+// Whether the constant of a floating point type with the bits `bits` is zero.
+// The last bit says it, and the other ones say which value it is, or that it is
+// the initial one, a NaN.
+package bool isZeroOfBits(in ulong bits) @safe @nogc nothrow pure {
+    return (bits & 1) != 0;
+}
+
+
+// The bits of a constant of a type that is not a number: the text of a string
 // constant, or 0 when it has no text and is the initial value of its type.
 package ulong bitsOf(in TextIndex text) @safe @nogc nothrow pure {
     return text.isNone ? 0 : ulong(text.value) + 1;
@@ -303,6 +338,10 @@ package struct Meanings {
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
+    // For the place of each text, up to the last one with `true`, whether a
+    // literal with a suffix, such as `"a"w`, gave it.
+    private bool[] _isOfSuffix;
+    private Table!RealBits _reals;
 
     // Such an object would not have the two values of `bool`.
     @disable this();
@@ -319,6 +358,7 @@ package struct Meanings {
         _packages = Table!PackageName(/*numExpected*/ 1);
         _sequences = Sequences!Meaning(numExpectedOthers);
         _texts = Sequences!char(numExpectedOthers);
+        _reals = Table!RealBits(numExpectedOthers);
         foreach (value; [false, true])
             ofValue(TypedValue(Type(BasicType.bool_), value));
     }
@@ -333,6 +373,27 @@ package struct Meanings {
         return _values[meaning.index];
     }
 
+    // An expression of `type` that D converts to `target`.
+    package Meaning ofRuntime(in Type type, in EnumTarget target) {
+        const both = TypedValue(type, target.number);
+        return Meaning(Meaning.Kind.runtimeOfEnum, _values.intern(both));
+    }
+
+    // The enum of an expression whose meaning is `meaning`, or none.
+    package EnumTarget enumTargetOf(in Meaning meaning) const @nogc {
+        return meaning.kind == Meaning.Kind.runtimeOfEnum
+            ? EnumTarget.ofNumber(cast(uint) _values[meaning.index].bits)
+            : EnumTarget.init;
+    }
+
+    // The type of an expression whose value is known only when the program
+    // runs.
+    package Type runtimeTypeOf(in Meaning meaning) const @nogc {
+        return meaning.isRuntime
+            ? meaning.runtimeType
+            : _values[meaning.index].type;
+    }
+
     package Meaning ofSymbol(in Symbol symbol) {
         return Meaning(Meaning.Kind.symbol, _symbols.intern(symbol));
     }
@@ -341,6 +402,24 @@ package struct Meanings {
     in (meaning.isSymbol)
     {
         return _symbols[meaning.index];
+    }
+
+    // The bits of a constant of a floating point type with the value `value`:
+    // see `isZeroOfBits`.
+    package ulong bitsOf(in RealBits value) {
+        // It is the initial value.
+        if (value == RealBits.of(real.nan))
+            return 0;
+        const index = ulong(_reals.intern(value));
+        const isZero = value.value == 0;
+        return (index + 1) << 1 | isZero;
+    }
+
+    // The value of a constant of a floating point type with the bits `bits`.
+    package real realOf(in ulong bits) const @nogc {
+        return bits == 0
+            ? real.nan
+            : _reals[cast(uint) ((bits >> 1) - 1)].value;
     }
 
     package Meaning ofPackage(in PackageName name) {
@@ -368,7 +447,23 @@ package struct Meanings {
 
     // The place of the text at `left` with the one at `right` after it.
     package TextIndex joined(in TextIndex left, in TextIndex right) {
-        return ofText(textAt(left) ~ textAt(right));
+        const both = ofText(textAt(left) ~ textAt(right));
+        if (canHaveSuffix(left) || canHaveSuffix(right))
+            addSuffix(both);
+        return both;
+    }
+
+    // A literal with a suffix has the text at `index`.
+    package void addSuffix(in TextIndex index) {
+        if (_isOfSuffix.length <= index.value)
+            _isOfSuffix.length = index.value + 1;
+        _isOfSuffix[index.value] = true;
+    }
+
+    // Whether a constant with the text at `index` can be the one of a literal
+    // with a suffix. Equal texts have one place, so it can also be another.
+    package bool canHaveSuffix(in TextIndex index) const @nogc {
+        return index.value < _isOfSuffix.length && _isOfSuffix[index.value];
     }
 
     // The sequence of `items`, none of which is a sequence.

@@ -60,6 +60,8 @@ public struct StatementExits {
     // `assert(0)`.
     public bool halts;
     public bool throws;
+    // To a label or a case. It says nothing of where control goes then.
+    public bool jumps;
 
     public void add(in StatementExits other) @safe @nogc nothrow pure {
         foreach (i, ref way; this.tupleof)
