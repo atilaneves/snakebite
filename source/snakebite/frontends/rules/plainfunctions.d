@@ -227,8 +227,11 @@ package bool isNewOverload(Lookup)(
             || scope_.template_(template_).block.isNone;
         if (isOnlyDeclared)
             continue;
-        // Two functions of a module cannot have one such symbol.
+        // Two functions of a module cannot have one such symbol, but D permits
+        // it when only one of them is `static` (`semantic2.d`).
         const isOneSymbol = set.instance.isNone
+            && scope_.template_(each).attributes.isStatic
+                == scope_.template_(template_).attributes.isStatic
             && hasPlainSymbol(scope_.template_(each).attributes.linkage)
             && hasPlainSymbol(scope_.template_(template_).attributes.linkage);
         if (isOneSymbol)
