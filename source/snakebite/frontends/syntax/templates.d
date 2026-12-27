@@ -260,20 +260,15 @@ private void addUse(
 
 
 // Adds the node of the `this` at the position, a parameter that the text does
-// not declare. A function literal and a mixin of statements use the one of the
-// function around them.
+// not declare. A function in a function uses the one of the function around it.
 package void addThis(ref Parser parser) @safe {
-    bool isPart(in TemplateIndex template_) {
-        const form = parser.template_(template_).form;
-        return form == Template.Form.literal
-            || form == Template.Form.mixedStatements;
-    }
-
+    const name = parser.templateNameOf(thisIdentifier);
     // `auto`: it goes out to the function.
     auto template_ = parser.templatePosition.template_;
-    while (!template_.isNone && isPart(template_))
+    while (!template_.isNone && !name.isNull
+            && parser.template_(template_).isFunction
+            && parser.template_(template_).level != name.get.level)
         template_ = parser.template_(template_).outer;
-    const name = parser.templateNameOf(thisIdentifier);
     const isInFunction = !template_.isNone && !name.isNull
         && parser.template_(template_).level == name.get.level;
     if (!isInFunction)

@@ -129,6 +129,9 @@ package(snakebite.frontends) struct DeclaredFunction {
     // Whether the frame starts with the context of the function: where what the
     // function around it has is. It is no parameter.
     package bool hasContext;
+    // Whether D makes it pure because the function around it is: see
+    // `isPureFromOutside`.
+    package bool isPureFromOutside;
     // How many times the program takes the address of the function, as dmd
     // counts them (`tookAddressOf`).
     package uint numAddresses;
@@ -214,7 +217,7 @@ package Meaning functionMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: hasFixedField;
     import snakebite.frontends.rules.attributes: hasValidAttributes;
-    import snakebite.frontends.rules.closures: isNested;
+    import snakebite.frontends.rules.closures: isNested, isPureFromOutside;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
@@ -254,7 +257,9 @@ package Meaning functionMeaning(Lookup)(
     const isCallableInSafe = attributes.safety == Safety.safe
         || attributes.safety == Safety.trusted;
     result.findings.safe = declaredFinding(isCallableInSafe);
-    result.findings.pure_ = declaredFinding(attributes.isPure);
+    result.isPureFromOutside = isPureFromOutside(elaboration, instance);
+    result.findings.pure_ =
+        declaredFinding(attributes.isPure || result.isPureFromOutside);
     result.findings.nothrow_ = declaredFinding(attributes.isNothrow);
     result.findings.nogc = declaredFinding(attributes.isNogc);
 
@@ -781,7 +786,7 @@ private void compile(Lookup)(
     const instance = elaboration.functionAt(index).instance;
     const scope_ = elaboration.scopeOf(instance).inCode;
     const template_ = elaboration.instance(instance).template_;
-    const attributes = scope_.template_(template_).attributes;
+    const attributes = attributesOf(elaboration, index);
     const start = scope_.template_(template_).calledWith;
     elaboration.checkStack(scope_, start);
     if (scope_.template_(template_).block.isNone)
@@ -843,7 +848,8 @@ private void compileWith(Lookup, Writer)(
             );
         return;
     }
-    if (!reading.findings.keeps(template_.attributes))
+    const attributes = attributesOf(elaboration, index);
+    if (!reading.findings.keeps(attributes))
         scope_.notImplemented(
             start,
             "a function whose attributes are not certain",
@@ -854,11 +860,24 @@ private void compileWith(Lookup, Writer)(
         // calls asks for it before the end of the body.
         if (function_.isAskedInProgress)
             reading.findings.addIncompleteCall;
-        function_.findings =
-            withPromises(reading.findings, template_.attributes);
+        function_.findings = withPromises(reading.findings, attributes);
     }
     static if (reading.hasCode)
         elaboration.complete(index, reading.writer);
+}
+
+
+// The attributes that the source or D gives the function `index`.
+package FunctionAttributes attributesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const function_ = elaboration.functionAt(index);
+    // Not `auto`, which is `const` here: it gets the one of D.
+    FunctionAttributes result =
+        elaboration.templateOf(function_.instance).attributes;
+    result.isPure = result.isPure || function_.isPureFromOutside;
+    return result;
 }
 
 
@@ -915,7 +934,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     reading.function_ = index;
     reading.returnsPlace = function_.returnsPlace;
     reading.findings.returnType = function_.findings.returnType;
-    reading.promises = reading.source.template_(template_).attributes;
+    reading.promises = attributesOf(*elaboration, index);
     reading.needsAttributes =
         reading.promises.hasPromise || isInferred(*elaboration, index);
     elaboration.demandBody(reading.source.module_, template_);
@@ -1411,6 +1430,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     // `auto`: the rules change it.
     auto reading = readingOf(elaboration, inner, NoCode.init);
+    reading.isInLiteral = true;
     reading.returnsPlace = attributes.isRef;
     reading.promises = attributes;
     // D infers those that the literal does not have.

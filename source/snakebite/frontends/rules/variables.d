@@ -367,7 +367,7 @@ package Value variableValue(Reading)(
     const variable = elaboration.variableAt(index);
     const basic = variable.type.basicOfValues;
     // D reads a string for its text only where it needs a constant.
-    const isText = !Reading.hasCode && reading.function_.isNone
+    const isText = !Reading.hasCode && !reading.isOfBody
         && isOfCharacters(elaboration.types, variable.type);
     const isKnown = variable.isFixed && (basic.isNumberOrVoid || isText)
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);

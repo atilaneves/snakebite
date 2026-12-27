@@ -248,6 +248,8 @@ package struct Reading(Lookup, Writer) {
     // The function whose body this reads, or none for an expression or a
     // function literal.
     package FunctionIndex function_;
+    // Whether this reads the body of a function literal.
+    package bool isInLiteral;
     // The body of that function, or none.
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
@@ -627,15 +629,17 @@ package struct Reading(Lookup, Writer) {
         return local.value >= firstOwn.value;
     }
 
+    // Whether this reads the body of a function or of a function literal, and
+    // not an expression that the program needs to compile.
+    package bool isOfBody() const @safe @nogc nothrow pure {
+        return isInLiteral || !function_.isNone;
+    }
+
     // Whether the source says that the function is `@safe`.
-    package bool isWrittenSafe() {
+    package bool isWrittenSafe() const @safe @nogc nothrow pure {
         import snakebite.frontends.syntax.representation: Safety;
 
-        if (function_.isNone)
-            return false;
-        const instance = elaboration.functionAt(function_).instance;
-        return elaboration.templateOf(instance).attributes.safety
-            == Safety.safe;
+        return isOfBody && promises.safety == Safety.safe;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,

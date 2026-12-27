@@ -1772,8 +1772,11 @@ private size_t writeCall(Reading)(
         const returnsPlace = function_.returnsPlace && !isVoid;
         const facts = returnsPlace ? TypeFacts.pointer : valueFacts;
         const window = reading.windowOf(function_.frame, facts);
+        // The context is the last one, for a callee that gets its arguments
+        // outside the window: one with a closure.
+        const numArguments = function_.numParameters + function_.hasContext;
         // `auto`: the loop sets them.
-        auto arguments = elaboration.arguments(function_.numParameters);
+        auto arguments = elaboration.arguments(numArguments);
         foreach (i, ref parameter; elaboration.parametersOf(function_)) {
             const value =
                 &elaboration.callArguments.items[firstCalled + i].value;
@@ -1821,6 +1824,8 @@ private size_t writeCall(Reading)(
             const around =
                 scopeAround(*elaboration, function_.instance);
             storeContext(reading, around, operand, node);
+            arguments[$ - 1] =
+                Arg(operand, CodeWriter.firstWord, size_t.sizeof);
         }
         // `auto`: the code that is written keeps it.
         auto site = CallSite.guest(function_.code, arguments, facts.size);

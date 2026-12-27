@@ -128,6 +128,36 @@ package bool isInFunction(Lookup)(
 }
 
 
+// Whether D makes the function `instance` pure because the one around it is
+// declared so (`funcDeclarationSemantic` in `funcsem.d`): the function is in
+// that one, or is of a struct whose values have a context for it.
+package bool isPureFromOutside(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
+    import snakebite.frontends.rules.functions: attributesOf;
+
+    // Most functions are directly in a module.
+    if (elaboration.instance(instance).outer.isNone)
+        return false;
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = instance;
+    do {
+        if (elaboration.templateOf(around).attributes.isStatic)
+            return false;
+        around = scopeAround(elaboration, around);
+    } while (!around.isNone && elaboration.templateOf(around).hasMembers);
+    if (around.isNone || isInTemplate(elaboration, instance))
+        return false;
+    const result = elaboration.instance(around).result;
+    // A rule reads such a function with the text of the literal around it.
+    return result.isFunction
+        ? attributesOf(elaboration, result.function_).isPure
+        : elaboration.promises.isPure;
+}
+
+
 // The function that has the locals of `instance`: a mixin has none of its own.
 private InstanceIndex functionOf(Lookup)(
     ref Elaboration!Lookup elaboration,
