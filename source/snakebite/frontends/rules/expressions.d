@@ -169,7 +169,7 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
 // Stops at the expression at `node` when no function can have its value.
 package void checkRunnable(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.layouts: missingFor;
@@ -187,7 +187,7 @@ package void checkRunnable(Reading)(
 // program cannot use as a whole yet.
 package void checkConstant(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex node,
 ) {
     if (Reading.hasCode && value.isText && !staysInPlace(reading, value.type))
@@ -639,7 +639,7 @@ private bool canHaveEnum(in Node item) @safe pure {
 // The value `value` as one of `type`, which is not `void`.
 package Value castTo(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in BasicType type,
 ) {
     import snakebite.language.operators.integral: integralCast;
@@ -691,7 +691,7 @@ package Value castTo(Reading)(
 
 // `value`, which is of an enum, as one of the type that the values of the enum
 // have.
-private Value withoutType(in Value value) @safe @nogc nothrow pure {
+private Value withoutType(in ref Value value) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.conversions: enumTargetAfterCast;
 
     // `auto`: it gets the enum.
@@ -705,7 +705,7 @@ private Value withoutType(in Value value) @safe @nogc nothrow pure {
 
 // The range of `value` after a cast to `type`.
 package imported!"snakebite.frontends.rules.ranges".Range castRange(
-    in Value value,
+    in ref Value value,
     in BasicType type,
 ) @safe @nogc nothrow pure {
     // `auto`: it can get `isExact`.
