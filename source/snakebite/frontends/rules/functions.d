@@ -604,14 +604,16 @@ package bool demandBody(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    // Most functions are not of a class.
-    if (elaboration.functionAt(index).hasObject) {
-        demandInherited(elaboration, index);
-        if (isWithoutBody(elaboration, elaboration.functionAt(index)))
-            return true;
-    }
     // `auto`: its state changes.
     auto function_ = &elaboration.functionAt(index);
+    // Most functions are not of a class.
+    if (function_.hasObject) {
+        demandInherited(elaboration, index);
+        // The rules can make other functions, which moves this one.
+        function_ = &elaboration.functionAt(index);
+        if (isWithoutBody(elaboration, *function_))
+            return true;
+    }
     if (function_.isCompiled)
         return true;
     const isUnread = function_.state == DeclaredFunction.State.unread;
@@ -650,8 +652,11 @@ package FunctionAttributes attributesOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredFunction function_,
 ) {
-    return function_.inherited
-        .with_(elaboration.templateOf(function_.instance).attributes);
+    const written = elaboration.templateOf(function_.instance).attributes;
+    // Only a function of a class gets attributes from another one.
+    return function_.hasObject
+        ? function_.inherited.with_(written)
+        : written;
 }
 
 

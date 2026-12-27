@@ -417,6 +417,7 @@ private void checkDefaults(Reading)(
 
 // The callee `meaning`, which the source at `node` names with no value before
 // it: a member of the struct that the source is in is called on `this`.
+pragma(inline, true)
 private Callee ofThis(Reading)(
     ref Reading reading,
     in Meaning meaning,

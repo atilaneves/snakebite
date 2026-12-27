@@ -459,6 +459,7 @@ package Nullable!bool staticCondition(Lookup)(
 // The truth of the `&&` or `||` at `node`, or null when it is not valid.
 // `operandTruth` gives the one of an operand. The operands of a chain, as in
 // `a && b && c`, are read in a loop, as `branchOnLeft` does.
+pragma(inline, true)
 private Nullable!bool logicalTruth(alias operandTruth, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
