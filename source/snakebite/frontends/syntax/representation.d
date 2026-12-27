@@ -161,6 +161,15 @@ package(snakebite.frontends) enum Operator : ubyte {
 }
 
 
+// The condition of a scope guard statement: how control leaves the scope when
+// its statement runs.
+package(snakebite.frontends) enum ScopeGuard : ubyte {
+    exit,
+    success,
+    failure,
+}
+
+
 // One item of the syntax. The nodes of a module are in prefix order: a parent
 // comes before its children, so a reader sees what it is in before it reads
 // it, and can go to the end of a parent in one step.
@@ -214,6 +223,8 @@ package(snakebite.frontends) struct Node {
         while_,          // `WhileParts`
         with_,           // `WithParts`; `memberSlot`: the first one that a
                          // declaration in the body can have
+        scopeGuard,      // statement; `guard`
+        tryFinally,      // `TryFinallyParts`
         do_,             // `DoParts`
         for_,            // `ForParts`
         switch_,         // `SwitchParts`
@@ -477,6 +488,19 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.bases, keyword, /*operand*/ 0);
     }
 
+    // A `scopeGuard` whose end is not known yet.
+    package static Node ofGuard(in ScopeGuard guard) @safe @nogc nothrow pure {
+        return Node(Kind.scopeGuard, guard, /*operand*/ 0);
+    }
+
+    // When the statement of the node runs.
+    package(snakebite.frontends) ScopeGuard guard() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.scopeGuard)
+    {
+        return cast(ScopeGuard) _small;
+    }
+
     // A parent whose end is not known yet.
     package static Node ofQualified(in Qualifiers qualifiers)
         @safe @nogc nothrow pure
@@ -581,7 +605,7 @@ package(snakebite.frontends) struct Node {
                     aggregate, bases, super_, new_, typeid_, field,
                     staticVariable, template_, templateParameter, aliasAssign,
                     staticIf, staticForeach, staticAssert, mixedPart, expansion,
-                    templateMixin:
+                    templateMixin, scopeGuard, tryFinally:
                 return true;
         }
     }
@@ -765,7 +789,8 @@ package(snakebite.frontends) struct Node {
                     typeid_, field, staticVariable, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, templateMixin, fileName, lineNumber:
+                    mixedPart, expansion, templateMixin, fileName, lineNumber,
+                    scopeGuard, tryFinally:
                 return false;
         }
     }
@@ -799,7 +824,7 @@ package(snakebite.frontends) struct Node {
                     gotoDefault, variableRecord, switch_, finalSwitch, case_,
                     caseRange, default_, gotoCase, label, foreach_,
                     parameterType, successor, staticVariable, expansion,
-                    templateMixin, fileName, lineNumber:
+                    templateMixin, fileName, lineNumber, scopeGuard, tryFinally:
                 return false;
         }
     }
@@ -849,7 +874,8 @@ package(snakebite.frontends) struct Node {
                     bases, super_, new_, typeid_, field, staticVariable,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, fullImport, message,
-                    lateName, expansion, templateMixin, fileName, lineNumber:
+                    lateName, expansion, templateMixin, fileName, lineNumber,
+                    scopeGuard, tryFinally:
                 return ConditionForm.other;
         }
     }
@@ -930,7 +956,7 @@ package(snakebite.frontends) struct Node {
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     fullImport, message, lateName, mixedPart, expansion,
                     templateMixin, super_, new_, typeid_, bases, fileName,
-                    lineNumber:
+                    lineNumber, scopeGuard, tryFinally:
                 return false;
         }
     }
@@ -1041,6 +1067,12 @@ package(snakebite.frontends) struct WithParts {
     // The value or the type whose members the names in the body can be.
     package(snakebite.frontends) NodeIndex subject;
     package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct TryFinallyParts {
+    package(snakebite.frontends) NodeIndex body_;
+    package(snakebite.frontends) NodeIndex finally_;
 }
 
 

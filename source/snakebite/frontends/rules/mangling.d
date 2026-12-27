@@ -597,8 +597,7 @@ private struct Mangler(Lookup) {
         // `dsymbolsem.d` of dmd).
         const isScope = isClassDestructor(function_)
             || (attributes.isScope && (!function_.hasThis
-            || hasPointers(_elaboration
-                .thisParameterOf(function_).type)));
+                || hasPointers(_elaboration.thisParameterOf(function_).type)));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn

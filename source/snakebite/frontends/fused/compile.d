@@ -209,6 +209,10 @@ private struct Compilation {
         return _arguments.take(numArguments);
     }
 
+    package(snakebite.frontends) auto throwableInfo() {
+        return _plans.throwableInfo;
+    }
+
     package(snakebite.frontends) auto planOf(
         in DruntimeHook hook,
     ) {

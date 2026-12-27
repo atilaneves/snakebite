@@ -9,14 +9,16 @@ private:
 
 
 import snakebite.frontends.rules.arrays: noteReturnedArray;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: IsReturned;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
-    addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
-    resultAtEnd, StoredValue;
+    construct, endExpression, isCopied, isDestroyed, resultAtEnd;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.unwinding:
+    endExit, Exit, leave, placeOfResult, returnsThroughGuard;
 import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, SlotUse;
@@ -192,12 +194,14 @@ private void readReturns(Reading)(
             );
             break;
         }
-        case compound, if_, while_, do_, for_, with_, staticIf:
+        case compound, if_, while_, do_, for_, foreach_, with_, switch_,
+                finalSwitch, case_, caseRange, default_, label, staticIf,
+                staticForeach, scopeGuard, tryFinally:
             foreach (child; reading.children(node))
                 readReturns(
                     reading,
                     child,
-                    canBeDropped || kind == staticIf,
+                    canBeDropped || kind == staticIf || kind == staticForeach,
                     returns,
                 );
             break;
@@ -207,24 +211,22 @@ private void readReturns(Reading)(
         // Nothing of these is a statement with another one in it.
         case missing, absent, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
-                template_, aggregate, staticAssert, staticForeach, foreachForm,
-                variableRecord, breakTo, continueTo, goto_, gotoDefault,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, staticVariable, fullImport, message,
-                templateMixin:
+                template_, aggregate, staticAssert, foreachForm, variableRecord,
+                breakTo, continueTo, goto_, gotoDefault, gotoCase,
+                staticVariable, fullImport, message, templateMixin:
         case Node.Kind.expression:
-        // The condition of a statement.
+        // A part of a statement, such as its condition or its name.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 null_, floating_, string_, dollar, functionLiteral, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
                 pointer, functionType, parameterType, typeof_, vector, super_,
-                new_, typeid_, lateName, mixedPart, fileName, lineNumber:
+                new_, typeid_, lateName, mixedPart, fileName, lineNumber,
+                parameter, plainName:
             break;
-        case parameter, plainName, typeKeyword, templateRecord, enumMember,
-                bases, successor, field, templateParameter, aliasAssign,
-                namedArgument:
+        case typeKeyword, templateRecord, enumMember, bases, successor, field,
+                templateParameter, aliasAssign, namedArgument:
             internalFailure(text(kind, " is not in a statement"));
     }
 }
@@ -300,8 +302,10 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 private void returnNothing(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
     reading.returnVoid;
+    endExit(reading);
 }
 
 
@@ -345,13 +349,26 @@ private void returnValue(Reading)(
         FullExpressionEnd.Position.returnOperand,
         reading.firstChild(node),
     );
+    const isArray = isStaticArray(reading, result.type);
+    if (returnsThroughGuard(reading)) {
+        const facts = reading.factsOf(result.type);
+        reading.store(result, placeOfResult(reading, facts));
+        // The return after the statements of the guards does not know what the
+        // value came from, and a run asks for that.
+        if (isArray)
+            stopNext(reading, node, StoppedOperation.guardedResult);
+        leave(reading, reading.firstLive, Exit.return_);
+        return;
+    }
     // The destructor of a variable can change what the value is a part of.
     const canChange = reading.numLives != reading.firstLive;
     const returned = canChange ? reading.owned(result) : result;
-    leave(reading, reading.firstLive);
-    if (isStaticArray(reading, returned.type))
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    if (isArray)
         noteReturnedArray(reading, returned, reading.firstChild(node));
     reading.returnValue(returned);
+    endExit(reading);
 }
 
 
@@ -402,17 +419,19 @@ private void returnInMemory(Reading)(
         ? resultAtEnd(reading, value, position, operandNode)
         : value;
     if (!isThere)
-        construct(reading, result, reading.returnPlace, node);
-    else
-        addEndOfResult(
-            reading,
-            StoredValue(value.type, reading.returnPlace, node),
-        );
+        reading.copyResult({
+            construct(reading, result, reading.returnPlace, node);
+        });
     endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
-    if (isStaticArray(reading, value.type))
+    const isArray = isStaticArray(reading, value.type);
+    if (isArray && returnsThroughGuard(reading))
+        stopNext(reading, node, StoppedOperation.guardedResult);
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
+    if (isArray)
         noteReturnedArray(reading, value, operandNode);
     reading.returnVoid;
+    endExit(reading);
 }
 
 
@@ -476,7 +495,16 @@ private void returnPlace(Reading)(
         reading.findings.safe = Finding.unknown;
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
-    leave(reading, reading.firstLive);
+    if (returnsThroughGuard(reading)) {
+        const place = placeOfResult(reading, TypeFacts.pointer);
+        reading.copyValue(place, address, TypeFacts.pointer.size);
+        stopNext(reading, node, StoppedOperation.guardedResult);
+        leave(reading, reading.firstLive, Exit.return_);
+        return;
+    }
+    if (!leave(reading, reading.firstLive, Exit.return_))
+        return;
     reading.noteReturned(value);
     reading.returnLast(address, TypeFacts.pointer.size);
+    endExit(reading);
 }

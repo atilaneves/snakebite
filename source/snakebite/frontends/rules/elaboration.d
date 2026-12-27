@@ -22,6 +22,7 @@ import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.reading: OpenCall;
 import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
@@ -36,6 +37,7 @@ import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
 import snakebite.frontends.rules.symbols: OutsideSymbol;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type, TypeTable;
+import snakebite.frontends.rules.unwinding: Unwinding;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.column: Column;
@@ -225,6 +227,7 @@ package(snakebite.frontends) struct Scope {
 //   `addressOfStorage(variable, own)`: the address of the storage of a
 //     variable, for which the program has the storage `own` or none;
 //   `arguments(numArguments)`: storage for the arguments of a call;
+//   `throwableInfo`: the class information of `Throwable`;
 //   `planOf(hook)`: how to call a hook of druntime;
 //   `planOf(signature, symbol, declaredBy)`: how to call the compiled function
 //     that the linker knows as `symbol`; `declaredBy` is for a message;
@@ -299,6 +302,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Column!Switch switches;
     package Column!Case cases;
     package Column!CaseJump caseJumps;
+    // Those that no function uses now.
+    private Column!(Unwinding*) _unwindings;
+    // The calls of functions that were not read at the call: see `OpenCall`.
+    package Column!OpenCall openCalls;
     // The `with` statements that the rules are reading, the innermost last.
     package Column!With withs;
 
@@ -429,6 +436,19 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.complete(this, _functions[index], writer);
     }
 
+    // The state for the exceptions of a function, with nothing in it.
+    package Unwinding* newUnwinding() @safe nothrow pure {
+        return _unwindings.length == 0
+            ? new Unwinding
+            : _unwindings.takeLast;
+    }
+
+    // Takes back one that nothing needs any more.
+    package void putBack(Unwinding* unwinding) @safe nothrow pure {
+        unwinding.clear;
+        _unwindings.put(unwinding);
+    }
+
     // Takes back a writer whose code nothing needs any more.
     package void putBack(Writer)(ref Writer writer) {
         _lookup.putBack(writer);
@@ -466,6 +486,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package auto arguments(in size_t numArguments) {
         return _lookup.arguments(numArguments);
+    }
+
+    // The class information of what each cleanup catches.
+    package auto throwableInfo() {
+        return _lookup.throwableInfo;
     }
 
     package auto planOf(in DruntimeHook hook) {
@@ -757,6 +782,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     ) const return @safe @nogc nothrow pure {
         const first = function_.firstParameter;
         return _parameters.items[first .. first + function_.numParameters];
+    }
+
+    // The parameter `this` of `function_`, which has one.
+    package DeclaredFunction.Parameter thisParameterOf(
+        in DeclaredFunction function_,
+    ) const @safe @nogc nothrow pure
+    in (function_.hasThis)
+    {
+        return _parameters.items[function_.firstParameter];
     }
 
     package DefaultIndex addDefault(in Value value) @safe nothrow pure {

@@ -176,6 +176,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     pointerCall,
     moduleVariable,
     floating,
+    guardedResult,
     druntimeFunction,
     typeInformation,
 }
@@ -229,6 +230,9 @@ package(snakebite.frontends) void stopAt(
             case floating:
                 return "a floating point number at compile time that its type"
                     ~ " can round";
+            case guardedResult:
+                return "this result of a `return` through a scope guard at"
+                    ~ " compile time";
             case druntimeFunction:
                 return "a `new`, an array literal, an append or a new length"
                     ~ " of an array at compile time";

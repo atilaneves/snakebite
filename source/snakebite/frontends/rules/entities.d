@@ -178,7 +178,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, fullImport, message,
-                expansion, templateMixin:
+                expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -995,7 +995,7 @@ package bool isOfVariable(Reading)(
                 enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, expansion, templateMixin,
-                bases:
+                bases, scopeGuard, tryFinally:
         case Node.Kind.expression:
             return false;
     }
@@ -1823,7 +1823,8 @@ private Value elementOf(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.expressions: lastOperand;
-    import snakebite.frontends.rules.order: Division, heldBefore;
+    import snakebite.frontends.rules.order:
+        canBeSeen, Division, heldBefore;
     import snakebite.frontends.rules.pointers: isPointer, moved;
 
     if (!isPointer(reading, base)) {
@@ -1833,14 +1834,23 @@ private Value elementOf(Reading)(
         if (isSharedRead(base) && base.access == Access.direct
                 && !isSliceValue(reading, base))
             reading.addHidden;
+        const parts = reading.parts!IndexParts(node);
+        const isLiteral =
+            reading.node(parts.base).kind == Node.Kind.arrayLiteral;
+        // The form of the index decides which of the two dmd evaluates first.
+        const isOrderOpen = isLiteral && canBeSeen(reading, parts.base)
+            && canBeSeen(reading, parts.index);
+        if (isOrderOpen)
+            reading.notImplemented(
+                node,
+                "an array literal and an index that both have an effect",
+            );
         const operands = isSeen
             ? elementOperandsInOrder(reading, base, node, start)
             : elementOperands(reading, base, node, start);
         // dmd puts the element in the place of the expression before it
         // converts the value.
-        const baseNode = reading.parts!IndexParts(node).base;
-        if (!reading.isInvalid && operands.index.isConstant
-                && reading.node(baseNode).kind == Node.Kind.arrayLiteral)
+        if (!reading.isInvalid && operands.index.isConstant && isLiteral)
             reading.notImplemented(node, "an element of an array literal");
         return reading.isInvalid
             ? Value.init

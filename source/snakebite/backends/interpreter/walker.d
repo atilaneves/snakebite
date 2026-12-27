@@ -249,7 +249,8 @@ import snakebite.language.operators.comparison:
 import snakebite.language.control.condition: IfPlan, LogicalPlan;
 import snakebite.language.control.transfer: ControlFlowState,
     ScopeFrame, ScopePaths, scopePathsOf;
-import snakebite.language.control.unwinding: CatchPlan, catchPlanOf;
+import snakebite.language.control.unwinding:
+    CatchPlan, catchPlanOf, runsCleanups;
 import snakebite.ffi.names: Linked;
 import snakebite.language.storage.lifetime: AggregateInitPlan;
 import snakebite.failure.unwind:
@@ -429,11 +430,12 @@ private struct TryCatchPlan {
 
 // What a `try`/`finally` statement does whatever its body runs: the scope a
 // throw reaches, and whether the `finally` body runs when the body falls
-// through or leaves with a jump other than a `goto`.
+// through, leaves with a jump other than a `goto`, or throws.
 package struct FinallyPlan {
     private ExceptionCandidate[] candidates;
     private bool fallThroughRuns;
     private bool transferRuns;
+    private bool throwRuns;
 }
 
 // Whether a `finally` body runs depends on the statement, how control
@@ -715,10 +717,14 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             Cache!(StaticChainKey, Hop[])(&shared_.staticChains);
         _catchTypes = Cache!(Catch, TypeInfo_Class)(&shared_.catchTypes);
         _frames = FrameStack(defaultFrameCapacity);
-        _temporaries = TemporaryLifetime(&destroyTemporary);
+        _temporaries = TemporaryLifetime(&destroyTemporary, &endsTemporaries);
         // The first touch of this thread's thread-local table allocates,
         // and a destructor that the GC finalizer runs cannot.
         _nativeData.tlsSlots;
+    }
+
+    extern(D) private bool endsTemporaries(Expression root) {
+        return _shared.facts.endsTemporaries(_function, root);
     }
 
     // Runs `function_` against a fresh top-level frame, mirroring the
@@ -2216,6 +2222,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         _shared.facts.prepareType(function_.type.nextOf);
         if (function_.fbody !is null) {
             scout.scopePaths = scopesOf(function_);
+            scout.function_ = function_;
             function_.fbody.accept(scout);
         }
     }
@@ -2606,6 +2613,12 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         return _shared.tryCatchPlans.insert(statement, plan);
     }
 
+    // The function that an analysis is for: the one that the preparation
+    // reads, or else the running one.
+    extern(D) private FuncDeclaration plannedFunction() {
+        return _preparing is null ? _function : _preparing;
+    }
+
     extern(D) package FinallyPlan* finallyPlanOf(
         TryFinallyStatement statement,
     ) {
@@ -2628,6 +2641,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         plan.transferRuns = runsFinally(
             FinallyKey(statementKey, null, FinallyKey.Exit.transfer),
             statement);
+        plan.throwRuns = runsCleanups(plannedFunction);
         return _shared.finallyPlans.insert(statement, plan);
     }
 
@@ -2694,7 +2708,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         import snakebite.language.control.unwinding: unwindPlanOf;
 
         // The unwind planner takes mutable ScopeFrame arrays from dmd.
-        auto scopes = scopesOf(_preparing is null ? _function : _preparing);
+        auto scopes = scopesOf(plannedFunction);
         auto source = scopes.through(statement);
         ScopeFrame[] destination;
         final switch (key.exit) with (FinallyKey.Exit) {
@@ -2780,10 +2794,16 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         TreeFlow flow;
         Throwable pendingException;
         bool runFinalizer;
+        // Whether an exception passes with no cleanup.
+        bool isPassed;
         auto running = RunningCall(this);
         try
             flow = body_();
         catch (GuestException exception) {
+            if (!plan.throwRuns) {
+                isPassed = true;
+                throw exception;
+            }
             pendingException = exception.take;
             const unwind = exceptionPlan(pendingException.classinfo);
             assert(unwind.finalizers.length != 0);
@@ -2792,7 +2812,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         } finally {
             _activeExceptionScopes.pop;
             scopeActive = false;
-            if (pendingException is null)
+            if (pendingException is null && !isPassed)
                 runFinalizer = runsFinally(statement, plan, flow);
             if (runFinalizer && !_halted) {
                 running.restore(this);
@@ -6152,7 +6172,6 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     // `visit(AssertExp)` above: halt, abort through the C runtime, or throw
     // to the guest.
     private void failAssertion(AssertExp expression) {
-        import core.exception: AssertError;
         import snakebite.language.checks:
             assertFailureOf, assertPlanOf, cAssertCallOf, cAssertionOf;
         import std.string: toStringz;
@@ -6177,14 +6196,24 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
                 break;
         }
 
-        // What D does here is throw an `AssertError` the guest can catch.
-        // Keep it inside an interpreter-owned wrapper so a guest catch does
-        // not also catch the interpreter's own unsupported-node failures.
         const message = failure.messageExpression is null
             ? failure.message
             : evaluateMessage(failure.messageExpression);
-        throw GuestException.make(
-            new AssertError(message, failure.file, failure.line));
+        reportAssertion(message, failure.file, failure.line);
+    }
+
+    // Druntime reports the failed assertion, as it does for compiled D: its
+    // `AssertError` is one object for each thread, so a second failure changes
+    // the message of the first one.
+    extern(D) private void reportAssertion(
+        string message, string file, size_t line,
+    ) {
+        import core.exception: onAssertErrorMsg;
+
+        try
+            onAssertErrorMsg(file, line, message);
+        catch (Throwable thrown)
+            rethrowFromNative(thrown);
     }
 
     // The message of a failed assertion is an expression that runs only
@@ -6208,9 +6237,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
     extern(D) protected override void visitCtfeBlockError(
         string message, string file, size_t line,
     ) {
-        import core.exception: AssertError;
-
-        throw GuestException.make(new AssertError(message, file, line));
+        reportAssertion(message, file, line);
     }
 
     // dmd makes one for a `switch` default under `-release` or
@@ -7674,7 +7701,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             return recent.plan;
 
         // Preparation supplies its caller; execution supplies the active one.
-        auto caller = _preparing is null ? _function : _preparing;
+        auto caller = plannedFunction;
         const plan = _shared.facts.contextOf(expression, caller, callee);
         *recent = CalleeContextSlot(key, plan);
         return plan;

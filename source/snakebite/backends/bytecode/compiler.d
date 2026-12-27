@@ -16,7 +16,7 @@ import object: TypeInfo_Class;
 import snakebite.native.signature: Shape;
 import snakebite.native.staticstore: Placed;
 import snakebite.backends.bytecode.emitted: ColdRange, finish,
-    FinishPlan, PendingExceptionHandler, pointerFactsOf = pointerFacts;
+    FinishPlan, pointerFactsOf = pointerFacts;
 import snakebite.backends.bytecode.inlining: appendInlined, InlineBody;
 import snakebite.backends.bytecode.program: Module, Program;
 import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler,
@@ -33,10 +33,11 @@ import snakebite.language.control.cases:
     SwitchPlan, switchPlan, gotoCaseTarget, gotoDefaultTarget;
 import snakebite.language.traversal.fullexpression:
     FullExpressionScope;
+import snakebite.language.control.protection: CodeRange, eachOutside;
 import snakebite.language.control.transfer:
     ScopeFrame, ScopePaths, labelTargetOf, scopePathsOf;
 import snakebite.language.control.unwinding:
-    UnwindPlan, catchPlanOf, unwindPlanOf;
+    UnwindPlan, catchPlanOf, endsTemporaries, runsCleanups, unwindPlanOf;
 import snakebite.language.checks:
     AssertFailure, BoundsCheck, CAssertCall, hookOf;
 import snakebite.language.call.druntimehook: DruntimeHook, planOf;
@@ -961,10 +962,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         opFloatToBool, opFloatWidthCast, opFrameAddress,
         opGreaterOrEqualUnsigned, opGreaterThanUnsigned, opLessOrEqualUnsigned,
         opLessThanUnsigned, opLoadBitfield, opLoadIndirect, opMultiply,
-        opNegate, opNotEqual, opRangeEnd, opTemporaryArm, opTemporaryArmAddress,
+        opNegate, opNotEqual, opTemporaryArm, opTemporaryArmAddress,
         opTemporaryBegin, opTemporaryEnd, opTemporaryRegister,
         opTemporarySuspend, opStaticAddress, opStaticLoad, opStaticStore,
-        opStoreBitfield, opStoreIndirect, opSubtract, opThrow, opZero,
+        opStoreBitfield, opStoreIndirect, opSubtract, opZero,
         opTlsAddress, opTlsLoad, opTlsStore;
     import snakebite.language.checks: FailurePlan;
     import snakebite.frontend.typefacts: integerValue;
@@ -1105,33 +1106,26 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     // `finallyDepthAtStart` is smaller than the hole's own index then, so
     // the hole is left untouched and that `catch` keeps protecting it, the
     // same as a real stack unwind reaching it once the `finally` is done.
-    private struct ProtectedRange {
-        size_t start;
-        size_t end;
-    }
-    private ProtectedRange[] protectedRanges(
-        size_t bodyStart, size_t bodyEnd, size_t finallyDepthAtStart,
+    private CodeRange[] protectedRanges(
+        in size_t bodyStart,
+        in size_t bodyEnd,
+        in size_t finallyDepthAtStart,
     ) {
-        import std.algorithm: filter, sort;
+        import std.algorithm: filter, map, sort;
         import std.array: array;
 
+        // `auto`: the sort moves them.
         auto holes = _finallyHoles
             .filter!(hole =>
                 hole.finallyIndex < finallyDepthAtStart &&
                 hole.start >= bodyStart && hole.end <= bodyEnd)
-            .array;
-        sort!((a, b) => a.start < b.start)(holes);
+            .map!(hole => CodeRange(hole.start, hole.end))
+            .array
+            .sort!((a, b) => a.first < b.first);
 
-        ProtectedRange[] ranges;
-        size_t cursor = bodyStart;
-        foreach (hole; holes) {
-            if (hole.start > cursor)
-                ranges ~= ProtectedRange(cursor, hole.start);
-            if (hole.end > cursor)
-                cursor = hole.end;
-        }
-        if (cursor < bodyEnd)
-            ranges ~= ProtectedRange(cursor, bodyEnd);
+        CodeRange[] ranges;
+        CodeRange(bodyStart, bodyEnd)
+            .eachOutside(holes, (in CodeRange part) { ranges ~= part; });
         return ranges;
     }
 
@@ -1268,29 +1262,15 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         );
         const finished = _code.finish!(() => selfSite)(plan);
 
-        ExceptionHandler[] exceptionHandlers;
-        foreach (pending; _code.exceptionHandlers) {
-            ExceptionHandler handler;
-            // The word of the class information, or of its name, which the
-            // record of the handler names (below).
-            handler.type = cast(TypeInfo_Class) cast(void*) pending._type.word;
-            handler.catchOffset = pending._catchOffset;
-            handler.bodyStartIndex = pending._bodyStart;
-            handler.bodyEndIndex = pending._bodyEnd;
-            handler.handlerIndex = pending._handler;
-            handler.cleanupEndIndex = pending._cleanupEnd;
-            exceptionHandlers ~= handler;
-        }
-
         if (_bytecode.compiledProgram.recordsAddresses)
             foreach (index, ref site; _code.callSites)
                 recordRelocs(_code.relocs, index, site);
-        foreach (index, ref handler; exceptionHandlers) {
-            const type = _bytecode._staticWorld.data.addressOfData(
-                _code.exceptionHandlers[index]._type).target;
-            if (_code.recordsAddress(type))
-                recordRelocs(_code.relocs, index, handler, type);
-        }
+        // `auto`: the function keeps them.
+        auto exceptionHandlers = _code.putHandlers(
+            new ExceptionHandler[_code.numHandlers],
+            (in CodeWriter.ThrownClass type) =>
+                _bytecode._staticWorld.data.addressOfData(type).target,
+        );
 
         ClosureSlot[] closureSlots;
         if (_closureOffset != size_t.max)
@@ -1614,9 +1594,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
                 ? size_t.max
                 : _layout.offsetOf(catch_.var);
             foreach (range; protectedRanges(bodyStart, bodyEnd, finallyDepthAtStart))
-                _code.exceptionHandlers ~= PendingExceptionHandler(
-                    clause.type, range.start, range.end, handler, catchOffset,
-                );
+                _code.addCatch(clause.type, range, handler, catchOffset);
 
             _finished = false;
             // The VM stores the exception into the frame slot; a captured
@@ -1659,15 +1637,16 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         compileFinallyBody(statement.finalbody);
         const cleanupFinished = _finished;
         const cleanupEnd = _code.instructions.length;
-        emit(&opRangeEnd, 0, 0, 0);
-        foreach (range; protectedRanges(bodyStart, bodyEnd, finallyDepth))
-            _code.exceptionHandlers ~= PendingExceptionHandler(
-                _bytecode._staticWorld.types.throwableInfo,
-                range.start, range.end,
-                handler,
-                size_t.max, cleanupEnd,
-            );
         _finished = bodyFinished || cleanupFinished;
+        if (!runsCleanups(_function))
+            return;
+        _code.endRange;
+        foreach (range; protectedRanges(bodyStart, bodyEnd, finallyDepth))
+            _code.addCleanup(
+                _bytecode._staticWorld.types.throwableInfo,
+                range,
+                CodeRange(handler, cleanupEnd),
+            );
     }
 
     protected override void visitReturnOperand(
@@ -1751,7 +1730,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             emit(&opLoadIndirect, thrown, offset, pointerFacts.size);
             offset = thrown;
         }
-        emit(&opThrow, offset, 0, 0, 0);
+        _code.throwObject(offset);
         auto range = _openCold[$ - 1];
         _openCold.length--;
         range.end = _code.instructions.length;
@@ -2729,31 +2708,38 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
             evaluated = true;
         }, {
             if (evaluated)
-                endLifetime(marker, firstTemporary);
+                endLifetime(root, marker, firstTemporary);
         });
     }
 
-    private void endLifetime(in size_t marker, in size_t firstTemporary) {
+    private void endLifetime(
+        Expression root,
+        in size_t marker,
+        in size_t firstTemporary,
+    ) {
         if (_temporaries.length == firstTemporary)
             return;
 
         const slot = reserveTemp(pointerFacts);
         _code.instructions[marker] = Instruction(&opTemporaryBegin, slot, 0, 0);
-        finishLifetime(slot, firstTemporary);
+        finishLifetime(slot, firstTemporary, endsTemporaries(_function, root));
     }
 
     private void finishLifetime(
         in size_t marker,
         in size_t firstTemporary,
+        in bool cleansOnThrow,
     ) {
         const jump = _code.jump;
         foreach_reverse (temporary; _temporaries[firstTemporary .. $]) {
+            _code.callSites[temporary.site].cleansOnThrow = cleansOnThrow;
+            _code.callSites[temporary.site].expression = marker;
             _code.callSites[temporary.site].cleanupStartIndex = _code.instructions.length;
             _emittingCleanup = true;
             compileEffect(temporary.destructor);
             _emittingCleanup = false;
             _code.callSites[temporary.site].cleanupEndIndex = _code.instructions.length;
-            emit(&opRangeEnd, 0, 0, 0);
+            _code.endRange;
         }
         _temporaries.length = firstTemporary;
         _temporaries.assumeSafeAppend;

@@ -238,19 +238,26 @@ package bool canBeCovariant(Lookup)(
     in TemplateIndex one,
     in TemplateIndex other,
 ) {
+    import snakebite.frontends.rules.constructors: isConstructor;
     import snakebite.frontends.rules.requests: plainFunction;
     import snakebite.frontends.rules.typetable: TypeTable;
     import std.algorithm.comparison: equal;
+
+    // `this` is the first parameter.
+    enum numOfThis = 1;
 
     const node = scope_.template_(one).calledWith;
     const own = plainFunction(elaboration, scope_, node, set, one);
     const second = plainFunction(elaboration, scope_, node, set, other);
     if (!own.isFunction || !second.isFunction)
         return false;
+    // Two constructors that both match differ in `this` only by an `inout`,
+    // which makes neither type covariant.
+    const numSkipped = isConstructor(scope_, one) ? numOfThis : 0;
     const owns = elaboration.parametersOf(
-        elaboration.functionAt(own.function_));
+        elaboration.functionAt(own.function_))[numSkipped .. $];
     const others = elaboration.parametersOf(
-        elaboration.functionAt(second.function_));
+        elaboration.functionAt(second.function_))[numSkipped .. $];
     if (equal!((a, b) => a.type == b.type)(owns, others))
         return false;
     return equal!((a, b) {

@@ -801,7 +801,7 @@ private bool isValidNow(Lookup)(
                 super_, new_, typeid_, successor, field, templateParameter,
                 aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                 fullImport, message, lateName, mixedPart, expansion, fileName,
-                lineNumber:
+                lineNumber, scopeGuard, tryFinally:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
