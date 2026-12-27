@@ -538,7 +538,7 @@ private Nullable!Value constantOf(Reading)(
         const element = isLeftWhole ? right : first;
         const whole = isLeftWhole ? first : right;
         return isWhole && element.isConstant && element.isInteger
-            ? ofElement(reading, whole, element, joining).nullable
+            ? ofElement(reading, node, whole, element, joining).nullable
             : Nullable!Value.init;
     }
     if (!isLeftWhole || !isRightWhole)
@@ -577,10 +577,11 @@ private bool isConstantArray(Reading)(ref Reading reading, in Value value) {
 }
 
 
-// The constant that `whole` and the constant `element` give. `whole` is a
-// constant array.
+// The constant that the `~` at `node` gives of `whole`, a constant array, and the
+// constant `element`.
 private Value ofElement(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in Value whole,
     in Value element,
     in Joining joining,
@@ -591,9 +592,13 @@ private Value ofElement(Reading)(
     const size = reading.factsOf(next).size;
     const own = elaboration.ofText(bytesOf(element.constant)[0 .. size]);
     if (!whole.isText) {
-        // D makes a string of a character, and an array literal of a number.
-        const value = Value.ofText(own, joining._type);
-        return isCharacter(next) ? value.withKeptType : value;
+        // D makes an array literal of a number, and can then convert it.
+        if (!isCharacter(next))
+            reading.notImplemented(
+                node,
+                "a `~` of a constant `null` and an element",
+            );
+        return Value.ofText(own, joining._type).withKeptType;
     }
     const isAfter = joining._right == next;
     const text = isAfter
