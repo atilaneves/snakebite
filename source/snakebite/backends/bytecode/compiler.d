@@ -948,7 +948,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         VectorArrayExp, VectorExp, WithStatement, XorExp;
     import snakebite.backends.bytecode.vm:
         Arg, AssertSite, CallSite, ClosureSlot, castSizeWithSignedness,
-        discardResult, indirectStorage, ExceptionHandler, Function, Instruction,
+        discardResult, indirectStorage, Function, Instruction,
         recordRelocs, opAdd3, opMultiply3, CheckedAccess, opIndexPointer,
         opIndexSlice, opIndexStatic, checkedIndexHandler, CompareKind,
         Comparison, decodesIndirect, RegisterFamily, registerFamily,

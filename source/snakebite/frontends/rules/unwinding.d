@@ -87,6 +87,11 @@ private struct Handler {
     private size_t code;
     private size_t codeEnd;
     private size_t exception;
+
+    private bool hasCode() const @safe @nogc nothrow pure {
+        // The first instruction is never the code of a handler.
+        return code != 0;
+    }
 }
 
 
@@ -200,7 +205,8 @@ package struct Unwinding {
             handler.first = moved(handler.first);
             handler.end = handler.first + numInstructions;
             // An expression has the code of a handler in the same part.
-            handler.code = handler.first + toCode;
+            if (handler.hasCode)
+                handler.code = handler.first + toCode;
         }
     }
 }
@@ -221,8 +227,8 @@ package bool returnsThroughGuard(Reading)(ref Reading reading) {
 // Control goes out of each scope whose values to end have the numbers from
 // `first` on, in the way `exit`: the code ends them, the last one first. They
 // stay for the code after it. False when a guard takes control: the code after
-// its statement then does the rest. If not, the caller writes the jump or the
-// return, and then calls `endExit`.
+// its statement then does the rest, and when the program is not valid. If not,
+// the caller writes the jump or the return, and then calls `endExit`.
 pragma(inline, true)
 package bool leave(Reading)(ref Reading reading, in uint first, in Exit exit) {
     // Most exits have nothing to end.
@@ -237,7 +243,7 @@ private bool endValues(Reading)(
 ) {
     foreach_reverse (i; first .. reading.numLives) {
         if (reading.isInvalid)
-            return true;
+            return false;
         const live = reading.live(i);
         if (live.state == Live.State.moved)
             continue;
@@ -255,7 +261,7 @@ private bool endValues(Reading)(
                 return false;
         }
     }
-    return true;
+    return !reading.isInvalid;
 }
 
 
@@ -515,9 +521,7 @@ private void writeEach(Reading)(ref Reading reading, in size_t first) {
     foreach (i; first .. reading.unwinding.numHandlers) {
         // `auto`: it gets its code. No end of a value adds another handler.
         auto handler = &reading.unwinding._handlers[i];
-        // The first instruction is never the code of a handler.
-        const isWritten = handler.code != 0;
-        if (isWritten)
+        if (handler.hasCode)
             continue;
         if (i != first) {
             const before = reading.unwinding._handlers[i - 1];
