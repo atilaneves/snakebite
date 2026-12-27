@@ -192,6 +192,7 @@ package Meaning functionMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
     import snakebite.native.value: TypeFacts;
 
     const scope_ = elaboration.scopeOf(instance);
@@ -209,6 +210,15 @@ package Meaning functionMeaning(Lookup)(
         return Meaning.invalid;
     if (!hasPermittedParameters(template_))
         return Meaning.invalid;
+    // D calls it also on a value that is not `shared`.
+    const isDestructor = !template_.name.isNone
+        && scope_.identifierOf(template_.name)
+            == Identifiers.WellKnown.__dtor_;
+    if (isDestructor && (attributes.qualifiers & Qualifiers.shared_))
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a destructor that is `shared`",
+        );
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
