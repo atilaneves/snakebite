@@ -375,7 +375,7 @@ private bool hasPermittedParameters(
 
 // Whether a function can give a value of `type` to an `out` parameter: first it
 // gets the initial value.
-private bool canBeOut(Lookup)(
+package bool canBeOut(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {

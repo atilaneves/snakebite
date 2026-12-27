@@ -370,7 +370,8 @@ private enum Place {
 
 // The attributes and the qualifiers at the position, of a function or a field
 // of a struct. False when there is one that this frontend does not have.
-// `visibility` gets the one among them, if any, and D starts a new declaration
+// `visibility` gets the one among them, if any. D starts a new declaration
+// after a visibility, a linkage and the like, so that a name alone cannot come
 // after it: `start` gets the byte of that declaration.
 package bool readAttributesOfMember(
     ref Parser parser,
@@ -389,9 +390,14 @@ package bool readAttributesOfMember(
         else if (parser.token == Token.Kind.at_
                 && !isNamedAttribute(parser.peek))
             return false;
-        else if (readAttribute(parser, attributes, seen, Place.before)
-                == Attribute.none)
-            return true;
+        else {
+            const read =
+                readAttribute(parser, attributes, seen, Place.before);
+            if (read == Attribute.none)
+                return true;
+            if (read == Attribute.notInPlaceOfType)
+                start = parser.token.start;
+        }
     }
 }
 

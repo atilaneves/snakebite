@@ -364,6 +364,9 @@ private enum dependsOnValue =
 
 private enum twoMatches = "the choice between two functions that both match";
 
+private enum choiceWithOut =
+    "the choice of a function with this `out` parameter";
+
 
 // Says which of the functions `function_` and `other`, which match the call as
 // well, D prefers: more than zero for `function_`, less for `other`. That is
@@ -655,10 +658,12 @@ private Nullable!Matches matchedCall(Lookup)(
 ) {
     import snakebite.frontends.rules.arguments: deducedMatch, defaultMatch;
     import snakebite.frontends.rules.calls: matchOf;
-    import snakebite.frontends.rules.deduction: deducedArgument, isAlias;
+    import snakebite.frontends.rules.deduction:
+        deducedArgument, isAlias, withoutQualifiers;
     import snakebite.frontends.rules.elaboration: Local;
+    import snakebite.frontends.rules.functions: canBeOut;
     import snakebite.frontends.syntax.representation:
-        ParameterParts, Template, TemplateParameterParts;
+        ParameterParts, Qualifiers, Template, TemplateParameterParts;
     import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.rules.compiletime: typeAt;
 
@@ -730,14 +735,18 @@ private Nullable!Matches matchedCall(Lookup)(
             const passedAs = scope_.node(node).passedAs;
             const isRef = passedAs.isRefFor(argument.hasAddress);
             isDeduced |= passedAs.isAuto;
-            const isRefused = isRef && !argument.hasAddress;
+            const isOut = scope_.storageOf(node).isOut;
+            enum fixed =
+                Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
+            const isRefused = isRef && (!argument.hasAddress
+                || (isOut && (argument.runtimeType.qualifiers & fixed)));
             if (isGiven && isRefused)
                 return typeAt(elaboration, scope_, parts.type).isNull
                     ? Nullable!Matches.init
                     : Matches.none.nullable;
             if (isGiven)
                 continue;
-            const isRefOnly = isRef && !scope_.storageOf(node).isOut;
+            const isRefOnly = isRef && !isOut;
             if (!isRefOnly && isAlias(parameters, parts.type))
                 return Matches.none.nullable;
             const hasKnown = parameters.areKnownIn(elaboration, parts.type);
@@ -753,6 +762,11 @@ private Nullable!Matches matchedCall(Lookup)(
                     parts.type,
                     "a parameter of a template that gets two types",
                 );
+            // dmd can refuse the program for it, also when another one matches.
+            const isFixedOut = isOut && !isRefused && hasOthers
+                && (withoutQualifiers(scope_, parts.type).qualifiers & fixed);
+            if (isFixedOut)
+                scope_.notImplemented(node, choiceWithOut);
             // dmd reads the type before it looks at the argument.
             if (match == Match.none || isRefused)
                 return Matches.none.nullable;
@@ -835,6 +849,12 @@ private Nullable!Matches matchedCall(Lookup)(
         }
         const number = numDone++;
         const passedAs = scope_.node(node).passedAs;
+        // dmd can refuse the program for it, also when another one matches.
+        const isUnknown = hasOthers && scope_.storageOf(node).isOut
+            && template_.form == Template.Form.functionTemplate
+            && !canBeOut(elaboration, type.get);
+        if (isUnknown)
+            scope_.notImplemented(node, choiceWithOut);
         const isGiven = number < arguments.numCalled.get(0);
         const isRef = passedAs.isRefFor(
             isGiven && arguments.calledAt(elaboration, number).hasAddress,
