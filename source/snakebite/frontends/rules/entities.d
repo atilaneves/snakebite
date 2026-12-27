@@ -443,7 +443,24 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // dmd permits the address of a field and of an element in `@safe` code.
     if (isVariable(reading, operandNode))
         reading.findings.safe = Finding.broken;
-    return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+    // `auto`: `isOfPointer` changes it.
+    auto result =
+        addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+    if (isOfPointer(reading, operandNode))
+        result.addressable = Addressable.unknown;
+    return result;
+}
+
+
+// Whether the expression at `node` is `*a` and `a` is not itself an address
+// that the text takes. dmd replaces `&*a` with `a`, which can have an address
+// (`visitAddr` in `optimize.d`).
+private bool isOfPointer(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.node(node).kind != Node.Kind.dereference)
+        return false;
+    const pointer = reading.firstChild(node);
+    return reading.node(pointer).kind != Node.Kind.addressOf
+        || isOfPointer(reading, reading.firstChild(pointer));
 }
 
 

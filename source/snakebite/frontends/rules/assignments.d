@@ -89,6 +89,11 @@ private Value targetOf(Reading)(
                     node,
                     "an assignment to a member or to elements",
                 );
+            if (target.isAddressUnknown)
+                reading.notImplemented(
+                    node,
+                    "an assignment to an expression that is no variable",
+                );
             if (isFirst)
                 return target;
             if (!target.hasAddress || !canChange(reading, target.type, node))
