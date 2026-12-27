@@ -4,10 +4,14 @@ module snakebite.frontends.rules.hashindex;
 private:
 
 
+import snakebite.memory.arrays: initialItems;
+
+
 // Finds the items of a list by their hash. The list has the items; this has
 // only the place of each one, an `Index`.
 package struct HashIndex(Index) {
     @safe nothrow pure:
+
 
     @disable this(this);
 
@@ -30,7 +34,7 @@ package struct HashIndex(Index) {
     package this(in size_t numExpected) {
         import std.math.algebraic: nextPow2;
 
-        _slots = new Slot[nextPow2(minSlotsPerItem * numExpected)];
+        _slots = initialItems!Slot(nextPow2(minSlotsPerItem * numExpected));
     }
 
     // The item with the hash `hash` that `isWanted` says yes to, or none.
@@ -68,7 +72,7 @@ package struct HashIndex(Index) {
         enum growthFactor = 2;
 
         const old = _slots;
-        _slots = new Slot[growthFactor * old.length];
+        _slots = initialItems!Slot(growthFactor * old.length);
         foreach (slot; old)
             if (!slot._index.isNone)
                 put(slot);

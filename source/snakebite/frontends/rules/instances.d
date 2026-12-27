@@ -148,10 +148,8 @@ package struct Instances {
     }
 
     private void addSlots(in uint numSlots) {
-        const first = _slots.length;
-        _slots.extend(numSlots);
         // Most blocks have few slots: a call to copy an array costs more.
-        foreach (ref slot; _slots.items[first .. $])
+        foreach (ref slot; _slots.addUnset(numSlots))
             slot = Meaning.unset;
     }
 
@@ -283,9 +281,8 @@ package struct Instances {
         in InstanceIndex instance = InstanceIndex.init,
     ) {
         const first = _arguments.length;
-        _arguments.extend(arguments.length);
         // As for the slots.
-        foreach (i, ref item; _arguments.items[first .. $])
+        foreach (i, ref item; _arguments.addUnset(arguments.length))
             item = arguments[i];
         const index = _requests.put(
             Request(symbol, first, cast(uint) arguments.length, instance),
