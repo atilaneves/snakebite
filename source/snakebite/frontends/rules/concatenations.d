@@ -11,7 +11,7 @@ import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: FixedSlice;
 import snakebite.frontends.rules.typetable:
     isAggregate, isArray, Type, TypeTable;
-import snakebite.frontends.rules.value: Value;
+import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, LeftChain, Node, OperandParts, Operator, Qualifiers, SliceParts;
@@ -484,6 +484,13 @@ private Joining joiningOf(Reading)(
     if (areCharacters && isLeftText != isFreeText(right)) {
         const kept = isLeftText ? other : next;
         const converted = isLeftText ? next : other;
+        const type = isLeftText ? right.type : left._type;
+        // dmd converts the string to the static array.
+        if (kept.qualifiers == converted.qualifiers && !isSlice(type))
+            reading.notImplemented(
+                node,
+                "a `~` of a string and a static array of other characters",
+            );
         const written = elaboration.arrayOf(
             elaboration.qualified(kept.unqualified, converted.qualifiers),
         );
@@ -582,12 +589,17 @@ private Nullable!Value constantOf(Reading)(
     }
     // D casts the string to the type of the result when it has another one.
     const string_ = first.isText ? first : right;
-    const own = first.isText ? joining._left : joining._right;
-    if (reading.elaboration.nextOf(string_.type).unqualified
-            != reading.elaboration.nextOf(joining._type).unqualified)
+    // It converts a literal with mutable elements to a `string`, but not the
+    // value of a variable.
+    const element = reading.elaboration.nextOf(joining._type);
+    if (string_.addressable == Addressable.yes
+            && element.qualifiers == Qualifiers.none)
+        reading.notImplemented(node, "a `~` of `null` and a variable");
+    const own = reading.elaboration.nextOf(string_.type);
+    if (own.unqualified != element.unqualified)
         reading.notImplemented(node, "a `~` of strings of two types");
     const value = Value.ofText(string_.text, joining._type);
-    const isKept = string_.keepsType || own != joining._type;
+    const isKept = string_.keepsType || string_.type != joining._type;
     return Nullable!Value(isKept ? value.withKeptType : value);
 }
 
