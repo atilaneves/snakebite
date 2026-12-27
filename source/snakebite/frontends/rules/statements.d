@@ -703,7 +703,8 @@ private Flow compoundStatement(Reading)(
         if (!before.isNone && result.assumed.falls)
             checkFallThrough(reading, before, child);
         const isEntered = (!result.possible.falls || !result.assumed.falls)
-            && hasEntry(reading, child);
+            && hasEntry(reading, child)
+            && !isDropped(reading, children);
         if (isEntered) {
             result.possible.falls = true;
             result.assumed.falls = true;
@@ -721,6 +722,17 @@ private Flow compoundStatement(Reading)(
             );
     }
     return result;
+}
+
+
+// Whether the first one of `children` is a guard that dmd drops: one for a
+// failure, with nothing after it. dmd then asks nothing about the labels in it.
+private bool isDropped(Reading)(ref const Reading reading, Children children) {
+    const node = reading.node(children.front);
+    if (node.kind != Node.Kind.scopeGuard || node.guard != ScopeGuard.failure)
+        return false;
+    children.popFront;
+    return children.empty;
 }
 
 
