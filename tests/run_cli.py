@@ -9545,6 +9545,315 @@ def test_test_runner_of_a_library(
 
 
 
+# The saved check (ADR-0023): the fused frontend runs dmd only when an edit can
+# change what dmd finds. dmd writes a new record when it accepts the program, so
+# a new record file shows that dmd ran.
+SAVED_CHECK_LIBRARY = {
+    "lib.d": "module lib;\nT twice(T)(T x) { return 2 * x; }\n",
+    "other.d": "module other;\nint one()() { return 1; }\n",
+}
+
+SAVED_CHECK_APP = """import lib;
+
+enum tag = 1;
+
+struct S {
+    int value;
+    // in S
+}
+
+struct C(T) {
+    T value;
+    // in C
+}
+
+unittest {
+    assert(twice(2) == 4);
+    // in the first test
+}
+
+// at module level
+
+int main() {
+    return 0;
+}
+"""
+
+
+class CheckedProgram:
+    def __init__(
+        self,
+        directory: Path,
+        app: str = SAVED_CHECK_APP,
+        library: dict[str, str] = SAVED_CHECK_LIBRARY,
+    ) -> None:
+        self.directory = directory
+        self.app = app
+        for name, text in library.items():
+            write(directory / "lib" / name, text)
+        self.write_app(app)
+
+    def write_app(self, app: str) -> None:
+        self.app = app
+        write(self.directory / "app" / "app.d", app)
+
+    def edit(self, old: str, new: str) -> None:
+        assert self.app.count(old) == 1
+        self.write_app(self.app.replace(old, new))
+
+    def run(self, frontend: str = "fused") -> subprocess.CompletedProcess[str]:
+        return run_sb(
+            f"--frontend={frontend}", "-I", "lib", "app", cwd=self.directory
+        )
+
+    def record(self) -> list[tuple[str, int]]:
+        records = self.directory.glob(".snakebite/**/imports-*.bin")
+        return sorted((str(path), path.stat().st_ino) for path in records)
+
+    def accept(self) -> bool:
+        """Runs the program, which is valid. The result: whether dmd ran."""
+        before = self.record()
+        result = self.run()
+        assert result.returncode == 0, output(result)
+        return self.record() != before
+
+    def accept_first(self) -> None:
+        assert self.accept()
+        assert not self.accept()
+
+
+@pytest.mark.parametrize("place, test", [
+    ("// in S", "unittest { assert(twice(3) == 6); }"),
+    ("// in S", "@safe pure unittest { assert(twice(3) == 6); }"),
+    ("// at module level", "unittest { assert(twice(3) == 6); }"),
+    ("// at module level", "@safe pure unittest { assert(twice(3) == 6); }"),
+    ("// at module level", '@("name") unittest { assert(twice(3) == 6); }'),
+    ("// at module level", "private @system unittest { }"),
+])
+def test_new_unit_test_needs_no_new_check(
+    tmp_path: Path, place: str, test: str
+) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    program.edit(place, test)
+
+    assert not program.accept()
+
+
+# dmd evaluates these attributes, or makes an instance, for the new test.
+@pytest.mark.parametrize("place, test", [
+    ("// at module level", "@tag unittest { }"),
+    ("// at module level", "pragma(inline, true) { unittest { } }"),
+    ("// in C", "unittest { }"),
+])
+def test_new_unit_test_that_dmd_analyses_early_needs_a_check(
+    tmp_path: Path, place: str, test: str
+) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    program.edit(place, test)
+
+    assert program.accept()
+
+
+def test_new_unit_test_with_a_wrong_attribute_is_an_error(
+    tmp_path: Path,
+) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    program.edit("// at module level", "@noSuchName unittest { }")
+
+    result = program.run()
+    assert result.returncode != 0
+    assert "noSuchName" in output(result)
+
+
+# A declaration can ask for the unit tests of a module, and so can the name
+# that dmd makes for a unit test.
+@pytest.mark.parametrize("condition", [
+    "__traits(getUnitTests, app).length == 1",
+    '!__traits(hasMember, app, "__unittest_L3_C1")',
+])
+def test_new_unit_test_that_a_declaration_can_see_is_an_error(
+    tmp_path: Path, condition: str
+) -> None:
+    program = CheckedProgram(tmp_path, f"""module app;
+unittest {{ }}
+int main() {{ return 0; }}
+static assert({condition}, "it sees the new one");
+""")
+    # The fused frontend does not implement the condition: it stops after the
+    # check.
+    program.run()
+    assert program.record()
+
+    program.edit("int main", "unittest { }\nint main")
+
+    result = program.run()
+    assert result.returncode != 0
+    assert "it sees the new one" in output(result)
+
+
+def test_new_function_needs_a_check(tmp_path: Path) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    program.edit("// at module level", "int three() { return 3; }")
+
+    assert program.accept()
+
+
+# The program needs `core.memory` for no declaration, and dmd has checked it.
+@pytest.mark.parametrize("body", [
+    "import lib : again = twice; assert(again(1) == 2);",
+    "int[] a = [1]; a ~= 2; assert(a.length == 2);",
+])
+def test_import_of_a_checked_module_in_a_body_needs_no_check(
+    tmp_path: Path, body: str
+) -> None:
+    program = CheckedProgram(tmp_path)
+    program.edit(
+        "// at module level",
+        "unittest { int[] b = [1]; b ~= 2; assert(b.length == 2); }",
+    )
+    program.accept_first()
+
+    program.edit("// in the first test", body)
+
+    assert not program.accept()
+
+
+def test_import_of_an_unchecked_module_in_a_body_needs_a_check(
+    tmp_path: Path,
+) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    program.edit("// in the first test", "import other; assert(one == 1);")
+
+    assert program.accept()
+
+
+@pytest.mark.parametrize("body", [
+    "import bad : ok;", "assert(viaBad == 1);", "import missing;",
+])
+def test_import_of_a_wrong_module_in_a_body_is_an_error(
+    tmp_path: Path, body: str
+) -> None:
+    program = CheckedProgram(tmp_path, library={
+        "lib.d": SAVED_CHECK_LIBRARY["lib.d"]
+        + "int viaBad()() { import bad; return 1; }\n",
+        "bad.d": 'module bad;\nint ok;\nint x = "s";\n',
+    })
+    program.accept_first()
+
+    program.edit("// in the first test", body)
+
+    result = program.run()
+    assert result.returncode != 0
+    expected = "missing" if "missing" in body else "cannot implicitly convert"
+    assert expected in output(result)
+
+
+# An edit before the first body that loads modules moves it, and can make
+# another body the first one.
+@pytest.mark.parametrize("old, new", [
+    ("// before", "// one line\n// two lines"),
+    ("int[] a = [1];", "int zz; int[] a = [1];"),
+    ("int[] a = [1];", "int zz;\n    int[] a = [1];"),
+    ("// before", "unittest { int[] c = [3]; c ~= 4; }"),
+])
+def test_edit_before_the_first_late_module_needs_no_check(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    program = CheckedProgram(tmp_path, """// before
+unittest {
+    int[] a = [1];
+    a ~= 2;
+}
+
+unittest {
+    int[] b = [1];
+    b ~= 2;
+}
+
+int main() { return 0; }
+""")
+    program.accept_first()
+
+    program.edit(old, new)
+
+    assert not program.accept()
+
+
+# Which of two modules that import each other has the name depends on which of
+# them a body imports first.
+def test_first_import_of_late_modules_in_another_order_is_an_error(
+    tmp_path: Path,
+) -> None:
+    program = CheckedProgram(
+        tmp_path,
+        """import t;
+unittest {
+    // first
+}
+unittest {
+    assert(viaCb == 1);
+}
+int main() { return 0; }
+""",
+        {
+            "t.d": """module t;
+int viaCa()() { import ca; return 1; }
+int viaCb()() { import cb; return 1; }
+""",
+            "ca.d": """module ca;
+import cb;
+static if (!__traits(compiles, cb.yy)) enum xx = 1;
+""",
+            "cb.d": """module cb;
+import ca;
+static if (!__traits(compiles, ca.xx)) enum yy = 1;
+static assert(!__traits(compiles, yy), "cb has yy");
+""",
+        },
+    )
+    program.accept_first()
+
+    program.edit("// first", "assert(viaCa == 1);")
+
+    result = program.run()
+    assert result.returncode != 0
+    assert "cb has yy" in output(result)
+
+
+# The text of an imported file decides, not its time stamp.
+def test_touch_of_an_imported_module_needs_no_check(tmp_path: Path) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    os.utime(tmp_path / "lib" / "lib.d", (1, 1))
+
+    assert not program.accept()
+
+
+def test_edit_of_an_imported_module_needs_a_check(tmp_path: Path) -> None:
+    program = CheckedProgram(tmp_path)
+    program.accept_first()
+
+    write(
+        tmp_path / "lib" / "lib.d",
+        SAVED_CHECK_LIBRARY["lib.d"] + 'int x = "s";\n',
+    )
+
+    result = program.run()
+    assert result.returncode != 0
+    assert "cannot implicitly convert" in output(result)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

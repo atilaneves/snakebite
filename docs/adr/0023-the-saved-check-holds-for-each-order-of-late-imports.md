@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# The saved check does not see each order of imports
+# The saved check holds for each order of the imports in bodies
 
 dmd analyses each declaration of each module that a program imports. It
 rejects the program when one of them has an error, also when nothing uses the
@@ -15,11 +15,17 @@ dmd does not run.
 
 The declarations of an imported module depend on its text, the flags, the
 paths, the working directory and the files that it reads. The record holds all
-of these. For modules that import each other, they can also depend on which of
-the modules dmd analyses first, and the importing program decides that. An
-example is two modules in which each declares a name only if the other one does
-not have its name. Such a pair can be valid from one side and invalid from the
-other.
+of these. They can also depend on which modules dmd analysed before, and the
+importing program decides that. An example is two modules that import each
+other, and each declares a name only if the other one does not have its name.
+Such a pair can be valid from one side and invalid from the other. The modules
+do not have to import each other: the order of the declarations in one module
+can have the same effect.
+
+dmd analyses the declarations of the program first, and then the function
+bodies. An import in a function body, or in an instance that a body uses, can
+load a module at that late time. The edit of a body can thus change which late
+module dmd loads first.
 
 ## Decision
 
@@ -42,37 +48,45 @@ other.
 6. The record does not hold the instances of the templates of imported modules,
    and a new instance does not end it. The fused frontend analyses an instance
    in full, as dmd does, or it stops.
-7. The order in which function bodies and template instances reach modules that
-   import each other is not in the record in full. This is the difference from
-   dmd that the next section states.
+7. The import declarations in function bodies do not decide the record. When
+   the fused frontend comes to one, the record says if the module is checked,
+   and if the module is the same in each order of the late imports. If not, dmd
+   checks the program again.
+8. dmd itself proves that a late module is the same in each order. At the
+   check, a copy of the process, in the state before the function bodies,
+   analyses the module as if the program imports it first. The module is proven
+   when dmd finds no error, and when each search for a name finds the same as
+   in the complete modules. The check of the program itself must also have only
+   such searches. Where the analysis of a declaration needs the same
+   declaration again, both must come to this at the same places. A proof stays
+   valid while the files that the module reaches stay the same.
+9. A new unit test does not end the record when no declaration can see it. dmd
+   says if a declaration got the unit tests of something or looked for the name
+   of one. This is only for a unit test that dmd analyses with no search for a
+   name before the function bodies. Another one, such as one in a template or
+   with an attribute of the program, is a declaration as each other one.
+10. A new time stamp of an imported file does not end the record when the text
+    is the same.
 
-## The accepted difference from dmd
-
-The owner accepted one difference on 2026-12-24: the order of the imports that
-dmd reaches through function bodies and template instances. There is no other
-known one.
-
-What remains of it is this case. At the check, one function body makes dmd load
-a group of modules that import each other. Then an edit of a body that dmd
-analyses earlier makes that body load the same group, and from another module
-of it. For example, the last function of a program uses an instance that
-imports the first module of a pair. The edit makes the first function use an
-instance that imports the second module of the pair, and the pair is not valid
-from that side. The record still holds, so the fused frontend does not reject
-the program, and dmd does.
-
-The reason to accept it: to know this order, the fused frontend would have to
-analyse the program in the order of dmd, which is the work that it is there to
-avoid.
+There is no known difference from dmd.
 
 ## Considered options
 
 - Only the import declarations of the root modules decide. Rejected: a
   declaration that is no import can decide the order too. A variable with a
   type of an imported module makes dmd analyse that type first.
-- The first module of each group of modules that import each other, in the
-  record. Rejected: the fused frontend then has to compute the order in which
-  dmd analyses modules, for a program that it does not analyse in that order.
+- The first late module of each group of modules, in the record. Rejected: the
+  fused frontend then has to compute the order in which dmd analyses modules,
+  for a program that it does not analyse in that order.
+- No proof, and a difference from dmd for an edit that changes the order of the
+  late imports. Rejected: the owner requires the behaviour of dmd with no
+  exception. An earlier version of this record had this difference.
+- A new check for each edit of the body that loads a late module first.
+  Rejected: it makes a slow run for a usual edit, and an edit of an earlier
+  body can still change the order.
+- A comparison of what the late modules declare, for each order that is
+  possible. Rejected: the number of orders is too large, and dmd analyses some
+  declarations only when something uses them.
 - The full text of the root modules decides. Rejected: each edit of a function
   body then makes a slow run.
 - The position of each declaration decides. Rejected: an edit that adds a line
@@ -93,13 +107,18 @@ avoid.
 
 ## Consequences
 
-- The order that remains matters only for modules that import each other and
-  whose declarations test each other. It is not known if a real library has
-  such modules.
+- The first check is slower, because each late module that a body or an instance
+  names needs a proof. The next checks use the same proofs.
+- A program that uses a late module with no proof makes a slow run after each
+  edit.
 - A change of a declaration in a root module makes one slow run, also when the
-  program stays valid.
+  program stays valid. So does each change of the text of an imported module,
+  also in a function body: dmd reads the full text for errors of the syntax.
+- When an imported module imports a root module, each edit of that root module
+  makes a slow run.
 - A program that takes a line number at compile time outside a function body
   makes a slow run after each edit that adds or removes a line. A program that
   takes the time of the compile makes a slow run each time.
 - An update of dmd needs the patch again, and a new look at the places where
-  dmd takes a value from a position or a clock.
+  dmd takes a value from a position or a clock, gets the unit tests, searches
+  for a name, or uses a declaration that is not complete.

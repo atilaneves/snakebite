@@ -1,12 +1,36 @@
 What the saved check of snakebite (ADR-0023) asks of the dmd frontend: which
 values the analysis takes from the position of something in a source file, from
-the counter that the frontend uses for names, or from the clock, and which
-modules it analyses with no report of their errors. `Observer` in
-`dmd/location.d` says how. The analysis gives the same result with it and
-without it.
+the counter that the frontend uses for names, or from the clock, which modules
+it analyses with no report of their errors, when it gets the unit tests of
+something, and where the order of the analysis can decide a result: the inner
+imports, the searches for a name, and the use of something that is not
+complete. `Observer` in `dmd/location.d` says how. The analysis gives the same
+result with it and without it.
 
 Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 
+--- a/dmd/clone.d
++++ b/dmd/clone.d
+@@ -101,7 +101,9 @@
+  */
+ FuncDeclaration hasIdentityOpAssign(AggregateDeclaration ad, Scope* sc)
+ {
+-    Dsymbol assign = search_function(ad, Id.opAssign);
++    // The compiler can add an `opAssign` to `ad` because of the result, so that a
++    // later search finds another one.
++    Dsymbol assign = functionOf(ad.searchUnobserved(Loc.initial, Id.opAssign));
+     if (!assign)
+         return null;
+ 
+@@ -286,6 +288,8 @@
+         Type tv = v.type.baseElemOf();
+         if (auto tvs = tv.isTypeStruct())
+         {
++            if (tvs.sym.semanticRun < PASS.semanticdone)
++                Observer.unfinishedMembers();
+             stc = mergeFuncAttrs(stc, hasIdentityOpAssign(tvs.sym, sc));
+         }
+     }
 --- a/dmd/dsymbolsem.d
 +++ b/dmd/dsymbolsem.d
 @@ -145,11 +145,8 @@
@@ -45,7 +69,27 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
              s.dsymbolSemantic(null);
              //printf("deferred: %s, parent = %s\n", s.toChars(), s.parent.toChars());
          }
-@@ -3830,6 +3835,7 @@
+@@ -1557,6 +1562,9 @@
+             }
+             if (!ti.inst)
+             {
++                // Not for an instance that failed: its next user gets the same error.
++                if (ti.semanticRun != PASS.initial)
++                    Observer.unfinishedMembers();
+                 .error(ti.loc, "%s `%s` cannot resolve forward reference", ti.kind, ti.toPrettyChars);
+                 ti.errors = true;
+                 return ti;
+@@ -3492,6 +3500,9 @@
+             addImportDep(global.params.moduleDeps, imp, sc._module);
+         }
+ 
++        if (imp.mod && !sc.scopesym.isModule())
++            Observer.innerImport(imp.mod.srcfile.toString());
++
+         // Modules need a list of each imported module
+ 
+         // if inside a template instantiation, the instantianting
+@@ -3830,6 +3841,7 @@
          timeTraceBeginEvent(TimeTraceEventType.sema1Module);
          scope (exit) timeTraceEndEvent(TimeTraceEventType.sema1Module, m);
  
@@ -53,7 +97,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          //printf("+Module::semantic(this = %p, '%s'): parent = %p\n", this, toChars(), parent);
          m.semanticRun = PASS.semantic;
          // Note that modules get their own scope, from scratch.
-@@ -7427,6 +7433,7 @@
+@@ -7427,6 +7439,7 @@
  
  void adjustLocForMixin(const(char)[] input, Loc loc, ref BaseLoc baseLoc, ref Output mixinOut)
  {
@@ -61,7 +105,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      if (mixinOut.doOutput)
      {
          const lines = mixinOut.bufferLines;
-@@ -7436,7 +7443,8 @@
+@@ -7436,7 +7449,8 @@
          return;
      }
  
@@ -71,7 +115,30 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      if (sl.filename.length == 0)
      {
          // Rare case of compiler-generated mixin exp, e.g. __xtoHash
-@@ -8359,6 +8367,7 @@
+@@ -7512,6 +7526,13 @@
+  */
+ Dsymbol search(Dsymbol d, Loc loc, Identifier ident, SearchOptFlags flags = SearchOpt.all)
+ {
++    auto found = searchUnobserved(d, loc, ident, flags);
++    Observer.search(d, ident, flags, found);
++    return found;
++}
++
++Dsymbol searchUnobserved(Dsymbol d, Loc loc, Identifier ident, SearchOptFlags flags = SearchOpt.all)
++{
+     scope v = new SearchVisitor(loc, ident, flags);
+     d.accept(v);
+     return v.result;
+@@ -7625,7 +7646,7 @@
+ 
+             /* Don't find private members if ss is a module
+              */
+-            Dsymbol s2 = ss.search(loc, ident, sflags | (ss.isModule() ? SearchOpt.ignorePrivateImports : SearchOpt.all));
++            Dsymbol s2 = ss.searchUnobserved(loc, ident, sflags | (ss.isModule() ? SearchOpt.ignorePrivateImports : SearchOpt.all));
+             import dmd.access : symbolIsVisible;
+             if (!s2 || !(flags & SearchOpt.ignoreVisibility) && !symbolIsVisible(sds, s2))
+                 continue;
+@@ -8359,6 +8380,7 @@
          //printf("+Module::importAll(this = %p, '%s'): parent = %p\n", m, m.toChars(), m.parent);
          if (m._scope)
              return; // already done
@@ -254,7 +321,16 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
                          continue;
 --- a/dmd/location.d
 +++ b/dmd/location.d
-@@ -78,6 +78,36 @@
+@@ -17,6 +17,8 @@
+ import dmd.root.array;
+ import dmd.root.filename;
+ import dmd.root.string: toDString;
++import dmd.identifier: Identifier;
++import dmd.rootobject: RootObject;
+ 
+ /// How code locations are formatted for diagnostic reporting
+ enum MessageStyle : ubyte
+@@ -78,6 +80,36 @@
          return result;
      }
  
@@ -291,7 +367,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      /// utf8 code unit index relative to start of line, starting from 1
      extern (C++) uint charnum() const @nogc @safe
      {
-@@ -108,6 +138,9 @@
+@@ -108,6 +140,9 @@
              return null;
  
          const i = fileTableIndex(this.index);
@@ -301,7 +377,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          if (locFileTable[i].substitutions.length > 0)
          {
              const si = locFileTable[i].getSubstitutionIndex(this.index - locFileTable[i].startIndex);
-@@ -123,12 +156,14 @@
+@@ -123,12 +158,14 @@
          bool showColumns = Loc.showColumns,
          MessageStyle messageStyle = Loc.messageStyle) const nothrow
      {
@@ -317,7 +393,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          const i = fileTableIndex(this.index);
          return this.index - locFileTable[i].startIndex;
      }
-@@ -148,8 +183,9 @@
+@@ -148,8 +185,9 @@
       */
      extern (C++) bool equals(Loc loc) const
      {
@@ -329,7 +405,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
          return (!showColumns || lhs.column == rhs.column) &&
                 lhs.line == rhs.line &&
                 FileName.equals(lhs.filename, rhs.filename);
-@@ -262,11 +298,19 @@
+@@ -262,11 +300,19 @@
  
      this(Loc loc) nothrow @nogc @trusted
      {
@@ -351,7 +427,7 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
      }
  
      extern (C++) const(char)* toChars(
-@@ -285,6 +329,75 @@
+@@ -285,6 +331,109 @@
  
  }
  
@@ -386,6 +462,16 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 +    /// A part of the analysis of the declarations of the module in this file starts, and no error
 +    /// in it will be reported.
 +    abstract void onGaggedAnalysis(const(char)[] fileName);
++    /// The program got the unit tests of a module or of an aggregate.
++    abstract void onUnitTests();
++    /// The analysis came to an import declaration that is not at module level. It names the module
++    /// in this file.
++    abstract void onInnerImport(const(char)[] fileName);
++    /// A search for a name in this `Dsymbol`, with these `SearchOptFlags`, ended with a `Dsymbol`
++    /// or with null. The search in the modules that the first one imports is a part of it.
++    abstract void onSearch(RootObject scope_, Identifier name, uint flags, RootObject found);
++    /// The program got something of a declaration that is not complete, and not with a search.
++    abstract void onUnfinishedMembers();
 +
 +    static void position(Loc loc) @nogc @trusted
 +    {
@@ -422,12 +508,36 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
 +        if (current !is null)
 +            current.onGaggedAnalysis(fileName);
 +    }
++
++    static void unitTests()
++    {
++        if (current !is null)
++            current.onUnitTests();
++    }
++
++    static void innerImport(const(char)[] fileName)
++    {
++        if (current !is null)
++            current.onInnerImport(fileName);
++    }
++
++    static void search(RootObject scope_, Identifier name, uint flags, RootObject found)
++    {
++        if (current !is null)
++            current.onSearch(scope_, name, flags, found);
++    }
++
++    static void unfinishedMembers()
++    {
++        if (current !is null)
++            current.onUnfinishedMembers();
++    }
 +}
 +
  /// Given the `index` of a `Loc`, find the index in `locFileTable` of the corresponding `BaseLoc`
  private size_t fileTableIndex(uint index) nothrow @nogc
  {
-@@ -370,6 +483,7 @@
+@@ -370,6 +519,7 @@
      int startLine = 1; /// Line number at index 0
      uint[] lines; /// For each line, the file offset at which it starts. At index 0 there's always a 0 entry.
      BaseLoc[] substitutions; /// Substitutions from #line / #file directives
@@ -435,6 +545,25 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
  
      /// Cache for the last line lookup
      private size_t lastLineIndex = 0;
+--- a/dmd/opover.d
++++ b/dmd/opover.d
+@@ -1182,9 +1182,13 @@
+  */
+ Dsymbol search_function(ScopeDsymbol ad, Identifier funcid)
+ {
+-    if (!ad)
+-        return null;
+-    if (Dsymbol s = ad.search(Loc.initial, funcid))
++    return ad ? functionOf(ad.search(Loc.initial, funcid)) : null;
++}
++
++/// Returns: the function, the template or the overload set that `s` is, or null
++Dsymbol functionOf(Dsymbol s)
++{
++    if (s)
+     {
+         //printf("search_function: s = '%s'\n", s.kind());
+         Dsymbol s2 = s.toAlias();
 --- a/dmd/semantic2.d
 +++ b/dmd/semantic2.d
 @@ -367,6 +367,7 @@
@@ -578,3 +707,22 @@ Apply after `dmd-2.113.0-ldc-1.43.patch`, in the same way.
              }
              else
              {
+--- a/dmd/traits.d
++++ b/dmd/traits.d
+@@ -1753,6 +1753,8 @@
+         // resolve forward references
+         if (sds.semanticRun < PASS.semanticdone)
+             sds.dsymbolSemantic(sc);
++        if (sds.semanticRun < PASS.semanticdone)
++            Observer.unfinishedMembers();
+ 
+         auto idents = new Identifiers();
+ 
+@@ -1958,6 +1960,7 @@
+     }
+     if (e.ident == Id.getUnitTests)
+     {
++        Observer.unitTests();
+         if (dim != 1)
+             return dimError(1);
+ 

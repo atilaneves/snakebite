@@ -60,6 +60,14 @@ package struct MadeNames {
         return name.byCodeUnit.stripRight!isDigit.source;
     }
 
+    // Whether a unit test can get the name `name`. dmd gives no unit test
+    // another name.
+    package static bool isOfUnitTest(in char[] name) @safe @nogc nothrow pure {
+        import std.algorithm.searching: startsWith;
+
+        return name.startsWith("__unittest" ~ lineMark);
+    }
+
     // As `findIn`, for a name that the program looks for. It counts also when
     // nothing has the name now: a declaration that moves can get it. So the
     // locations are those of each declaration whose name can become this one.

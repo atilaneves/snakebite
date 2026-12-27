@@ -72,6 +72,9 @@ package(snakebite.frontends) struct Modules {
     // A delegate: with a template parameter, the modules and each user of them
     // would be templates.
     private void delegate(string) _onImportedFile;
+    // The same for each import that is not at module level, also when the
+    // compile read the module before.
+    private void delegate(string) _onInnerImport;
     // Called for each `pragma(msg)`. Prints what dmd prints for the program.
     private void delegate() _onMessage;
     // The module `object`, or none when nothing asked for it yet.
@@ -84,6 +87,7 @@ package(snakebite.frontends) struct Modules {
         in string[] importPaths,
         const(Versions.Common)* versions,
         void delegate(string) onImportedFile,
+        void delegate(string) onInnerImport,
         void delegate() onMessage,
     ) {
         // An estimate for a program that imports a module of traits.
@@ -92,6 +96,7 @@ package(snakebite.frontends) struct Modules {
         _identifiers = identifiers;
         _importPaths = importPaths;
         _onImportedFile = onImportedFile;
+        _onInnerImport = onInnerImport;
         _onMessage = onMessage;
         _versions = versions;
         _modulePaths = ModulePaths(numExpectedPaths);
@@ -379,7 +384,12 @@ package(snakebite.frontends) struct Modules {
         const known = importer._imported.find(import_);
         if (!known.isNone)
             return known;
-        const imported = moduleAt(pathOf(module_, import_));
+        const path = pathOf(module_, import_);
+        const isInner = importer.import_(import_).isLocal
+            || importer.import_(import_).isInFunction;
+        if (isInner && !isRoot(loadedModule(path)))
+            _onInnerImport(fileNameOf(path));
+        const imported = moduleAt(path);
         if (imported.isNone)
             importer.notImplementedAt(
                 importer.import_(import_).start,

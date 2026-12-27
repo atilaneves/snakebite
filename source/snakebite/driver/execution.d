@@ -400,6 +400,7 @@ public struct CheckedProgram {
         // `auto`: it gets the two delegates.
         auto input = fusedInput(_directory, _sources, _hostImportPaths);
         input.onImportedFile = &_check.ensureModule;
+        input.onInnerImport = &_check.ensureInnerImport;
         input.onMessage = &_check.ensureProgram;
         // The report has the time of the image apart.
         _stopWatch.stop;

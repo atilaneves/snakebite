@@ -33,6 +33,9 @@ package(snakebite) struct Input {
     // Called with the name of the file of each imported module before the
     // compile reads the file, or with null when no file has the module.
     package(snakebite) void delegate(string) onImportedFile;
+    // As `onImportedFile`, for each import that is not at module level. It is
+    // called also when the compile read the file before.
+    package(snakebite) void delegate(string) onInnerImport;
     // Called for a `pragma(msg)`, to print what dmd prints for the program.
     package(snakebite) void delegate() onMessage;
 }
@@ -69,6 +72,7 @@ package(snakebite) Validity compile(
         input.importPaths,
         versions,
         input.onImportedFile,
+        input.onInnerImport,
         input.onMessage,
     );
     if (modules.parseProgram(input.roots) == Validity.invalid)

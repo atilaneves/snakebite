@@ -128,7 +128,15 @@ record on disk. dmd rejects an error in a declaration that nothing uses, and
 the fused frontend does not read that declaration. So dmd checks the program
 when no record holds, and the record says for the next processes that dmd does
 not have to. It belongs to one build of `sb` (ADR-0020). ADR-0023 states what
-it does not see.
+ends it.
+
+**Inner import**:
+An import declaration that is not at module level: in a function body, or in an
+instance of a template. dmd comes to it when it analyses that body or instance.
+
+**Late module**:
+A module that dmd loads for an inner import after it analysed the declarations
+of the program. The function bodies decide which late module dmd loads first.
 
 **Root modules**:
 The modules that are given to a compile as the files to compile. The meaning

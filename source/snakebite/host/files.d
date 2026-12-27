@@ -8,6 +8,14 @@ private:
 // What says that a file is unchanged. The change time and the inode show an
 // edit that keeps the size and restores the modification time, and an atomic
 // replacement. The access time is not here: a read must not change the stamp.
+// Finds that contents changed. It is not a digest that is hard to imitate: that
+// would be a large part of the cost of a run that reads many files.
+public alias ContentHash =
+    imported!"std.digest.murmurhash".MurmurHash3!(contentBits, wordBits);
+public alias ContentDigest = imported!"std.digest".DigestType!ContentHash;
+private enum contentBits = 128, wordBits = 64;
+
+
 public struct FileStamp {
     import std.datetime.systime: SysTime;
     import std.typecons: Nullable;

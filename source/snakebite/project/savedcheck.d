@@ -23,6 +23,7 @@ private:
 public struct SavedCheck {
     import snakebite.frontend.loaded: LoadedFiles;
     import snakebite.frontends.syntax.roottext: RootText;
+    import snakebite.host.files: ContentDigest;
     import snakebite.project.checkrecord:
         CheckRecord, RecordedPath, RecordedRoot;
     import snakebite.project.dub: SourceSet;
@@ -44,6 +45,10 @@ public struct SavedCheck {
     private bool _isSameProgram;
     // The files of the modules that dmd checked for the record. Sorted.
     private const(RecordedPath)[] _checkedFiles;
+    // `CheckRecord.orderedFiles`.
+    private const(uint)[] _orderedFiles;
+    // `CheckRecord.provenImports`, also of a record that does not hold.
+    private const(ContentDigest)[] _provenImports;
 
     // `hostImportPaths` are the import paths that the frontend has before
     // those of `sources`. `runDmd` runs dmd on the program and throws the
@@ -75,10 +80,14 @@ public struct SavedCheck {
 
     // Uses the record. When it does not hold, runs dmd and writes the record.
     public void ensure() {
-        const record = recordThatHolds;
-        if (record.isNull)
+        const record = CheckRecord.decoded(contentsOf(_recordPath));
+        if (record.isNull || record.get.settings != _settings)
+            return check;
+        _provenImports = record.get.provenImports;
+        if (!holds(record.get))
             return check;
         _checkedFiles = record.get.checkedFiles;
+        _orderedFiles = record.get.orderedFiles;
         _isSameProgram = record.get.roots.enumerate
             .all!(root => hasSameStamp(root.expand));
     }
@@ -88,15 +97,33 @@ public struct SavedCheck {
     // can make dmd load a module that dmd did not check for the record, or
     // that dmd read only where it reports no error.
     public void ensureModule(in string fileName) {
+        if (checkedIndexOf(fileName).isNull)
+            ensureProgram;
+    }
+
+    // As `ensureModule`, for a module that an inner import names: one that is
+    // not at module level. The edit of a function body can make another inner
+    // import the first one that dmd comes to. So a module that can then be
+    // another one is not checked for the edited program.
+    public void ensureInnerImport(in string fileName) {
+        import std.algorithm.searching: canFind;
+
+        const index = checkedIndexOf(fileName);
+        if (index.isNull || _orderedFiles.canFind(index.get))
+            ensureProgram;
+    }
+
+    // The index in `_checkedFiles` of the file `fileName`, which can be null.
+    private Nullable!size_t checkedIndexOf(in string fileName) const {
         import std.algorithm.iteration: map;
         import std.range: assumeSorted;
 
-        const isChecked = _checkedFiles
-            .map!(file => file.path)
-            .assumeSorted
-            .contains(fileName);
-        if (!isChecked)
-            ensureProgram;
+        // `auto`: the search takes a mutable range.
+        auto paths = _checkedFiles.map!(file => file.path).assumeSorted;
+        const index = paths.lowerBound(fileName).length;
+        return index != paths.length && paths[index] == fileName
+            ? Nullable!size_t(index)
+            : Nullable!size_t.init;
     }
 
     // Runs dmd on the program, if it did not check this same program before.
@@ -112,7 +139,7 @@ public struct SavedCheck {
         import snakebite.frontend.compiler: filesLoadedBy;
 
         _isSameProgram = true;
-        const loaded = filesLoadedBy(_runDmd);
+        const loaded = filesLoadedBy(_provenImports, _runDmd);
         if (loaded.isNull)
             return;
         const record = recordOf(loaded.get);
@@ -140,8 +167,9 @@ public struct SavedCheck {
     private Nullable!CheckRecord recordOf(in LoadedFiles loaded) const {
         import snakebite.host.files: FileStamp;
         import std.algorithm.iteration: map;
-        import std.algorithm.searching: any;
+        import std.algorithm.searching: any, countUntil;
         import std.array: array;
+        import std.conv: to;
         import std.range: chain;
 
         const none = Nullable!CheckRecord.init;
@@ -151,7 +179,11 @@ public struct SavedCheck {
 
         static RecordedPath[] recorded(in string[] paths) {
             return paths
-                .map!(path => RecordedPath(path, FileStamp.of(path)))
+                .map!(path => RecordedPath(
+                    path,
+                    FileStamp.of(path),
+                    digestOf(path),
+                ))
                 .array;
         }
         const reachedRoots =
@@ -162,6 +194,10 @@ public struct SavedCheck {
             settings: _settings,
             roots: roots.get,
             checkedFiles: recorded(loaded.checkedFiles),
+            orderedFiles: loaded.orderedFiles
+                .map!(file => loaded.checkedFiles.countUntil(file).to!uint)
+                .array,
+            provenImports: loaded.provenImports,
             otherPaths: recorded(textPaths ~ loaded.emptyPaths),
         };
         // An empty path must stay empty, so only its stamp can be null.
@@ -169,9 +205,10 @@ public struct SavedCheck {
             record.checkedFiles ~ record.otherPaths[0 .. textPaths.length];
         const isTextMissing = textFiles.any!(file => file.stamp.isNull);
         const isChanged = record.checkedFiles
-            .chain(record.otherPaths, recorded(_sources.files))
-            .any!(path => !path.stamp.isNull
-                && path.stamp.get.isChangedSince(_start));
+            .chain(record.otherPaths)
+            .map!(path => path.stamp)
+            .chain(_sources.files.map!(file => FileStamp.of(file)))
+            .any!(stamp => !stamp.isNull && stamp.get.isChangedSince(_start));
         const isOverridden = record.checkedFiles
             .chain(record.otherPaths)
             .any!(path => path.path in _sources.sourceOverrides);
@@ -212,7 +249,7 @@ public struct SavedCheck {
     ) @safe {
         import snakebite.frontend.loaded: RootPosition;
         import std.algorithm.iteration: filter, map, uniq;
-        import std.algorithm.searching: all;
+        import std.algorithm.searching: all, any;
         import std.algorithm.sorting: sort;
         import std.array: array;
 
@@ -229,15 +266,23 @@ public struct SavedCheck {
         // The position of a function body is in the digest with the body. For
         // any other one, the digest has all of them.
         const areInBodies = located.all!(offset => text.isInBody(offset));
-        const outside = areInBodies
-            ? RootText.Extent.declarations
-            : RootText.Extent.positions;
         const statements = offsetsIn(loaded.decidingStatements);
+        const readsPlainTest = (statements ~ located)
+            .any!(offset => text.isInPlainTest(offset));
+        RootText.Extent extent() {
+            with (RootText.Extent) {
+                if (loaded.dependsOnAllText)
+                    return everything;
+                if (!areInBodies)
+                    return positions;
+                return loaded.dependsOnUnitTests || readsPlainTest
+                    ? declarations
+                    : otherThanTests;
+            }
+        }
         return RecordedRoot(
-            bodies: text.decidingBodies(statements, located),
-            extent: loaded.dependsOnAllText
-                ? RootText.Extent.everything
-                : outside,
+            bodies: text.decidingBodies(extent, statements, located),
+            extent: extent,
         );
     }
 
@@ -259,23 +304,17 @@ public struct SavedCheck {
         return rootTextOf(fileName, text);
     }
 
-    // The record on disk, or null when it is not for this program or when
-    // something that it names changed.
-    private Nullable!CheckRecord recordThatHolds() const {
+    // Whether nothing changed of what `record`, which has the settings of the
+    // program, names.
+    private bool holds(in CheckRecord record) const {
         import std.range: chain;
 
-        // `auto`: the caller gets it.
-        auto record = CheckRecord.decoded(contentsOf(_recordPath));
-        if (record.isNull)
-            return record;
-        const holds = record.get.settings == _settings
-            && record.get.roots.length == _sources.files.length
-            && record.get.checkedFiles
-                .chain(record.get.otherPaths)
+        return record.roots.length == _sources.files.length
+            && record.checkedFiles
+                .chain(record.otherPaths)
                 .all!(path => isUnchanged(path))
-            && record.get.roots.enumerate
+            && record.roots.enumerate
                 .all!(root => hasSameText(root.expand));
-        return holds ? record : typeof(return).init;
     }
 
     // Whether the text of the root module with the index `index` still decides
@@ -289,23 +328,45 @@ public struct SavedCheck {
     }
 
     private bool hasSameStamp(in size_t index, in RecordedRoot recorded) const {
-        const file = RecordedPath(_sources.files[index], recorded.stamp);
-        return !file.stamp.isNull && isUnchanged(file);
+        import snakebite.host.files: FileStamp;
+
+        const fileName = _sources.files[index];
+        return !recorded.stamp.isNull
+            && fileName !in _sources.sourceOverrides
+            && FileStamp.of(fileName) == recorded.stamp;
     }
 
     // Whether dmd finds at the path what the record says. A root module can
-    // have another text than its file.
+    // have another text than its file. The stamp says it with no read. A file
+    // with another stamp can have the same text.
     private bool isUnchanged(in RecordedPath path) const {
         import snakebite.host.files: FileStamp;
 
-        return path.path !in _sources.sourceOverrides
-            && FileStamp.of(path.path) == path.stamp;
+        if (path.path in _sources.sourceOverrides)
+            return false;
+        return FileStamp.of(path.path) == path.stamp
+            || !path.digest.isNull && digestOf(path.path) == path.digest;
     }
 }
 
 
+// The digest of the file `fileName`, or null when it cannot be read.
+private imported!"std.typecons".Nullable!(
+    imported!"snakebite.host.files".ContentDigest
+) digestOf(in char[] fileName) {
+    import snakebite.host.files: ContentHash;
+    import std.digest: digest;
+    import std.typecons: nullable;
+
+    const contents = contentsOf(fileName);
+    return contents is null
+        ? typeof(return).init
+        : contents.digest!ContentHash.nullable;
+}
+
+
 // The bytes of the file `fileName`, or null when it cannot be read.
-private const(void)[] contentsOf(in string fileName) {
+private const(void)[] contentsOf(in char[] fileName) {
     import std.file: exists, FileException, read;
 
     if (!fileName.exists)

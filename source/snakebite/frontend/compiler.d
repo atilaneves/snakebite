@@ -134,11 +134,15 @@ public string[] filesRead() {
 
 // Runs `load`, which loads one whole program (`parseRootModules`) and throws
 // the errors that dmd finds in it. Gives what dmd loaded for the program, or
-// null when something that is not in the result decided it too.
+// null when something that is not in the result decided it too. `knownProofs`
+// is `LoadedFiles.provenImports` of an earlier load with the same settings.
 public imported!"std.typecons".Nullable!(
     imported!"snakebite.frontend.loaded".LoadedFiles
-) filesLoadedBy(Load)(scope Load load) {
-    return compiler.filesLoadedBy(load);
+) filesLoadedBy(Load)(
+    in imported!"snakebite.host.files".ContentDigest[] knownProofs,
+    scope Load load,
+) {
+    return compiler.filesLoadedBy(knownProofs, load);
 }
 
 // `path` as a Makefile rule names it, escaped as `dmd -makedeps` escapes it.
@@ -603,6 +607,7 @@ final class Compiler {
     import dmd.dscope: Scope;
     import dmd.statement: Statement;
     import snakebite.frontend.loaded: LoadedFiles, Loading;
+    import snakebite.host.files: ContentDigest;
     import std.typecons: Nullable;
 
     private bool initialized;
@@ -774,7 +779,12 @@ final class Compiler {
                 // Not `this._loading`: the closure of this function is in
                 // the arena, and `this` is a GC object (ADR-0015).
                 if (auto loading = compiler._loading)
-                    loading.noteGaggedError(fmt, args);
+                    loading.noteGaggedError(
+                        loc.filename,
+                        loc.linnum,
+                        fmt,
+                        args,
+                    );
                 return true;
             }
             if (!header || strcmp(header, "Error: ") != 0)
@@ -937,7 +947,10 @@ final class Compiler {
         action();
     }
 
-    Nullable!LoadedFiles filesLoadedBy(Load)(scope Load load) {
+    Nullable!LoadedFiles filesLoadedBy(Load)(
+        in ContentDigest[] knownProofs,
+        scope Load load,
+    ) {
         import dmd.compiler: DmdCompiler = Compiler;
         import dmd.globals: global;
 
@@ -945,7 +958,7 @@ final class Compiler {
         scope(exit) frontendMutex.unlock;
         requireInitialized;
 
-        Loading loading;
+        auto loading = Loading(knownProofs); // `auto`: dmd adds to it
         _loading = &loading;
         scope(exit) _loading = null;
         auto verbosity = &global.params.v;
@@ -956,13 +969,8 @@ final class Compiler {
         // handler too.
         verbosity.showGaggedErrors = true;
         const analysisStarts = DmdCompiler.onStatementSemanticStart;
-        const analysisEnds = DmdCompiler.onStatementSemanticDone;
         DmdCompiler.onStatementSemanticStart = &startLoadedStatement;
-        DmdCompiler.onStatementSemanticDone = &endLoadedStatement;
-        scope(exit) {
-            DmdCompiler.onStatementSemanticStart = analysisStarts;
-            DmdCompiler.onStatementSemanticDone = analysisEnds;
-        }
+        scope(exit) DmdCompiler.onStatementSemanticStart = analysisStarts;
         static if (hasObserver) {
             import dmd.location: Observer;
             import snakebite.frontend.loaded: LoadingObserver;
@@ -977,10 +985,6 @@ final class Compiler {
     // The analysis of the statement `statement` in `scope_` starts.
     private void startStatement(Statement statement, Scope* scope_) {
         _loading.startStatement(statement, scope_);
-    }
-
-    private void endStatement() {
-        _loading.endStatement;
     }
 
     // The declarations of the root modules are analysed. The analysis of their
@@ -1317,21 +1321,14 @@ final class Compiler {
     }
 }
 
-// dmd calls these two around the analysis of each statement. No function
-// literals: dmd takes functions with C++ linkage, and the name of a literal in
-// a template with a delegate has no C++ form.
+// dmd calls it before the analysis of each statement. No function literal: dmd
+// takes a function with C++ linkage, and the name of a literal in a template
+// with a delegate has no C++ form.
 private extern(C++) void startLoadedStatement(
     imported!"dmd.statement".Statement statement,
     imported!"dmd.dscope".Scope* scope_,
 ) {
     compiler.startStatement(statement, scope_);
-}
-
-private extern(C++) void endLoadedStatement(
-    imported!"dmd.statement".Statement,
-    imported!"dmd.dscope".Scope*,
-) {
-    compiler.endStatement;
 }
 
 // Drive dmd's shared semantic phases (the ones that must see every root
