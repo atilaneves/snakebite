@@ -23,7 +23,8 @@ import snakebite.frontends.rules.returns:
 import snakebite.frontends.rules.switches: switchStatement;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.unwinding:
-    dropLast, ElementNames, endProtection, Exit, goOn, OpenGuard, withNamesOf,
+    dropLast, ElementNames, endProtection, Exit, goOn, IsEnding, OpenGuard,
+    throwingOfWayOut, withNamesOf,
     writeCatch, writeCleanup;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
@@ -127,15 +128,19 @@ package struct Flow {
             destroy(reading, live.value);
         }
         const start = reading.mark;
+        const throwing = throwingOfWayOut(reading, index);
         // D checks the destructor also when nothing gets to the end of the
         // scope.
         if (possible.falls)
             write;
-        else
+        else if (throwing.isNull)
             reading.uncoded(&write);
+        else
+            reading.addThrow(throwing.get);
         const canThrow = reading.hasThrowSince(start);
         if (isProtected) {
-            endProtection(reading, index, end);
+            const isEnding = possible.falls ? IsEnding.yes : IsEnding.no;
+            endProtection(reading, index, end, isEnding);
             noteTrap(reading);
         } else
             dropLast(reading, index);

@@ -905,11 +905,13 @@ package struct Reading(Lookup, Writer) {
     }
 
     // Writes, with `write`, code whose calls dmd does not count here as ones
-    // that can throw.
-    package void uncounted(Write)(scope Write write) {
+    // that can throw. Returns whether they can.
+    package Finding uncounted(Write)(scope Write write) {
         const before = _throwing;
         write();
+        const result = throwingAfter(before);
         _throwing = before;
+        return result;
     }
 
     // Writes, with `write`, the copy of a result that a `return` makes: see

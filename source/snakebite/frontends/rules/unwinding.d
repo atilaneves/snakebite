@@ -7,15 +7,17 @@ module snakebite.frontends.rules.unwinding;
 //
 // The VM knows from a range of instructions which cleanup an exception runs, so
 // a program pays nothing for one that does not come. The destructor of a value
-// has its own copy for that at the end of the function. The statement of a
-// guard is read one time: each path to it is a jump, and after it the code goes
-// on in the way that the path asked for.
+// runs the code that a path with no exception has for it. When no such path
+// destroys the value, the function has a copy of the destructor at its end. The
+// statement of a guard is read one time: each path to it is a jump, and after it
+// the code goes on in the way that the path asked for.
 private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.jumps: leaveInnermost;
 import snakebite.frontends.rules.lifetimes: destroy, Live, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
@@ -25,7 +27,7 @@ import snakebite.frontends.syntax.representation: ScopeGuard;
 import snakebite.language.control.protection: CodeRange;
 import snakebite.native.value: TypeFacts;
 import std.sumtype: match, SumType;
-import std.typecons: Nullable;
+import std.typecons: Flag, Nullable;
 
 
 // A way out of a scope that is not the end of it. The code writes the number of
@@ -150,6 +152,16 @@ private struct Handler {
 private struct Hole {
     private uint live;
     private CodeRange code;
+    // The part of it that ends the value, or null when another part of the
+    // function has that code already.
+    private Nullable!Ending ending;
+}
+
+
+// Code that destroys a value, and whether it can throw.
+private struct Ending {
+    private CodeRange code;
+    private Finding throwing;
 }
 
 
@@ -256,6 +268,28 @@ package struct Unwinding {
         @safe nothrow pure
     {
         _holes.put(Hole(live, CodeRange(position, position)));
+    }
+
+    // The code that destroys the value `live` on a way out, or null.
+    private Nullable!Ending endingOf(in uint live) const
+        @safe @nogc nothrow pure
+    {
+        foreach (hole; _holes.items)
+            if (hole.live == live && !hole.ending.isNull)
+                return hole.ending;
+        return Nullable!Ending.init;
+    }
+
+    // The code from the start of the last hole on ends its value. `throwing`
+    // says if it can throw.
+    private void addEnding(Reading)(ref Reading reading, in Finding throwing) {
+        // `auto`: it gets the code.
+        auto hole = &_holes.items[$ - 1];
+        if (!endingOf(hole.live).isNull)
+            return;
+        const code = CodeRange(hole.code.first, reading.numInstructions);
+        reading.endRange;
+        hole.ending = Ending(code, throwing);
     }
 
     package void closeHoles(in size_t position) @safe @nogc nothrow pure {
@@ -502,9 +536,14 @@ private bool endValues(Reading)(
         static if (Reading.hasCode)
             reading.unwinding.startHole(i, reading.numInstructions);
         if (live.guard.isNull) {
+            if (live.isResult)
+                continue;
             // The end of the scope says whether the destructor can throw.
-            if (!live.isResult)
+            const throwing =
                 reading.uncounted({ destroy(reading, live.value); });
+            static if (Reading.hasCode)
+                if (!reading.isInvalid)
+                    reading.unwinding.addEnding(reading, throwing);
         } else if (runsOnExit(reading.guard(live.guard.get).kind)) {
             goThrough(reading, live.guard.get, exit);
             endExit(reading);
@@ -603,22 +642,64 @@ package size_t placeOfResult(Reading)(ref Reading reading, in TypeFacts facts) {
 }
 
 
+// Whether the destructor of the value `live` can throw, or null when no way out
+// has the code for it.
+package Nullable!Finding throwingOfWayOut(Reading)(
+    ref Reading reading,
+    in uint live,
+) {
+    static if (Reading.hasCode)
+        if (reading.hasUnwinding) {
+            const ending = reading.unwinding.endingOf(live);
+            if (!ending.isNull)
+                return Nullable!Finding(ending.get.throwing);
+        }
+    return Nullable!Finding.init;
+}
+
+
+// Whether the code from an instruction to the position ends a value.
+package alias IsEnding = Flag!"IsEnding";
+
+
 // The value `live`, the last one that the code has to end, is no more. An
 // exception in the code from its start to the instruction `end` ends it.
+// `isEnding` is for the code from `end` on.
 package void endProtection(Reading)(
     ref Reading reading,
     in uint live,
     in size_t end,
+    in IsEnding isEnding,
 ) {
     static if (Reading.hasCode) {
         const ended = reading.live(live);
+        const ending = reading.unwinding.endingOf(live);
+        const action = !ending.isNull
+            ? Action(Cleanup(ending.get.code))
+            : endOf(reading, ended.value, end, isEnding);
         reading.unwinding.protectLive(
             live,
             CodeRange(ended.firstProtected.get, end),
-            Action(ValueEnd(ended.value)),
+            action,
         );
     }
     reading.dropLives(live);
+}
+
+
+// What an exception runs to end `value`. `isEnding` is for the code from `end`
+// on.
+private Action endOf(Reading)(
+    ref Reading reading,
+    in StoredValue value,
+    in size_t end,
+    in IsEnding isEnding,
+) {
+    if (!isEnding)
+        return Action(ValueEnd(value));
+    const code = CodeRange(end, reading.numInstructions);
+    reading.endRange;
+    return Action(Cleanup(code));
 }
 
 
@@ -632,16 +713,18 @@ package void dropLast(Reading)(ref Reading reading, in uint live) {
 
 // An exception in the code from the first protected instruction of `live`, a
 // value that a full expression made, to the instruction `end` ends the value.
+// `isEnding` is for the code from `end` on.
 package void protectTemporary(Reading)(
     ref Reading reading,
     in Live live,
     in size_t end,
+    in IsEnding isEnding,
 ) {
     if (live.firstProtected.isNull)
         return;
     reading.unwinding.protect(
         CodeRange(live.firstProtected.get, end),
-        Action(ValueEnd(live.value)),
+        endOf(reading, live.value, end, isEnding),
     );
 }
 

@@ -373,7 +373,7 @@ private void endTemporaries(Reading)(
     in uint first,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.unwinding: protectTemporary;
+    import snakebite.frontends.rules.unwinding: IsEnding, protectTemporary;
 
     const numHandlers =
         reading.hasUnwinding ? reading.unwinding.numHandlers : 0;
@@ -384,15 +384,19 @@ private void endTemporaries(Reading)(
             return;
         const live = reading.live(i);
         const isTaken = live.state == Live.State.moved;
-        static if (Reading.hasCode) {
-            const end = isTaken
-                ? live.endProtected
-                : Nullable!size_t(reading.numInstructions);
-            if (!end.isNull)
-                protectTemporary(reading, live, end.get);
-        }
+        const end = isTaken
+            ? live.endProtected
+            : Nullable!size_t(reading.numInstructions);
         if (!isTaken)
             destroy(reading, live.value);
+        static if (Reading.hasCode)
+            if (!end.isNull)
+                protectTemporary(
+                    reading,
+                    live,
+                    end.get,
+                    isTaken ? IsEnding.no : IsEnding.yes,
+                );
     }
     reading.dropLives(first);
     if (!reading.hasUnwinding || reading.unwinding.numHandlers == numHandlers)
