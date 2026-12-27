@@ -128,6 +128,18 @@ package Nullable!Value convertedText(Reading)(
         if (text.isNone)
             return reading.invalid.nullable;
     }
+    if (kind == TypeTable.Kind.pointer) {
+        // D converts no literal with a suffix to a pointer (`committed` in
+        // `implicitConvTo` of dmd), also when a constant has it.
+        const item = reading.node(node);
+        const hasSuffix = item.kind == Node.Kind.string_
+            && reading.source.postfixOf(item) != BasicType.void_;
+        if (hasSuffix)
+            return reading.invalid.nullable;
+        if (item.kind != Node.Kind.string_
+                && elaboration.canHaveSuffix(value.text))
+            reading.notImplemented(node, "a pointer to this string");
+    }
     const slice = Value.ofText(text, elaboration.arrayOf(element));
     if (isArray) {
         const isLonger =
@@ -148,14 +160,16 @@ package Nullable!Value convertedText(Reading)(
 
 // The address of the first character of the string constant `text`, as a
 // pointer of the type `type`.
-private Value pointerTo(Reading)(
+package Value pointerTo(Reading)(
     ref Reading reading,
     in Value text,
     in Type type,
 ) {
     const place = reading.temporary(type);
     static if (Reading.hasCode)
-        reading
-            .loadFixedAddress(place, reading.elaboration.addressOfText(text));
+        reading.loadFixedAddress(
+            place,
+            reading.elaboration.addressOfPointedText(text.text),
+        );
     return Value.ofPlace(place, type);
 }

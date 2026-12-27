@@ -9,7 +9,8 @@ import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, FieldParts, FunctionAttributes, Node, Template, Visibility;
+    Block, FieldParts, FunctionAttributes, Node, Qualifiers, Template,
+    Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import std.typecons: Nullable;
 
@@ -28,14 +29,15 @@ package enum IsStatic : bool {
 // text: such a struct gets no scope.
 package void members(ref Parser parser, in IsStatic isStatic) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.syntax.templates: bindLaterNames, finish;
 
     const outerAttributes = parser.outerAttributes;
-    parser.outerAttributes = outerAttributes.ofMembers;
-    scope(exit) parser.outerAttributes = outerAttributes;
-    const isPrivate = parser.areMembersPrivate;
-    parser.areMembersPrivate = false;
-    scope(exit) parser.areMembersPrivate = isPrivate;
+    if (outerAttributes.qualifiers != Qualifiers.none)
+        parser.missing("a qualifier of a struct");
+    const attributesAround =
+        parser.outerAttributes.setUntilEnd(outerAttributes.ofMembers);
+    const isPrivateAround = parser.areMembersPrivate.setUntilEnd(false);
     const outer = parser.templatePosition;
     auto scope_ = MembersScope(isStatic, parser.nextNode);
     parser.absent;
@@ -220,10 +222,8 @@ package void memberDeclaration(ref Parser parser) @safe {
 }
 
 
-// Makes the members whose nodes start at `first` private.
-private void makePrivate(ref Parser parser, in NodeIndex first) @safe {
-    // Not `auto`, which is `const` here: it goes over the members.
-    NodeIndex index = first;
+// Makes the members whose nodes start at `index` private.
+private void makePrivate(ref Parser parser, NodeIndex index) @safe {
     for (; index != parser.nextNode; index = parser.after(index)) {
         // `auto`: it changes.
         auto node = parser.node(index);
@@ -244,6 +244,7 @@ private void functionOrFields(
     import snakebite.frontends.syntax.functions:
         readAttributesOfMember, startsGroup;
     import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.variables: variables;
 
     const start = parser.token.start;
     // Not `auto`, which is `const` here: it can move.
@@ -278,6 +279,10 @@ private void functionOrFields(
     }
 
     head.typeStart = parser.token.start;
+    const isStatic = head.attributes.isStatic || head.attributes.isGshared
+        || parser.outerAttributes.isStatic || parser.outerAttributes.isGshared;
+    if (isStatic && parser.token.isName && parser.peek == Token.Kind.assign)
+        return variables(parser, node, head.attributes, start);
     const hasNoType =
         parser.token.isName && parser.peek == Token.Kind.parenOpen;
     if (!hasNoType) {
@@ -291,18 +296,18 @@ private void functionOrFields(
             parser.wholeType;
         const isFunction =
             parser.token.isName && parser.peek == Token.Kind.parenOpen;
+        if (!isFunction && isStatic && parser.token.isName) {
+            const typeStart = Nullable!uint(head.typeStart);
+            return variables(parser, node, head.attributes, start, typeStart);
+        }
         if (!isFunction) {
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
             };
-            // A group of attributes can also say `static`.
-            if (head.attributes.isStatic || parser.outerAttributes.isStatic)
-                return missingInstead(
-                    parser,
-                    node,
-                    "a `static` variable of a struct",
-                );
-            if (head.attributes != onlyQualified || declarationStart != start)
+            const isInGroup =
+                parser.outerAttributes.qualifiers != Qualifiers.none;
+            if (head.attributes != onlyQualified || declarationStart != start
+                    || isInGroup)
                 return missingInstead(
                     parser,
                     node,

@@ -10,7 +10,7 @@ import snakebite.frontend.typefacts: typeFacts;
 import snakebite.failure.report: internalFailure;
 
 
-import snakebite.language.operators.integral: integralCast;
+import snakebite.language.operators.floating: numberCast;
 import snakebite.native.value: TypeFacts;
 import snakebite.native.value: CastKind, CastLayout;
 
@@ -132,12 +132,13 @@ private CastPlan classifyIntegral(
     final switch (destKind) with (TypeKind) {
     case integral:
         return CastPlan(
-            integralCast(sourceFacts, destFacts),
+            numberCast(sourceFacts, destFacts),
             sourceFacts,
             destFacts,
         );
     case floating:
-        return CastPlan(CastKind.integralToFloat, sourceFacts, destFacts);
+        return CastPlan(
+            numberCast(sourceFacts, destFacts), sourceFacts, destFacts);
     case complex:
         return CastPlan(CastKind.integralToComplex, sourceFacts, destFacts);
     case imaginary:
@@ -160,14 +161,9 @@ private CastPlan classifyFloating(
     TypeKind destKind, in TypeFacts sourceFacts, in TypeFacts destFacts,
 ) {
     final switch (destKind) with (TypeKind) {
-    case integral:
-        return CastPlan(CastKind.floatToIntegral, sourceFacts, destFacts);
-    case floating:
+    case integral, floating:
         return CastPlan(
-            sourceFacts.size == destFacts.size
-                ? CastKind.copy : CastKind.floatWidth,
-            sourceFacts, destFacts,
-        );
+            numberCast(sourceFacts, destFacts), sourceFacts, destFacts);
     case imaginary:
         return CastPlan(CastKind.zero, sourceFacts, destFacts);
     case complex:

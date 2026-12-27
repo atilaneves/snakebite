@@ -106,7 +106,7 @@ package Value elementsAssignment(Reading)(
     assignElements(reading, target, parts.value, node, kept);
     if (reading.isInvalid)
         return Value.init;
-    reading.addEffect;
+    reading.addAssignment;
     // `auto`: it gets what D knows of the assignment.
     auto result = target.slice.reinterpreted(target.slice.type);
     result.assignment = Assignment.itself;
@@ -539,7 +539,6 @@ package Value valueFor(Reading)(
     import snakebite.frontends.rules.expressions: anyOperand, converted;
     import snakebite.frontends.rules.lifetimes:
         addUnowned, finishCopy, hasLifetime, StoredValue;
-    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -563,14 +562,8 @@ package Value valueFor(Reading)(
     if (canBeSlice && value.type != type
             && value.type != elaboration.nextOf(type))
         reading.notImplemented(node, "this value for a static array");
-    // `auto`: in a new array of arrays, each inner element can get the value.
-    auto element = elaboration.nextOf(type);
-    while (isInitial
-            && elaboration.kindOf(element) == TypeTable.Kind.staticArray
-            && isElement(reading, value, element)
-            && conversionOf(*elaboration, value.type, element) == Match.none)
-        element = elaboration.nextOf(element);
-    if (!isElement(reading, value, element)) {
+    const filled = filledElement(reading, value, type, isInitial, node);
+    if (filled.isNull) {
         const isSlice = !value.isText
             && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
         // An assignment also has to find out if the two have common memory.
@@ -578,11 +571,7 @@ package Value valueFor(Reading)(
             ? arrayOfSlice(reading, value, type, node)
             : implicitlyConverted(reading, value, type, node);
     }
-    // Not each version of dmd accepts it.
-    const isUncertain = value.type.isAny(BasicType.null_)
-        && conversionOf(*elaboration, value.type, element) == Match.none;
-    if (isUncertain)
-        reading.notImplemented(node, "`null` as a static array");
+    const element = filled.get;
     const each = reading.settled(
         implicitlyConverted(reading, value, element, node),
     );
@@ -612,6 +601,37 @@ package Value valueFor(Reading)(
     }
     addUnowned(reading, array, node);
     return array;
+}
+
+
+// The type of the elements of the static array `type` that D gives the whole
+// `value`, which is at `node`, or null when the array gets the value itself.
+package Nullable!Type filledElement(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in IsInitial isInitial,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // `auto`: in a new array of arrays, each inner element can get the value.
+    auto element = elaboration.nextOf(type);
+    while (isInitial
+            && elaboration.kindOf(element) == TypeTable.Kind.staticArray
+            && isElement(reading, value, element)
+            && conversionOf(*elaboration, value.type, element) == Match.none)
+        element = elaboration.nextOf(element);
+    if (!isElement(reading, value, element))
+        return Nullable!Type.init;
+    // Not each version of dmd accepts it.
+    const isUncertain = value.type.isAny(BasicType.null_)
+        && conversionOf(*elaboration, value.type, element) == Match.none;
+    if (isUncertain)
+        reading.notImplemented(node, "`null` as a static array");
+    return element.nullable;
 }
 
 

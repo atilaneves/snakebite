@@ -174,6 +174,12 @@ public struct Module {
         return blocks.reserve(facts);
     }
 
+    // Storage for a variable of a type with `facts`, or for what the program
+    // finds one with. Its bytes are zero.
+    package(snakebite) auto reserveData(in TypeFacts facts) {
+        return blocks.reserve(facts);
+    }
+
     // Each is a heap block that never moves: a call site embeds the address
     // of its callee before the callee is filled. One append per function.
     @plain package Function*[] _functions;

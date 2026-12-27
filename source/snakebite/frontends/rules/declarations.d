@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    AliasParts, EnumConstantParts, Node, ParameterUse, ForeachParts,
+    AliasParts, EnumConstantParts, Node, ParameterUse, StaticForeachParts,
     StaticIfParts, TemplateParameterParts, TemplateParts;
 
 
@@ -31,24 +31,29 @@ package Meaning moduleDeclaration(Lookup)(
     const node = scope_.declaration(index).node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, aggregate, enumType:
+        case alias_, enumConstant, template_, aggregate, enumType,
+                staticVariable:
             return declared(elaboration, scope_, node);
         case templateMixin:
             return namedMixin(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, fullImport, message, foreachForm, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                return_, comma, assign, with_, conditional, andAnd, orOr,
-                binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, qualified, pointer, namedArgument, typeof_,
-                vector, is_, traits, enumMember, field, templateParameter,
-                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                lateName, mixedPart, expansion:
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, variable, uninitialized,
+                    compound, expression, if_, while_, do_, for_, switch_,
+                    finalSwitch, case_, caseRange, default_, gotoCase, label,
+                    foreach_, return_, comma, assign, with_, conditional,
+                    andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                    cast_, call, addressOf, dereference, moduleScope, dot,
+                    instance, index, slice, arrayLiteral, qualified, pointer,
+                    functionType, parameterType, namedArgument, typeof_, vector,
+                    is_, traits, enumMember, successor, field,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, fullImport, message, lateName,
+                    mixedPart, expansion:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -79,6 +84,7 @@ private Meaning declared(Lookup)(
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: aggregateType;
     import snakebite.frontends.rules.enums: declaredEnum = enumType;
+    import snakebite.frontends.rules.variables: declaredVariable;
     import std.conv: text;
 
     const kind = scope_.node(node).kind;
@@ -102,6 +108,8 @@ private Meaning declared(Lookup)(
             return declaredEnum(elaboration, scope_, node);
         case aggregate:
             return aggregateType(elaboration, scope_, node);
+        case staticVariable:
+            return declaredVariable(elaboration, scope_, node);
         case enumConstant: {
             const parts = scope_.parts!EnumConstantParts(node);
             return constantMeaning(
@@ -112,18 +120,21 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord, importedName,
-                functionLiteral, fullImport, message, foreachForm,
-                namedArgument, with_, missing, variable, uninitialized,
-                compound, expression, if_, while_, do_, for_, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, typeof_, vector, is_, traits, enumMember,
-                field, templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, lateName, mixedPart, expansion,
-                templateMixin:
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, functionType, parameterType, typeof_,
+                    vector, is_, traits, enumMember, successor, field,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, fullImport, message, lateName,
+                    mixedPart, expansion, templateMixin:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -141,6 +152,7 @@ package Meaning constantMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
+    import snakebite.frontends.rules.enums: firstOfType;
     import snakebite.frontends.rules.mixins: unmixed;
 
     if (scope_.isAbsent(typeNode)) {
@@ -176,7 +188,9 @@ package Meaning constantMeaning(Lookup)(
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull || elaboration.hasInout(type.get))
         return Meaning.invalid;
-    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+    return scope_.isAbsent(valueNode)
+        ? firstOfType(elaboration, type.get)
+        : convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
 
 
@@ -248,6 +262,7 @@ package bool declareOne(Lookup)(
         declareMixed, isSecondDeclaration;
     import snakebite.frontends.rules.nesting: nestingAfterBlock;
     import snakebite.frontends.syntax.restored: setUntilEnd;
+    import snakebite.frontends.rules.variables: isValidVariable;
     import std.conv: text;
 
     if (isSecondDeclaration(elaboration, scope_, node))
@@ -270,6 +285,12 @@ package bool declareOne(Lookup)(
                 && isValidAggregate(
                     elaboration,
                     elaboration.meaningIn(scope_, item.memberSlot).type,
+                );
+        case staticVariable:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && isValidVariable(
+                    elaboration,
+                    elaboration.meaningIn(scope_, item.memberSlot).variable,
                 );
         // The rules read the fields before.
         case field:
@@ -321,15 +342,18 @@ package bool declareOne(Lookup)(
         case variable, uninitialized:
             scope_.notImplemented(node, "a variable in a mixin of this scope");
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, slot, plainName, null_, otherLiteral, string_,
-                dollar, obsoleteType, typeKeyword, templateRecord,
-                functionLiteral, foreachForm, compound,
-                expression, if_, while_, do_, for_, return_, comma, assign,
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, functionLiteral, foreachForm,
+                variableRecord, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, return_, comma, assign,
                 with_, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, namedArgument, typeof_, vector, is_, traits,
-                enumMember, templateParameter, assert_, lateName, mixedPart:
+                qualified, pointer, functionType, parameterType, namedArgument,
+                typeof_, vector, is_, traits, enumMember, successor,
+                templateParameter, assert_, lateName, mixedPart:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
@@ -730,10 +754,10 @@ private bool declareEach(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.loops: eachElement;
+    import snakebite.frontends.rules.loops: eachOfStatic;
 
-    const body_ = scope_.parts!ForeachParts(node).body_;
-    return eachElement(
+    const body_ = scope_.parts!StaticForeachParts(node).body_;
+    return eachOfStatic(
         elaboration,
         scope_,
         node,

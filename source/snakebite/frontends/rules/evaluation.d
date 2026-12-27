@@ -111,7 +111,7 @@ private bool isConvertible(in Value value, in Type type)
     import snakebite.frontends.rules.conversions: implicitConversion;
     import snakebite.frontends.rules.value: Targets;
 
-    return value.isInteger && type.isNumber
+    return value.isInteger && type.isInteger
         && implicitConversion(value, type.basic) == Targets.Answer.permitted;
 }
 
@@ -171,6 +171,9 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     targetWithEffect,
     context,
     compiledFunction,
+    pointerCall,
+    moduleVariable,
+    floating,
 }
 
 
@@ -211,6 +214,13 @@ package(snakebite.frontends) void stopAt(
                 return "a struct of a function with a `this` at compile time";
             case compiledFunction:
                 return "a call of a compiled function at compile time";
+            case pointerCall:
+                return "a call through a pointer at compile time";
+            case moduleVariable:
+                return "a variable of a module at compile time";
+            case floating:
+                return "a floating point number at compile time that its type"
+                    ~ " can round";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:
@@ -362,7 +372,8 @@ private bool haveEqualParts(Lookup)(
                     right + field.offset,
                 );
             });
-        case union_, associativeArray, functionLiteral, placeholder:
+        case union_, associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(
                 NodeIndex.init,
                 "`is` on values of this type at compile time",
@@ -429,7 +440,10 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
                 eachIn(field.type, value + field.offset, isElement);
             }
             return;
-        case basic, associativeArray, enum_, functionLiteral, placeholder:
+        case enum_:
+            return eachIn(elaboration.valuesOf(type), value, isElement);
+        case basic, associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             return;
     }
 }

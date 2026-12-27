@@ -42,6 +42,20 @@ package(snakebite) struct EqualityPlan {
             : EqualityPlan(Kind.bytes, size);
     }
 
+    // Two values of a floating point type of `size` bytes, for `is`. A `real`
+    // has bytes with no meaning at its end.
+    package(snakebite) static EqualityPlan ofFloating(in size_t size) {
+        import core.stdc.limits: CHAR_BIT;
+
+        enum numExponentBits = 16;
+        enum realSize = (real.mant_dig + numExponentBits) / CHAR_BIT;
+
+        return EqualityPlan(
+            Kind.bytes,
+            size == real.sizeof ? realSize : size,
+        );
+    }
+
     // Two static arrays, or two other values that can have different sizes.
     package(snakebite) static EqualityPlan ofArrays(
         in size_t leftSize,

@@ -59,7 +59,7 @@ package Layout layoutOf(Lookup)(
         }
         case struct_, union_:
             return ofAggregate(elaboration, scope_, node, type);
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             scope_.notImplemented(node, "the layout of this type");
     }
 }
@@ -281,7 +281,7 @@ package(snakebite.frontends) bool canHoldAddress(Lookup)(
         case struct_, union_:
             return elaboration.aggregateOf(type).canHoldAddress;
         case pointer, dynamicArray, associativeArray, functionLiteral,
-                placeholder:
+                function_, parameter, placeholder:
             return true;
     }
 }
@@ -309,12 +309,13 @@ package bool isOfFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    static import snakebite.frontends.syntax.representation;
+    import snakebite.frontends.syntax.representation:
+        isFloating, isIntegerOrVoid;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            return snakebite.frontends.syntax.representation
-                .isOfFunctions(type.basic) && !type.isAny(BasicType.void_);
+            return type.basic.isFloating || (type.basic.isIntegerOrVoid
+                && !type.isAny(BasicType.void_));
         case pointer:
             return true;
         case dynamicArray: {
@@ -331,7 +332,10 @@ package bool isOfFunctions(Lookup)(
             return readFields(elaboration, type) == Aggregate.State.known
                 && measure(elaboration, type) == Aggregate.LayoutState.known
                 && elaboration.aggregateOf(type).isOfFunctions;
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case enum_:
+            return isOfFunctions(elaboration, elaboration.nextOf(type));
+        case associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             return false;
     }
 }
@@ -372,9 +376,24 @@ private bool isBeingMeasured(Lookup)(
 }
 
 
-// The layout of a value of `type` in the function of `scope_`.
+// The layout of a value of `type` in the function of `scope_`. Most values are
+// of a basic type.
+pragma(inline, true)
 package(snakebite.frontends)
 imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    import snakebite.frontends.rules.types: factsOf;
+
+    return type.isBasic
+        ? type.basic.factsOf
+        : factsOfOther(elaboration, scope_, type);
+}
+
+
+private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
@@ -418,7 +437,10 @@ imported!"snakebite.native.value".TypeFacts factsOf(Lookup)(
             };
             return facts;
         }
-        case associativeArray, enum_, functionLiteral, placeholder:
+        case enum_:
+            return .factsOf(elaboration, scope_, elaboration.nextOf(type));
+        case associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             stopAtValue(elaboration, scope_);
     }
 }
