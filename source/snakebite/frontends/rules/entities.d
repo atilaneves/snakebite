@@ -455,7 +455,8 @@ private Value localValue(Reading)(
         // A static array has a length that its type gives.
         const isArray = reading.elaboration.kindOf(local.type)
             == TypeTable.Kind.staticArray;
-        if (isArray || local.type.isFixed)
+        // Some members of `this` have a value at compile time.
+        if (isArray || local.type.isFixed || local.isThis)
             reading.notImplemented(
                 node,
                 "a value that is known only when the program runs",
@@ -992,11 +993,12 @@ package bool isOfVariable(Reading)(
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, return_, plainName, with_,
-                typeKeyword, templateRecord, importedName, attribute, fullImport, message,
-                foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, expansion, templateMixin:
+                typeKeyword, templateRecord, importedName, attribute,
+                fullImport, message, foreachForm, variableRecord, alias_,
+                enumConstant, enumType, enumMember, successor, aggregate,
+                field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_,
+                expansion, templateMixin:
         case Node.Kind.expression:
             return false;
     }

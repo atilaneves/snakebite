@@ -477,11 +477,43 @@ private Callee ofThis(Reading)(
     const scope_ = scopeOfCallee(*reading.elaboration, meaning);
     if (scope_.isNone)
         return Callee(meaning);
+    // An expression that runs while the program compiles has no `this`, and a
+    // `static` function needs none.
+    const isInProgram = !Reading.hasCode || !reading.function_.isNone;
+    if (!isInProgram && !reading.elaboration.isInWith) {
+        // dmd: "value of `this` is not known at compile time".
+        if (needsThis(reading, meaning, node))
+            reading.invalid;
+        return Callee(meaning);
+    }
     const receiver = receiverFor(reading, scope_, node);
     if (receiver.isNull)
         return Callee(meaning);
     reading.elaboration.addCallArgument(CallArgument(receiver.get, node));
     return Callee(meaning, HasReceiver.yes);
+}
+
+
+// Whether `callee`, a function of a struct that `node` names, is called on a
+// value.
+private bool needsThis(Reading)(
+    ref Reading reading,
+    in Meaning callee,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (callee.isFunction)
+        return elaboration.functionAt(callee.function_).hasThis;
+    const set = elaboration.symbolOf(callee);
+    const module_ = elaboration.scopeOf(set.module_);
+    const first = module_.template_(set.template_);
+    if (!set.isAlone && !first.nextOverload.isNone)
+        reading.notImplemented(
+            node,
+            "a call of one of the functions of a struct at compile time",
+        );
+    return !first.attributes.isStatic;
 }
 
 
@@ -2075,10 +2107,7 @@ private Nullable!Match matchOfEnum(Lookup)(
 
     const target = argument.enum_;
     argument.enum_ = EnumTarget.init;
-    if (target.isFolded)
-        argument.type = target.type;
-    const isEnum = !target.isFolded
-        && elaboration.kindOf(to) == TypeTable.Kind.enum_
+    const isEnum = elaboration.kindOf(to) == TypeTable.Kind.enum_
         && conversionOf(elaboration, target.type, to) != Match.none;
     if (!isEnum)
         return matchOfCalled(elaboration, argument, to, /*isRef*/ false);

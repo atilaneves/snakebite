@@ -566,21 +566,28 @@ private Meaning asArgument(Lookup)(
 
 // What the argument at `node` of a template means. D runs an expression that
 // makes a new value; another one can stand for a variable.
-pragma(inline, true)
 package Meaning argumentMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex written,
 ) {
+    import snakebite.frontends.rules.checking: foldedMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.mixins: unmixed;
 
     const meaning = meaningOf(elaboration, scope_, written);
-    if (!meaning.isRuntime)
+    const kind = scope_.node(written).kind;
+    const isRead =
+        kind == Node.Kind.conditional || kind == Node.Kind.mixedPart;
+    if (!meaning.isRuntime && !(meaning.isValue && isRead))
         return meaning;
     const node = unmixed(elaboration, scope_, written);
     const item = scope_.node(node);
+    if (!meaning.isRuntime)
+        return item.kind == Node.Kind.conditional
+            ? foldedMeaning(elaboration, scope_, node)
+            : meaning;
     const isMade =
         item.kind == Node.Kind.call || item.kind == Node.Kind.arrayLiteral;
     return isMade || item.isOperator

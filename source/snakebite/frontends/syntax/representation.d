@@ -285,7 +285,55 @@ package(snakebite.frontends) struct Node {
     // can, but for one of a variable: it can mean a function, which the rules
     // find out. The parser knows this when it has read the node, so that a rule
     // reads a node again only when it can.
-    package(snakebite.frontends) bool assigns;
+    package(snakebite.frontends) bool assigns() const
+        @safe @nogc nothrow pure
+    {
+        return (_flags & Flag.assigns) != 0;
+    }
+
+    package void assigns(in bool value) @safe @nogc nothrow pure {
+        setFlag(Flag.assigns, value);
+    }
+
+    // Whether parentheses are around a name, or around what is named through
+    // another name: `(a)` or `(a.b)`. For D it can then be a value and not the
+    // thing that has the name.
+    package(snakebite.frontends) bool isInParentheses() const
+        @safe @nogc nothrow pure
+    {
+        return (_flags & Flag.isInParentheses) != 0;
+    }
+
+    package void setInParentheses() @safe @nogc nothrow pure {
+        setFlag(Flag.isInParentheses, true);
+    }
+
+    // Whether an `enumConstant` is a member of an enum with no name.
+    package(snakebite.frontends) bool isMemberOfEnum() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.enumConstant)
+    {
+        return (_flags & Flag.isMemberOfEnum) != 0;
+    }
+
+    package static Node ofMemberOfEnum() @safe @nogc nothrow pure {
+        // `auto`: it gets the flag.
+        auto node = Node.ofKind(Kind.enumConstant);
+        node.setFlag(Flag.isMemberOfEnum, true);
+        return node;
+    }
+
+    private void setFlag(in Flag flag, in bool value) @safe @nogc nothrow pure {
+        _flags = cast(ubyte) (value ? _flags | flag : _flags & ~flag);
+    }
+
+    private enum Flag : ubyte {
+        assigns = 1,
+        isInParentheses = 2,
+        isMemberOfEnum = 4,
+    }
+
+    private ubyte _flags;
     // The second value of a node that has two, or the one of a parent.
     private ushort _small;
     // The number that a leaf has. A parent has the index after its last
@@ -414,6 +462,8 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) enum AttributeForm : ubyte {
         // The arguments of `@(...)`, or the one of `@a`.
         user,
+        // As above, for a parameter, which is outside the function.
+        ofParameter,
         // As above, for a member of an enum: dmd reads its arguments but does
         // not run them.
         ofEnumMember,
@@ -1551,16 +1601,16 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) NameIndex symbolName;
     // The last one of those that the source declares itself, or none: see
     // `UserAttribute`.
-    package(snakebite.frontends) AttributeIndex lastUser;
+    package(snakebite.frontends) AttributeIndex lastUserAttribute;
 
     // These without those that the source declares itself, which only
     // `__traits(getAttributes)` can see.
-    package(snakebite.frontends) FunctionAttributes withoutUser() const
+    package(snakebite.frontends) FunctionAttributes withoutUserAttributes() const
         @safe @nogc nothrow pure
     {
         // Not `auto`, which is `const` here: it loses them.
         FunctionAttributes result = this;
-        result.lastUser = AttributeIndex.init;
+        result.lastUserAttribute = AttributeIndex.init;
         return result;
     }
 
@@ -1605,8 +1655,8 @@ package(snakebite.frontends) struct FunctionAttributes {
         result.isGshared = isGshared || (outer.isGshared && !isOfThread);
         result.qualifiers = qualifiersWithin(outer.qualifiers);
         // The first own one has the last outer one before it.
-        if (lastUser.isNone)
-            result.lastUser = outer.lastUser;
+        if (lastUserAttribute.isNone)
+            result.lastUserAttribute = outer.lastUserAttribute;
         return result;
     }
 

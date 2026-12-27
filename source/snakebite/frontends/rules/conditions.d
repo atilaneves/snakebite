@@ -889,6 +889,14 @@ private Value chosenArm(Reading)(
             parts.first,
             "a dropped arm that dmd can refuse when it converts it",
         );
+    const isEnumLost = isUnified && !chosen.type.isBasic
+        && chosen.basic == commonType(chosen.basic, other.basic);
+    // The folded expression has the type of the arm, as in `enumOfChosen`.
+    if (isEnumLost)
+        reading.notImplemented(
+            parts.first,
+            "a `?:` of an enum with values that are no integers",
+        );
     if (isUnified)
         return castTo(reading, chosen, commonType(chosen.basic, other.basic));
     if (!chosen.isInteger || !other.isInteger) {

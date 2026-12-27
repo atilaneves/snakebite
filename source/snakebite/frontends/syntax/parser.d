@@ -10,8 +10,8 @@ import snakebite.frontends.syntax.functions: bitField;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
-    NodeIndex, TemplateIndex;
+    AttributeIndex, BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot,
+    NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, Extent, FunctionAttributes, IsSyntaxKnown, Node, Operator,
     Qualifiers, Representation, Template, TemplateName, Visibility;
@@ -151,7 +151,7 @@ package(snakebite.frontends) struct Parser {
 
     // The attributes of the source that the parser went past and has to read
     // after the declaration that has them.
-    package Column!PendingAttribute pendingAttributes;
+    private Column!PendingAttribute _passedAttributes;
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
@@ -380,6 +380,36 @@ package(snakebite.frontends) struct Parser {
     // The nodes. A parent gets its end when its children are there.
 
     // The index that the next node gets.
+    package uint numPassedAttributes() const @nogc nothrow pure {
+        return _passedAttributes.length;
+    }
+
+    // Keeps an attribute that the parser went past.
+    package void addPassed(in PendingAttribute attribute) nothrow pure {
+        _passedAttributes.put(attribute);
+    }
+
+    package PendingAttribute passedAttribute(in uint index) const
+        @nogc nothrow pure
+    {
+        return _passedAttributes[index];
+    }
+
+    // The attributes from the number `numBefore` on are nodes now.
+    package void dropPassedAttributes(in uint numBefore) @nogc nothrow pure {
+        _passedAttributes.truncate(numBefore);
+    }
+
+    // The attribute `index` is the node at `node`, which is at the position.
+    package void placeAttribute(in AttributeIndex index, in NodeIndex node) {
+        // `auto`: it gets its place.
+        auto attribute = _syntax.attribute(index);
+        attribute.node = node;
+        attribute.template_ = templatePosition.template_;
+        attribute.condition = moduleCondition;
+        _syntax.setAttribute(index, attribute);
+    }
+
     package NodeIndex nextNode() const {
         return _nodes.next;
     }
@@ -902,7 +932,7 @@ package(snakebite.frontends) struct Parser {
         import snakebite.frontends.syntax.functions: isKnownAttribute;
 
         const node = openFor(place);
-        const numPassed = pendingAttributes.length;
+        const numPassed = numPassedAttributes;
         FunctionAttributes own;
         while (token == Token.Kind.at_) {
             if (isKnownAttribute(peek))
@@ -1071,14 +1101,14 @@ package(snakebite.frontends) struct Parser {
         if (!isAuto && isQualifiedName(Token.Kind.parenOpen))
             missing("a function in a function");
         const hasNoType = isAuto || isQualified;
-        const hasAttributes = !outerAttributes.lastUser.isNone;
+        const hasAttributes = !outerAttributes.lastUserAttribute.isNone;
         // `auto`: it goes after the qualifier.
         auto qualifier = token;
         if (isQualified)
             advance;
         do {
             const variable = _nodes.add(Node.ofKind(Node.Kind.variable), start);
-            _syntax.setAttributes(variable, outerAttributes.lastUser);
+            _syntax.setAttributes(variable, outerAttributes.lastUserAttribute);
             if (isAuto)
                 absent;
             else if (isQualified) {
@@ -2279,7 +2309,8 @@ package(snakebite.frontends) struct Parser {
     private void parentheses() {
         const position = token.start;
         // `(T*).init`.
-        const possible = PossibleType(_nodes.next, /*isInParentheses*/ true);
+        const first = _nodes.next;
+        const possible = PossibleType(first, /*isInParentheses*/ true);
         const outer = _possibleType.setUntilEnd(possible);
         advance;
         const isComma = nested!expression;
@@ -2299,6 +2330,7 @@ package(snakebite.frontends) struct Parser {
                 position,
                 "a comma expression in parentheses",
             );
+        _nodes.noteParentheses(first);
     }
 
     private void arrayLiteral() {

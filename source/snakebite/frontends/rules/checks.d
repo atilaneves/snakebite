@@ -571,12 +571,7 @@ private bool checkStart(Lookup)(
     if (!meaning.isValid || !readNow(elaboration, meaning.function_))
         return false;
     // Such as `@standalone`.
-    checkAttributes(
-        elaboration,
-        scope_,
-        record.calledWith,
-        record.attributes.lastUser,
-    );
+    checkAttributes(elaboration, scope_, record);
     elaboration.addStart(
         scope_.module_,
         record.startRole.get,
@@ -870,17 +865,17 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
         );
     if (!symbol.isSymbol)
         return FunctionIndex.init;
-    // `int main()() {}` is a template and no entry point.
     const set = elaboration.symbolOf(symbol);
     const user = elaboration.scopeOf(set.module_);
     const template_ = user.template_(set.template_);
-    if (template_.form != Template.Form.function_)
-        return FunctionIndex.init;
     if (!template_.nextOverload.isNone)
         user.notImplemented(
             template_.calledWith,
-            "two functions with the name `main`",
+            "two declarations with the name `main`",
         );
+    // `int main()() {}` is a template and no entry point.
+    if (template_.form != Template.Form.function_)
+        return FunctionIndex.init;
     const meaning = plainFunction(
         elaboration,
         user,

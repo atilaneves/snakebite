@@ -54,7 +54,7 @@ package Meaning enumType(Lookup)(
     const typeNode = scope_.parts!EnumTypeParts(node).type;
     const members = scope_.childrenAfter(node, typeNode);
     foreach (member; members.save)
-        checkAttributes(elaboration, scope_, members, member);
+        checkNamesInAttributes(elaboration, scope_, members, member);
     elaboration.addEnumMembers(declaration, members
         .map!(member => EnumMember(nameOfMember(scope_, member), member)));
     return Meaning(
@@ -120,7 +120,7 @@ private void checkNames(Lookup)(
 
 // Stops when an attribute of the member at `node` of an enum with `members`
 // names one of them.
-private void checkAttributes(Lookup)(
+private void checkNamesInAttributes(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Children members,

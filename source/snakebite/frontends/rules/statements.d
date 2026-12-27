@@ -492,7 +492,13 @@ private Flow staticForeachStatement(Reading)(
     // `auto`: the elements change it.
     auto result = Flow.of(falling);
     size_t numDone;
+    const element = variablesOfStatic(source, node).element;
     const isValid = eachOfStatic(*reading.elaboration, source, node, {
+        checkLifetime(
+            reading,
+            reading.elaboration.meaningIn(source, element),
+            node,
+        );
         if (numDone == 1) {
             checkVisibleNames(reading, body_);
             checkNames(reading, body_);
@@ -512,6 +518,25 @@ private Flow staticForeachStatement(Reading)(
     if (!isValid)
         reading.invalid;
     return reading.isInvalid ? Flow.init : result;
+}
+
+
+// Stops at `element`, one of a loop at `node` that the compiler runs, when it is
+// a value whose copy or end runs code: dmd makes a variable for it.
+private void checkLifetime(Reading)(
+    ref Reading reading,
+    in Meaning element,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    const runsCode = element.isValue
+        && hasLifetime(reading, reading.elaboration.valueOf(element).type);
+    if (runsCode)
+        reading.notImplemented(
+            node,
+            "an element of a loop whose copy or end runs code",
+        );
 }
 
 
@@ -571,6 +596,15 @@ package Flow overSequence(Reading)(
         sequence,
         variables,
         {
+            const element =
+                reading.elaboration.meaningIn(source, variables.element);
+            // The variable is a copy, which the body can change.
+            if (element.isRuntime)
+                reading.notImplemented(
+                    parts.variable,
+                    "a `foreach` over a sequence with a variable",
+                );
+            checkLifetime(reading, element, parts.variable);
             if (numDone == 1)
                 checkNames(reading, parts.body_);
             if (numDone++ != 0)

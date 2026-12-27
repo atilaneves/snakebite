@@ -246,7 +246,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The names that the mixins declare.
     private MixedNames _mixedNames;
     private DeclaredNodes _declaredNodes;
-    package KnownAttributes knownAttributes;
+    private KnownAttributes _knownAttributes;
     private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
@@ -262,9 +262,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package imported!"snakebite.native.address".Address[Type] typeInfos;
     // Those of each enum follow each other.
     private Column!EnumMember _enumMembers;
-    // Whether an enum of the program has no members: nearly no program needs
-    // the checks for one.
-    private bool _hasOpaqueEnum;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
@@ -423,7 +420,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _mixedNames = MixedNames(numExpectedMixins);
         _notedUses = NotedUses(numExpectedMixins);
         _declaredNodes = DeclaredNodes(numExpectedMixins);
-        knownAttributes = KnownAttributes(numExpectedMixins);
+        _knownAttributes = KnownAttributes(numExpectedMixins);
     }
 
     // What the code of the functions needs.
@@ -754,6 +751,24 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The rules make a scope for each member that they look up.
     pragma(inline, true)
+    // The scope of `instance`, or of `module_` when there is no instance.
+    package Scope scopeIn(in ModuleIndex module_, in InstanceIndex instance) {
+        return instance.isNone ? scopeOf(module_) : scopeOf(instance);
+    }
+
+    // What the arguments of the attribute `key` mean, as a sequence, or
+    // `Meaning.unset` when nothing asked for them.
+    package Meaning knownArguments(in KnownAttributes.Key key) const {
+        return _knownAttributes.find(key);
+    }
+
+    package void addKnownArguments(
+        in KnownAttributes.Key key,
+        in Meaning arguments,
+    ) {
+        _knownAttributes.add(key, arguments);
+    }
+
     package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
@@ -1339,12 +1354,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         foreach (member; members)
             _enumMembers.put(member);
         _declaredTypes[index].endOfEnumMembers = _enumMembers.next;
-        _hasOpaqueEnum |= _declaredTypes[index].firstEnumMember
-            == _declaredTypes[index].endOfEnumMembers;
-    }
-
-    package bool hasOpaqueEnum() const @safe @nogc nothrow pure {
-        return _hasOpaqueEnum;
     }
 
     package uint numEnumMembersOf(in Type enum_) const

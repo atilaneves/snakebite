@@ -32,6 +32,23 @@ package Meaning checkedMeaning(Lookup)(
 }
 
 
+// As above, with the type that the expression has after dmd folds it: that of
+// `true ? e : 0` is the enum of `e`.
+package Meaning foldedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const checked = checkedValue(elaboration, scope_, node);
+    if (checked.isNull || checked.get._lacksValue)
+        return Meaning.invalid;
+    const value = checked.get._value;
+    return value.isConstant
+        ? elaboration.ofValue(TypedValue(value.foldedType, value.constant))
+        : ofValue(elaboration, value);
+}
+
+
 // The type of the expression with an operator at `node`, or null when it is
 // not valid. The expression can be one that D cannot give a value, such as
 // `1 / 0`.

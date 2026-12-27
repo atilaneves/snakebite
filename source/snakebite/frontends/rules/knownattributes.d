@@ -29,10 +29,10 @@ package struct KnownAttributes {
         private Meaning _arguments;
     }
 
-    private alias AttributeIndex = Number!"known attribute";
+    private alias KnownIndex = Number!"known attribute";
 
-    private Column!(Attribute, AttributeIndex) _attributes;
-    private HashIndex!AttributeIndex _index;
+    private Column!(Attribute, KnownIndex) _attributes;
+    private HashIndex!KnownIndex _index;
 
     @disable this(this);
     // Such an object would have no table.
@@ -40,7 +40,7 @@ package struct KnownAttributes {
 
     // `numExpected` is an estimate of the number of the attributes.
     package this(in size_t numExpected) {
-        _index = HashIndex!AttributeIndex(numExpected);
+        _index = HashIndex!KnownIndex(numExpected);
     }
 
     // The sequence of the arguments, or no meaning when nothing asked for them.
@@ -49,7 +49,7 @@ package struct KnownAttributes {
 
         const index = _index.find(
             hashOf(key),
-            (in AttributeIndex index) => _attributes[index]._key == key,
+            (in KnownIndex index) => _attributes[index]._key == key,
         );
         return index.isNone ? Meaning.unset : _attributes[index]._arguments;
     }

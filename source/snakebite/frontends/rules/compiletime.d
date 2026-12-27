@@ -106,7 +106,13 @@ private Meaning anyMeaningOf(Lookup)(
             const child = scope_.firstChild(node);
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
-            const inner = oneMeaningOf(elaboration, scope_, child);
+            const written = meaningOf(elaboration, scope_, child);
+            // dmd drops the qualifier of a name that is no type.
+            const isNamed = isName(scope_.node(child).kind)
+                && written.isValid && !written.isType && !written.isSequence;
+            if (isNamed)
+                return written;
+            const inner = asOneMeaning(elaboration, scope_, written, child);
             checkTables(scope_, node);
             if (inner.isType)
                 return Meaning(
@@ -198,6 +204,16 @@ private Meaning anyMeaningOf(Lookup)(
                 message, expansion, templateMixin:
             internalFailure("this node is not a type or an expression");
     }
+}
+
+
+// Whether a node of the kind `kind` names something. It can have a qualifier
+// before it, as in `const shared a`.
+private bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
+    with (Node.Kind)
+        return kind == name || kind == slot || kind == lateName
+            || kind == moduleScope || kind == dot || kind == instance
+            || kind == qualified;
 }
 
 
@@ -370,7 +386,8 @@ package Nullable!Type typeAt(Lookup)(
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isType) {
-        if (elaboration.hasOpaqueEnum)
+        // Nearly each type is a basic one, which refers to no enum.
+        if (!meaning.type.isBasic)
             checkValues(elaboration, scope_, node, meaning.type);
         return meaning.type.nullable;
     }

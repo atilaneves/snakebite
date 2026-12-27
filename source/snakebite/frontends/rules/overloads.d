@@ -66,13 +66,18 @@ package struct Arguments {
     ) const {
         const held = elaboration
             .heldFrom(first)[numArguments + 1 + hasReceiver + index];
-        if (!held.isValue)
-            return Called(
-                elaboration.runtimeTypeOf(held),
-                held.isRuntime && held.hasAddress,
-                Nullable!TypedValue.init,
-                elaboration.enumTargetOf(held),
-            );
+        if (!held.isValue) {
+            const enum_ = elaboration.enumTargetOf(held);
+            // dmd folds an argument before it looks for the function.
+            return enum_.isFolded
+                ? Called(enum_.type)
+                : Called(
+                    elaboration.runtimeTypeOf(held),
+                    held.isRuntime && held.hasAddress,
+                    Nullable!TypedValue.init,
+                    enum_,
+                );
+        }
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,
@@ -260,8 +265,17 @@ package InstanceIndex choose(Lookup)(
         // program, also when another template matches.
         if (match.isNull)
             return InstanceIndex.init;
-        if (match.get.isNone)
+        if (match.get.isNone) {
+            const canHaveFunction = isCall && hasOthers
+                && record.form == Template.Form.block;
+            if (canHaveFunction && hasFunction(elaboration, instance))
+                module_.notImplementedAt(
+                    module_.positionOf(record.parameters),
+                    "a call that gives the arguments of a template to the"
+                        ~ " function in it",
+                );
             continue;
+        }
         // dmd makes the instance of such a template. When that is no function,
         // the call has no function, also when another one matches
         // (`applyTemplate` in `functionResolve` in `templatesem.d`).
@@ -356,6 +370,31 @@ package InstanceIndex choose(Lookup)(
     return isAmbiguous || bestMatch.isRefused
         ? InstanceIndex.init
         : best;
+}
+
+
+// Whether the block of the template of `instance` has a function, and no
+// template, with the name of the template. dmd then takes the arguments of the
+// template from the ones of a call (`onemember` of `TemplateDeclaration`).
+private bool hasFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.rules.declarations: memberAt, templateOf;
+    import snakebite.frontends.syntax.parser: Validity;
+
+    const own = elaboration.instance(instance);
+    if (elaboration.readBody(own.module_, own.template_) != Validity.valid)
+        return false;
+    const slot = elaboration.templateOf(instance).eponymousSlot;
+    if (slot.isNone)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    const member = memberAt(elaboration, scope_, slot);
+    return !member.isNone
+        && scope_.node(member).kind == Node.Kind.template_
+        && scope_.template_(templateOf(scope_, member)).form
+            == Template.Form.function_;
 }
 
 
