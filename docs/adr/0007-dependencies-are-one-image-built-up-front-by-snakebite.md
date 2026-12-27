@@ -33,6 +33,10 @@ builds the image lazily, on first dependency symbol request. With the
 `--build` option, build statements build the image and ninja's rule
 decides when (ADR-0021 item 14).
 
+Whether a program is valid comes before its image, with each frontend: the
+constructors of a dependency can run when the image loads, and a compiler runs
+nothing of a program that is not valid.
+
 The image links against the same shared druntime as the host
 (ADR-0008). Image build time gets its own row in the bench table. It
 is neither frontend time nor run time.

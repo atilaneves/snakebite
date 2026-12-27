@@ -18,6 +18,13 @@ which retains the original D symbols in the image. There are no forwarding
 wrappers or changes to the calling convention. Overloaded templates are
 instantiated separately with `__traits(getOverloads)`.
 
+With the fused frontend (`--frontend=fused`), the program is compiled before its
+image is prepared, so that a program that is not valid builds no image and runs
+no constructor of a dependency. That frontend stops at a function that no
+backend can execute, so the image of each program that it compiles holds no such
+instance. Its image source depends on the root code only through the kind of
+`main`: a C `main` does not start the D runtime.
+
 Root-defined templates stay in the guest. Instances that require private names,
 guest-local types, or a captured context cannot be compiled in the image and
 keep the normal backend fallback.
@@ -165,6 +172,10 @@ they are unchanged, preparation loads the existing image directly. It does not
 discover templates, probe the compiler, or
 read and hash input contents. File identity, size, modification time, and change
 time detect replaced files and same-size edits with restored modification times.
+
+The fused frontend has its own record, `images/compiled.json`, with the image
+source in place of the metadata of the root sources. An edit of the root sources
+keeps the image, and no run with the dmd frontend is necessary.
 
 If only root source metadata changed, preparation checks whether the generated
 template references changed. If they did not, it reuses the image and updates
