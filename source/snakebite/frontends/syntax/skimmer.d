@@ -33,7 +33,9 @@ package(snakebite.frontends) Validity skim(
     auto skimmer = Skimmer(TokenReader(syntax, identifiers));
     skimmer.advance;
     skimmer.readModuleName;
-    skimmer.declarations(Skimmer.Context.init, Token.Kind.end);
+    skimmer.declarations(Skimmer.Context.init);
+    if (skimmer.token != Token.Kind.end)
+        skimmer.fail;
     return skimmer.validity;
 }
 
@@ -174,13 +176,10 @@ private struct Skimmer {
             skipParentheses;
     }
 
-    // The declarations up to the token `end`, which stays the token.
-    private void declarations(Context context, in Token.Kind end) {
-        while (token != end) {
-            if (token == Token.Kind.end || token == Token.Kind.braceClose)
-                return fail;
+    // The declarations up to a `}` or the end of the text, which stays the token.
+    private void declarations(Context context) {
+        while (token != Token.Kind.braceClose && token != Token.Kind.end)
             declaration(context);
-        }
     }
 
     // One declaration. An attribute with `:` after it changes `context`.
@@ -327,7 +326,7 @@ private struct Skimmer {
 
     private void block(Context context) {
         advance;
-        declarations(context, Token.Kind.braceClose);
+        declarations(context);
         expect(Token.Kind.braceClose);
     }
 
@@ -337,7 +336,7 @@ private struct Skimmer {
         else if (!accept(Token.Kind.colon))
             declaration(context);
         else
-            declarations(context, Token.Kind.end);
+            declarations(context);
     }
 
     // A block or a declaration that the module does not have.
@@ -346,7 +345,7 @@ private struct Skimmer {
             return skipBlock;
         const outer = _isDiscarded;
         _isDiscarded = true;
-        declaration(context);
+        blockOrDeclaration(context);
         _isDiscarded = outer;
     }
 

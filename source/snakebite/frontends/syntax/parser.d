@@ -510,11 +510,14 @@ package(snakebite.frontends) struct Parser {
 
     // The branches after the `)` of a condition. `read` reads each of them, and
     // gets whether it is the one after `else`. D refuses an `else` that a
-    // reader could give to another condition than D does. The result says
-    // whether there is an `else`.
+    // reader could give to another condition than D does. A condition with a `:`
+    // has all that follows, and waits for no `else`. The result says whether
+    // there is an `else`.
     package bool branches(scope void delegate(in bool isElse) @safe read) {
         {
-            const awaited = _isElseAwaited.setUntilEnd(true);
+            const awaited = _isElseAwaited.setUntilEnd(
+                _isElseAwaited || token != Token.Kind.colon,
+            );
             read(/*isElse*/ false);
         }
         if (!accept(Keyword.else_))
