@@ -62,22 +62,49 @@ package bool hasScriptLine(in char[] text) @safe @nogc nothrow pure {
 
 // Calls `take` with the byte that each line of `text` starts at.
 package void eachLineStart(alias take)(in char[] text) {
-    import std.algorithm.searching: canFind;
-    import std.string: indexOf, representation;
-    import std.utf: byCodeUnit;
+    import std.algorithm.searching: canFind, find;
+    import std.string: representation;
+
+    // Phobos uses the fast search of the C library only for a number, and not
+    // for a `char`.
+    enum ubyte carriageReturn = '\r';
+    enum ubyte lineFeed = '\n';
 
     // Most texts have line feeds only, and a search for those is fast.
     const bytes = text.representation;
-    const hasOther = bytes.canFind('\r') || bytes.canFind(lineSeparator[0]);
+    const hasOther = bytes.canFind(carriageReturn) || text.hasUnicodeEnd;
     for (size_t start = 0; start != text.length;) {
         take(start);
         const isScriptLine = start == 0 && text.hasScriptLine;
         if (!hasOther || isScriptLine) {
-            const feed = text.byCodeUnit.indexOf('\n', start);
-            start = feed == -1 ? text.length : feed + 1;
+            const rest = bytes[start .. $].find(lineFeed);
+            start = text.length - rest.length;
+            if (rest.length != 0)
+                ++start;
         } else
             start = nextLineStart(text, start);
     }
+}
+
+
+// Whether U+2028 or U+2029 is in `text`. Many texts have another character that
+// starts with the same byte.
+private bool hasUnicodeEnd(in char[] text) @safe @nogc nothrow pure {
+    import std.algorithm.searching: find;
+    import std.string: representation;
+
+    // Phobos uses the fast search of the C library only for a number, and not
+    // for a `char`.
+    enum ubyte firstByte = lineSeparator[0];
+
+    // `auto`: the loop goes over the characters that start with that byte.
+    auto rest = text.representation.find(firstByte);
+    while (rest.length != 0) {
+        if (isUnicodeEnd(text[$ - rest.length .. $]))
+            return true;
+        rest = rest[1 .. $].find(firstByte);
+    }
+    return false;
 }
 
 

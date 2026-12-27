@@ -4,6 +4,10 @@ module snakebite.frontends.rules.meanings;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -86,6 +90,7 @@ package(snakebite.frontends) struct Meaning {
     // of the item in `Meanings`.
     private uint _bits;
 
+    pragma(inline, true)
     private this(in Kind kind, in uint index) @safe @nogc nothrow pure
     in (index < 1 << numIndexBits)
     {
@@ -105,6 +110,7 @@ package(snakebite.frontends) struct Meaning {
     // A parameter or a variable of a function that the rules read before.
     package enum Meaning ended = Meaning(Kind.none, Absence.ended);
 
+    pragma(inline, true)
     package this(in Type type) @safe @nogc nothrow pure {
         this(Kind.type, type.number);
     }
@@ -133,10 +139,12 @@ package(snakebite.frontends) struct Meaning {
         return kind == Kind.sequence;
     }
 
+    pragma(inline, true)
     package this(in FunctionIndex function_) @safe @nogc nothrow pure {
         this(Kind.function_, function_.value);
     }
 
+    pragma(inline, true)
     package this(in LocalIndex local) @safe @nogc nothrow pure {
         this(Kind.local, local.value);
     }
@@ -189,6 +197,7 @@ package(snakebite.frontends) struct Meaning {
         return (index & flagBit) != 0;
     }
 
+    pragma(inline, true)
     package static Meaning ofRuntime(in Type type, in bool hasAddress)
         @safe @nogc nothrow pure
     {
@@ -250,18 +259,21 @@ package(snakebite.frontends) struct Meaning {
         return InstanceIndex(index);
     }
 
+    pragma(inline, true)
     package FunctionIndex function_() const @safe @nogc nothrow pure
     in (isFunction)
     {
         return FunctionIndex(index);
     }
 
+    pragma(inline, true)
     package LocalIndex local() const @safe @nogc nothrow pure
     in (isLocal)
     {
         return LocalIndex(index);
     }
 
+    pragma(inline, true)
     package Type runtimeType() const @safe @nogc nothrow pure
     in (isRuntime)
     {
@@ -278,12 +290,14 @@ package(snakebite.frontends) struct Meaning {
         return kind != Kind.none;
     }
 
+    pragma(inline, true)
     package Type type() const @safe @nogc nothrow pure
     in (isType)
     {
         return Type.ofNumber(index);
     }
 
+    pragma(inline, true)
     package static Meaning ofBool(in bool value) @safe @nogc nothrow pure {
         // `Meanings` has these two values first.
         return Meaning(Kind.value, value);
@@ -380,6 +394,7 @@ package struct Meanings {
         return Meaning(Meaning.Kind.value, _values.intern(value));
     }
 
+    pragma(inline, true)
     package TypedValue valueOf(in Meaning meaning) const @nogc
     in (meaning.isValue)
     {
@@ -393,6 +408,7 @@ package struct Meanings {
     }
 
     // The enum of an expression whose meaning is `meaning`, or none.
+    pragma(inline, true)
     package EnumTarget enumTargetOf(in Meaning meaning) const @nogc {
         return meaning.kind == Meaning.Kind.runtimeOfEnum
             ? EnumTarget.ofNumber(cast(uint) _values[meaning.index].bits)
@@ -401,6 +417,7 @@ package struct Meanings {
 
     // The type of an expression whose value is known only when the program
     // runs.
+    pragma(inline, true)
     package Type runtimeTypeOf(in Meaning meaning) const @nogc {
         return meaning.isRuntime
             ? meaning.runtimeType
@@ -411,6 +428,7 @@ package struct Meanings {
         return Meaning(Meaning.Kind.symbol, _symbols.intern(symbol));
     }
 
+    pragma(inline, true)
     package Symbol symbolOf(in Meaning meaning) const @nogc
     in (meaning.isSymbol)
     {
