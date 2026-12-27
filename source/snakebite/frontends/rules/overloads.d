@@ -841,36 +841,18 @@ private Nullable!Matches matchedCall(Lookup)(
         // With one function, a conversion with no answer is an error of the
         // call and not of the choice.
         if (isGiven && hasOthers) {
-            const match = matchOf(
-                elaboration,
-                arguments.calledAt(elaboration, number).runtimeType,
-                type.get,
-                isRef,
-            );
+            const from =
+                arguments.calledAt(elaboration, number).runtimeType;
+            const match = matchOf(elaboration, from, type.get, isRef);
             if (match.isNull && isRef)
-                scope_.notImplemented(
-                    node,
-                    dependsOnValue,
-                );
-            const known = match.get(matchIfItFits(
-                elaboration,
-                arguments.calledAt(elaboration, number).runtimeType,
-                type.get,
-            ));
+                scope_.notImplemented(node, dependsOnValue);
+            const known =
+                match.get(matchIfItFits(elaboration, from, type.get));
             result.ofCall = min(result.ofCall, known);
             result.isRefused |= known == Match.none;
             if (!parameters.areInFrom(firstDeduced, parts.type)) {
-                // dmd chooses a function template when the value converts, and
-                // only then finds that a `ref` cannot take its address.
-                const isLate = isRef && known == Match.none
-                    && template_.form == Template.Form.functionTemplate;
-                const pattern = isLate
-                    ? matchOf(
-                        elaboration,
-                        arguments.calledAt(elaboration, number).runtimeType,
-                        type.get,
-                        /*isRef*/ false,
-                    ).get(Match.possiblyQualifies)
+                const pattern = template_.form == Template.Form.functionTemplate
+                    ? matchOfPattern(elaboration, from, type.get)
                     : known;
                 if (pattern == Match.none)
                     return Matches.none.nullable;
@@ -886,6 +868,47 @@ private Nullable!Matches matchedCall(Lookup)(
     if (hasDefault && template_.form == Template.Form.functionTemplate)
         result.ofCall = Match.none;
     return result.nullable;
+}
+
+
+// How well an argument of the type `from` matches the type `to` of a parameter
+// of a function template, where `to` depends on no argument of the call.
+// dmd chooses with this match first. It does not look at the qualifiers of a
+// basic type, nor at a `ref` (`deduceType` in `templatesem.d`).
+private Match matchOfPattern(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.typetable".Type from,
+    in imported!"snakebite.frontends.rules.typetable".Type to,
+) {
+    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    const isSame = from.unqualified == to.unqualified;
+    if (isSame && elaboration.valuesOf(from).isBasic)
+        return Match.exact;
+    const kind = elaboration.kindOf(from);
+    const isOfOneKind = kind == elaboration.kindOf(to);
+    if (kind == TypeTable.Kind.enum_ && !isOfOneKind) {
+        const match =
+            matchOfPattern(elaboration, elaboration.valuesOf(from), to);
+        return match == Match.exact ? Match.converts : match;
+    }
+    const isOneArray = kind == TypeTable.Kind.staticArray && isOfOneKind
+        && elaboration.lengthOf(from) == elaboration.lengthOf(to);
+    const isInout = isOfOneKind && elaboration.hasInout(to)
+        && (kind == TypeTable.Kind.pointer
+            || kind == TypeTable.Kind.dynamicArray);
+    if (isOneArray || isInout) {
+        const match = matchOfPattern(
+            elaboration,
+            elaboration.nextOf(from),
+            elaboration.nextOf(to),
+        );
+        if (match != Match.none)
+            return match;
+    }
+    return matchOf(elaboration, from, to, /*isRef*/ false)
+        .get(matchIfItFits(elaboration, from, to));
 }
 
 
