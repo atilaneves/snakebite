@@ -163,9 +163,11 @@ package Value promoted(Reading)(
     import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
 
-    const value = reading.withoutEnum(
-        reading.settled(argument.kept.get(argument.value)),
-    );
+    const own = reading.settled(argument.kept.get(argument.value));
+    // dmd promotes a `float`, but not a value of an enum of `float`.
+    if (!own.type.isBasic && own.isNumber && own.basic == BasicType.float_)
+        return own;
+    const value = reading.withoutEnum(own);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
@@ -359,10 +361,27 @@ private const(CallPlan)* newPlan(Lookup)(
 ) {
     import snakebite.frontends.rules.mangling: symbolOf;
 
+    noteOutside(elaboration, function_);
     return elaboration.planOf(
         nativeSignatureOf(elaboration, function_, given),
         symbolOf(elaboration, function_),
         nameOf(elaboration, function_),
+    );
+}
+
+
+// Notes that the code takes `function_` from another object.
+private void noteOutside(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    import snakebite.frontends.rules.mangling: symbolOf;
+
+    const instance = elaboration.instance(function_.instance);
+    elaboration.noteOutside(
+        symbolOf(elaboration, function_),
+        instance.module_,
+        elaboration.templateOf(function_.instance).calledWith,
     );
 }
 
@@ -508,11 +527,13 @@ package Address addressOf(Lookup)(
     import snakebite.frontends.rules.mangling: symbolOf;
 
     const function_ = elaboration.functionAt(index);
-    if (function_.isCompiled)
+    if (function_.isCompiled) {
+        noteOutside(elaboration, function_);
         return elaboration.addressOfSymbol(
             symbolOf(elaboration, function_),
             nameOf(elaboration, function_),
         );
+    }
     return elaboration.addressOfGuest(
         function_.code,
         nativeSignatureOf(

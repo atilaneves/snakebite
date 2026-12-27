@@ -8,6 +8,7 @@ import snakebite.ffi.argumentplan: Linkage;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
+import snakebite.frontends.rules.symbols: ownSymbolOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -28,20 +29,15 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
 
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
+    const own = ownSymbolOf(elaboration, function_);
+    if (!own.isNone)
+        return elaboration.spellingOf(own);
     const template_ = &elaboration.templateOf(function_.instance);
-    const attributes = template_.attributes;
-    if (!attributes.symbolName.isNone) {
-        const scope_ = elaboration.scopeOf(function_.instance);
-        const name = scope_.identifierOf(attributes.symbolName);
-        return elaboration.spellingOf(name);
-    }
     const isInModule = elaboration.instance(function_.instance).outer.isNone
         && template_.form == Template.Form.function_;
     if (isInModule) {
         const scope_ = elaboration.scopeOf(function_.instance);
         const name = scope_.identifierOf(template_.name);
-        if (hasPlainSymbol(attributes.linkage))
-            return elaboration.spellingOf(name);
         if (name == Identifiers.WellKnown.main_)
             return mainSymbol;
     }
@@ -58,18 +54,14 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredVariable variable,
 ) {
-    const scope_ = elaboration.scopeOf(variable);
-    const record = variable.record;
-    if (!record.symbolName.isNone)
-        return elaboration.spellingOf(scope_.identifierOf(record.symbolName));
-    const name = variable.name;
-    if (variable.instance.isNone && hasPlainSymbol(record.linkage))
-        return elaboration.spellingOf(name);
+    const own = ownSymbolOf(elaboration, variable);
+    if (!own.isNone)
+        return elaboration.spellingOf(own);
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
     writer.put("_D");
-    writer.around(variable.instance, scope_);
-    writer.identifier(name);
+    writer.around(variable.instance, elaboration.scopeOf(variable));
+    writer.identifier(variable.name);
     writer.type(variable.type, Qualifiers.none);
     return writer.text;
 }
@@ -144,6 +136,18 @@ package const(char)[] mangledMeaning(Lookup)(
 }
 
 
+// The name of the module of `scope_` as each symbol in it has it.
+package const(char)[] mangledModuleName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // `auto`: it writes the text.
+    auto writer = start(elaboration);
+    writer.around(InstanceIndex.init, scope_);
+    return writer.text;
+}
+
+
 // Whether `function_` is a constructor, which gives the value that it made as a
 // function that returns `ref` does.
 package bool isConstructor(Lookup)(
@@ -172,6 +176,11 @@ private const(char)[] mangledFunction(Lookup)(
         return null;
     const index = function_.function_;
     const instance = elaboration.functionAt(index).instance;
+    if (needsCall(elaboration, instance))
+        scope_.notImplemented(
+            node,
+            "the symbol of a template that only a call makes a function of",
+        );
     if (isInferred(elaboration, index)) {
         if (!readNow(elaboration, index))
             return null;
@@ -181,6 +190,30 @@ private const(char)[] mangledFunction(Lookup)(
             "the symbol of a function in an instance of a template",
         );
     return symbolOf(elaboration, elaboration.functionAt(index));
+}
+
+
+// Whether dmd can make no function of the function template of `instance`
+// before a call: the arguments of the call can add to those of the template, or
+// choose another template (`needsTypeInference` in `expressionsem.d`). The
+// symbol is then that of the template with its arguments.
+private bool needsCall(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import std.algorithm.searching: any;
+
+    const template_ = &elaboration.templateOf(instance);
+    if (template_.form != Template.Form.functionTemplate)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    const made = elaboration.instance(instance);
+    const set = elaboration.symbolOf(made.symbol);
+    const isOnly = set.template_ == made.template_
+        && (set.isAlone || template_.nextOverload.isNone);
+    return !isOnly || template_.isVariadic || scope_
+        .calledWith(made.template_)
+        .any!(node => scope_.node(node).passedAs.isAuto);
 }
 
 
@@ -246,12 +279,22 @@ private struct Mangler(Lookup) {
         final switch (_elaboration.templateOf(instance).form)
                 with (Template.Form) {
             case members:
-                return declaredName(_elaboration.instance(instance).result.type);
+                return declaredName(
+                    _elaboration.instance(instance).result.type,
+                );
             case function_, functionTemplate:
                 functionName(instance);
                 return functionType(
                     functionOf(instance, scope_),
                     WithResult.no,
+                );
+            // For D, what the text declares is directly in what is around it.
+            case mixedStatements, mixedDeclarations:
+                return around(outer, scope_);
+            case mixinTemplate:
+                scope_.notImplementedAt(
+                    /*position*/ 0,
+                    "the symbol of something in a mixin of a template",
                 );
             case block, struct_, union_, constant, alias_:
                 around(outer, scope_);
@@ -332,16 +375,15 @@ private struct Mangler(Lookup) {
     }
 
     // Stops when `meaning`, the argument for the `alias` parameter at `node`,
-    // is a declaration that is also its default argument. `a!S` and `a!()` are
-    // then one instance. For its symbol, dmd takes the type `S` or the
-    // declaration `S`, as the first of them that it reads says.
+    // is also its default argument. `a!b` and `a!()` are then one instance. For
+    // its symbol, dmd takes the type or the value of `b`, or the declaration
+    // `b`, as the first of them that it reads says.
     private void checkDefault(
         in Scope scope_,
         in NodeIndex node,
         in Meaning meaning,
     ) {
         import snakebite.frontends.rules.arguments: defaultMeaning;
-        import snakebite.frontends.rules.typetable: isDeclaredByName;
         import snakebite.frontends.syntax.representation:
             ParameterUse, TemplateParameterParts;
 
@@ -349,13 +391,7 @@ private struct Mangler(Lookup) {
         if (scope_.node(node).parameterUse.kind != ParameterUse.Kind.alias_
                 || scope_.isAbsent(default_))
             return;
-        const isEnumMember = meaning.isValue && _elaboration
-            .kindOf(_elaboration.valueOf(meaning).type)
-                == TypeTable.Kind.enum_;
-        const isDeclared = isEnumMember || (meaning.isType
-            && _elaboration.kindOf(meaning.type).isDeclaredByName);
-        if (isDeclared
-                && defaultMeaning(*_elaboration, scope_, node) == meaning)
+        if (defaultMeaning(*_elaboration, scope_, node) == meaning)
             scope_.notImplemented(
                 default_,
                 "the symbol of a template with this default argument",

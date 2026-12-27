@@ -21,19 +21,24 @@ package(snakebite) struct Identifiers {
     // module that each module imports, and what the compiler takes from it.
     private enum string[] wellKnown = [
         "main",
-        "__ctfe",
         "alignof", "classinfo", "dig", "dup", "epsilon", "idup", "infinity",
         "init", "keys", "length", "mangleof", "mant_dig", "max",
         "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
         "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof",
         "stringof", "tupleof", "values",
-        "compiles", "getAliasThis", "getMember", "hasCopyConstructor",
-        "hasMember", "hasPostblit", "isArithmetic", "isAssociativeArray",
-        "isFloating", "isIntegral", "isPOD",
-        "isSame", "isScalar", "isStaticArray", "isTemplate", "isUnsigned",
-        "initSymbol", "isZeroInit", "needsDestruction",
+        "allMembers", "compiles", "derivedMembers", "getAliasThis",
+        "getAttributes", "getMember", "hasCopyConstructor", "hasMember",
+        "hasPostblit", "identifier", "initSymbol", "isAbstractClass",
+        "isAbstractFunction", "isArithmetic", "isAssociativeArray",
+        "isCopyable", "isDisabled", "isFinalClass", "isFinalFunction",
+        "isFloating", "isIntegral", "isLazy", "isNested", "isOut",
+        "isOverrideFunction", "isPOD", "isRef", "isSame", "isScalar",
+        "isStaticArray", "isStaticFunction", "isTemplate", "isUnsigned",
+        "isVirtualFunction", "isVirtualMethod", "isZeroInit",
+        "needsDestruction", "parent",
         "nogc", "property", "safe", "system", "trusted",
         "object",
+        "__ctfe",
         "disable", "live",
         // The languages that a function can have, and what a `pragma` says of
         // one.
@@ -84,9 +89,9 @@ package(snakebite) struct Identifiers {
     }
 
     // Whether an operator calls the member of a struct with this name.
-    package static bool isOperator(in IdentifierNumber identifier)
-        @safe @nogc nothrow pure
-    {
+    package(snakebite.frontends) static bool isOperator(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
         return identifier.value >= WellKnown.opApply_.value
             && identifier.value <= WellKnown.opUnaryRight_.value;
     }

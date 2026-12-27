@@ -25,6 +25,14 @@
 // (`el_sideeffect` of `elem.d`), also in the code that dmd adds: the check of
 // an index and the comparison of memory are calls.
 //
+// While dmd compiles, it runs the parts in the order of the source, one time
+// each (`interpretAssignCommon`, `resolveIndexing` and `interpretCommon` of
+// `dinterpret.d`). It takes an operand at its turn: a number as it is, and an
+// array or a place as where it is. The code has the order above. Where a part
+// has an effect, the writer notes what a run has to do first
+// (`CodeWriter.runFirst`) and what it does not do again
+// (`CodeWriter.repeatWhenRun`).
+//
 // The rules write no code for an operand that is a variable: its value stays
 // where it is, and an instruction reads it there later. The rules read each
 // part of an expression one time, in the order of the source. When a part has
@@ -37,6 +45,9 @@ module snakebite.frontends.rules.order;
 private:
 
 
+import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.mixins: readPart, unmixed;
+import snakebite.frontends.rules.reading: CodeTurn;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -80,9 +91,9 @@ package bool isOrderSeen(Reading)(
     in NodeIndex first,
     in NodeIndex later,
 ) {
-    const kind = reading.node(first).kind;
+    const kind = reading.node(unmixed(reading, first)).kind;
     const isCode = kind != Node.Kind.integer
-        && (kind != Node.Kind.slot || meansFunction(reading, first));
+        && (!kind.isOwnName || meansFunction(reading, first));
     return isCode && canBeSeen(reading, later);
 }
 
@@ -95,6 +106,119 @@ package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether a node of the kind `kind` is a name that can be a variable of the
+// function.
+private bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
+    return kind == Node.Kind.slot || kind == Node.Kind.lateName;
+}
+
+
+// What dmd takes of a part of an expression when its turn comes, while it
+// compiles.
+package enum Taken {
+    // The value. For a slice, that is where its elements are.
+    value,
+    // Where the storage is.
+    place,
+}
+
+
+// The part `value` for use after the code since `later`, that of the parts that
+// follow it in the source. A run while the program compiles gets it as it was
+// when its turn came; native code reads it now.
+package Value takenInTurn(Taken taken, Reading)(
+    ref Reading reading,
+    in Value value,
+    in CodeTurn later,
+) {
+    return takenInTurn!taken(reading, value, later, reading.position);
+}
+
+
+// As above, when the code of the value itself is after that of the later parts
+// too. It starts at `start`.
+package Value takenInTurn(Taken taken, Reading)(
+    ref Reading reading,
+    in Value value,
+    in CodeTurn later,
+    in CodeWriter.Position start,
+) {
+    if (!Reading.hasCode || !reading.canChangeSince(later))
+        return value;
+    const result = taken == Taken.place
+        ? withOwnAddress(reading, value)
+        : value.isShared ? reading.owned(value) : value;
+    reading.runFirst(later.place, start);
+    return result;
+}
+
+
+// `value` with an address that the program cannot change.
+package Value withOwnAddress(Reading)(ref Reading reading, in Value value) {
+    return value.access == Access.behindVariable
+        ? value.withFixedAddress(reading.withOwnAddress(value.place))
+        : value;
+}
+
+
+// The variable of a function that the expression at `node` is, or null.
+package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    variableAt(Reading)(ref Reading reading, in NodeIndex written)
+{
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.meanings: LocalIndex;
+
+    const node = unmixed(reading, written);
+    if (!reading.node(node).kind.isOwnName)
+        return Nullable!LocalIndex.init;
+    const meaning = meaningOf(*reading.elaboration, reading.source, node);
+    return meaning.isLocal
+        ? Nullable!LocalIndex(meaning.local)
+        : Nullable!LocalIndex.init;
+}
+
+
+// Whether the expression at `node` is the storage of a variable, of a part of
+// one, or of what an address refers to, and this frontend can say so. Its value
+// has an address.
+package bool isStorage(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
+    switch (reading.node(node).kind) with (Node.Kind) {
+        case slot, lateName:
+            return !meansFunction(reading, node);
+        case dereference:
+            return true;
+        case index:
+            return isStorage(reading, reading.firstChild(node));
+        case dot: {
+            if (!partType(reading, node).isNull)
+                return true;
+            // `a.b` can also be a call when `a` is another `.`.
+            const base = unmixed(reading, reading.firstChild(node));
+            const kind = reading.node(base).kind;
+            return (kind == index || kind == dereference)
+                && isStorage(reading, base);
+        }
+        // Each other expression has a value of its own, or stops the run.
+        default:
+            return false;
+    }
+}
+
+
+// The variable of the function that has the storage at `node` (`isStorage`) in
+// it, or null when the storage is behind an address.
+package Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    holderOf(Reading)(ref Reading reading, in NodeIndex written)
+{
+    const node = unmixed(reading, written);
+    const kind = reading.node(node).kind;
+    return kind == Node.Kind.index || kind == Node.Kind.dot
+        ? holderOf(reading, reading.firstChild(node))
+        : variableAt(reading, node);
+}
+
+
 // The operand `value`, whose place counts and not what is there, for use after
 // the code of the expression at `later` ran.
 package Value placedBefore(Reading)(
@@ -103,7 +227,7 @@ package Value placedBefore(Reading)(
     in NodeIndex later,
 ) {
     return value.access == Access.behindVariable && canAssign(reading, later)
-        ? withOwnPlace(reading, value)
+        ? withOwnAddress(reading, value)
         : reading.settled(value);
 }
 
@@ -111,7 +235,7 @@ package Value placedBefore(Reading)(
 // The operand `value`, whose place counts, for use after any other code.
 package Value withOwnPlace(Reading)(ref Reading reading, in Value value) {
     return value.access == Access.behindVariable
-        ? value.withFixedAddress(reading.withOwnAddress(value.place))
+        ? withOwnAddress(reading, value)
         : reading.settled(value);
 }
 
@@ -148,7 +272,10 @@ package bool readsTargetFirst(
 
 
 // Whether the code of the expression at `node` can change a variable.
-package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
+package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
+    if (reading.isInvalid)
+        return false;
     const item = reading.node(node);
     // In a `with`, the name of a variable can mean a function too.
     if (!item.assigns && !reading.elaboration.isInWith)
@@ -170,17 +297,18 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
         // The parts of another expression say it for the expression.
         case slot, name, moduleScope, binary, unary, conditional, cast_,
                 andAnd, orOr, not, addressOf, dereference, index, slice, comma,
-                arrayLiteral, namedArgument:
+                arrayLiteral, namedArgument, lateName, mixedPart:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, localImport,
-                foreachForm, variableRecord, breakTo, continueTo, goto_,
-                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, staticVariable,
-                alias_, enumConstant, enumType, enumMember, successor,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, staticVariable, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message, expansion,
+                templateMixin:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
@@ -188,7 +316,7 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
-    return kind == Node.Kind.slot || kind == Node.Kind.name;
+    return kind.isOwnName || kind == Node.Kind.name;
 }
 
 
@@ -220,6 +348,13 @@ private bool canStop(Reading)(
     if (isName(kind))
         return meansFunction(reading, node);
     final switch (kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!canStop(
+                reading,
+                node,
+                /*invalid*/ false,
+                division,
+            );
         case integer, boolean, null_, floating_, string_, dollar,
                 basicType:
             return false;
@@ -233,19 +368,21 @@ private bool canStop(Reading)(
             return partType(reading, node).isNull;
         // Loading an operand early is right also when nothing can fail.
         case slot, name, moduleScope, instance, index, slice, call, comma,
-                functionLiteral, missing, arrayLiteral, is_, traits, typeid_,
-                fileName, lineNumber, new_, obsoleteType, qualified, pointer,
-                functionType, parameterType, typeof_, vector, namedArgument:
+                functionLiteral, missing, arrayLiteral, is_, traits,
+                obsoleteType, qualified, pointer, functionType, parameterType,
+                typeof_, vector, namedArgument, lateName, typeid_, fileName,
+                lineNumber, new_:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, localImport,
-                foreachForm, variableRecord, breakTo, continueTo, goto_,
-                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, staticVariable,
-                alias_, enumConstant, enumType, enumMember, successor,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, staticVariable, alias_, enumConstant, enumType,
+                enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message, expansion,
+                templateMixin:
         case Node.Kind.expression:
             return true;
     }
@@ -257,8 +394,10 @@ private bool canStop(Reading)(
 private bool canDivide(Reading)(ref Reading reading, in NodeIndex node) {
     const operator = reading.node(node).operator;
     return (operator == Operator.divide || operator == Operator.modulo)
-        && reading.node(reading.parts!OperandParts(node).right).kind
-            != Node.Kind.integer;
+        && reading.node(unmixed(
+            reading,
+            reading.parts!OperandParts(node).right,
+        )).kind != Node.Kind.integer;
 }
 
 
@@ -275,7 +414,8 @@ private bool anyChild(alias predicate, Reading)(
 
 // Whether the expression at `node` has a `$` of the array that it is an index
 // or a bound of. One in an inner index is of the inner array.
-package bool hasDollar(Reading)(ref Reading reading, in NodeIndex node) {
+package bool hasDollar(Reading)(ref Reading reading, in NodeIndex written) {
+    const node = unmixed(reading, written);
     const kind = reading.node(node).kind;
     if (kind == Node.Kind.index || kind == Node.Kind.slice)
         return hasDollar(reading, reading.firstChild(node));
@@ -302,7 +442,7 @@ private alias IsAlsoInMemory = Flag!"IsAlsoInMemory";
 // also be a call.
 private Nullable!Type partType(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
     in IsAlsoInMemory isAlsoInMemory = IsAlsoInMemory.no,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
@@ -311,6 +451,7 @@ private Nullable!Type partType(Reading)(
 
     alias WellKnown = Identifiers.WellKnown;
 
+    const node = unmixed(reading, written);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const kind = reading.node(node).kind;

@@ -18,7 +18,7 @@ package struct AnalysisPlace {
     // The module whose declarations are being checked. None when dmd has
     // analysed all of them: a function body comes after that.
     package ModuleIndex module_;
-    // The byte of the module that the check is at.
+    // The byte of the file of the module that the check is at.
     package uint position;
     // The module that a selective import names, while one of its names is
     // looked up. dmd analyses that module for the first use of such a name,
@@ -36,13 +36,15 @@ package void checkIsAnalysed(Lookup)(
     in uint position,
 ) {
     const place = elaboration.analysisPlace;
-    if (place.module_.isNone)
+    // The conditions of a module of the program say what the module has now.
+    if (place.module_.isNone || (user == from && from == place.module_))
         return;
     // Another module that is not analysed yet has asked for `user`.
     const isUserOther = user != place.module_
         && canImport(elaboration, user, place.module_);
     const isBefore = from == place.module_
-        ? place.position <= position
+        ? place.position
+            <= elaboration.scopeOf(from).source.placeInFile(position)
         : canImport(elaboration, from, place.module_)
             || !isImportedAt(elaboration, place, from);
     if (isUserOther || isBefore)
@@ -67,7 +69,7 @@ private bool isImportedAt(Lookup)(
     const scope_ = elaboration.scopeOf(place.module_);
     bool isAfter(in ImportIndex index) {
         const import_ = scope_.import_(index);
-        return !import_.isLocal && import_.start > place.position;
+        return !import_.isLocal && scope_.source.placeInFile(import_.start) > place.position;
     }
     const isInCycle = canImport(elaboration, place.module_, place.module_);
     if (!isInCycle && !scope_.importIndices.any!isAfter)

@@ -14,6 +14,7 @@ import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 // `typeid(a)` at `node`.
 package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.names: objectMeaning;
     import snakebite.language.call.druntimehook: ObjectMember;
 
@@ -30,6 +31,7 @@ package Value typeidValue(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "the `typeid` of an expression");
     const described = objectMeaning(*elaboration, ObjectMember.TypeInfo);
     const place = reading.temporary(described.type);
+    stopNext(reading, node, StoppedOperation.typeInformation);
     static if (Reading.hasCode)
         reading.loadFixedAddress(
             place,

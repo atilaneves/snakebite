@@ -35,7 +35,6 @@ package(snakebite.frontends) alias TextIndex = Number!"text";
 // the template are the first ones.
 package(snakebite.frontends) alias MemberSlot = Number!"member";
 package(snakebite.frontends) alias TemplateIndex = Number!"template";
-package(snakebite.frontends) alias LocalImportIndex = Number!"local import";
 package(snakebite.frontends) alias VariableRecordIndex =
     Number!"variable record";
 package(snakebite.frontends) alias DeclarationIndex = Number!"declaration";

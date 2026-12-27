@@ -5,10 +5,10 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.jumps: endTarget, jumping, startTarget;
+import snakebite.frontends.rules.jumps:
+    endTarget, jumping, startTarget, Target;
 import snakebite.frontends.rules.lifetimes: beginExpression, leave;
-import snakebite.frontends.rules.statements:
-    ending, Exits, Flow, flowSince, statement;
+import snakebite.frontends.rules.statements: ending, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -88,7 +88,7 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     auto result = flowSince(reading, start);
 
     const isFinal = reading.node(node).kind == Node.Kind.finalSwitch;
-    const target = startTarget(reading, /*isLoop*/ false);
+    const target = startTarget(reading, Target.Kind.switch_);
     CodeWriter.PendingJumps toTests;
     reading.addPending(toTests, reading.jump);
     const index = elaboration.switches.length;
@@ -289,12 +289,12 @@ private void failSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         const length = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadWord(
             length,
-            elaboration.fileNameOf(reading.source).length,
+            elaboration.fileNameOf(reading.source, node).length,
         );
         const fileName = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadFixedAddress(
             fileName,
-            elaboration.fileNameAddress(reading.source.module_),
+            elaboration.fileNameAddress(reading.source, node),
         );
         const line = reading.reserveTemporary(TypeFacts.pointer);
         reading.loadWord(line, elaboration.lineOf(reading.source, node));
@@ -334,6 +334,9 @@ package Flow caseStatement(Reading)(ref Reading reading, in NodeIndex node) {
             node,
             "a case that another statement of the `switch` is around",
         );
+    foreach (each; switch_.target + 1 .. elaboration.targets.length)
+        if (elaboration.targets[each].kind != Target.Kind.loop)
+            reading.notImplemented(node, "a case in a loop at compile time");
     const place = reading.targetHere;
     reading.addLabel;
     // `auto`: a loop goes over it.
@@ -439,7 +442,6 @@ private void addRange(Reading)(
 
 // `goto case;`, `goto case value;` or `goto default;`.
 package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.checking: convertedMeaningAt;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;

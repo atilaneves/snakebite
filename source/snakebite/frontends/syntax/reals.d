@@ -49,7 +49,7 @@ package imported!"std.typecons".Nullable!RealBits realOf(
     import core.stdc.stdlib: strtod, strtof, strtold;
     import std.array: array;
     import std.algorithm.iteration: filter;
-    import std.range: chain, only;
+    import std.range: chain;
     import std.typecons: nullable, Nullable;
     import std.utf: byCodeUnit;
 

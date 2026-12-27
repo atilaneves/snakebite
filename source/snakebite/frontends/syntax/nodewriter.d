@@ -44,7 +44,7 @@ package struct NodeWriter {
     private Column!NodeIndex _places;
 
     // The end of the last node that can assign to something. A call can, and
-    // so can a name of a function.
+    // so can a name of a function, which a trait can give too.
     private NodeIndex _lastAssignmentEnd = NodeIndex(0);
 
     package this(Representation* syntax) @nogc {
@@ -86,6 +86,15 @@ package struct NodeWriter {
     // Makes the nodes from `first` to the last one the children of `parent`.
     package void wrap(in NodeIndex first, in Node parent) {
         endLate(startLate(first, parent));
+    }
+
+    // The kind of the outermost late parent whose nodes start at `first`, or
+    // `Node.Kind.absent` when there is none.
+    package Node.Kind kindOfLate(in NodeIndex first) const @nogc {
+        const offset = first.value - _expressionStart.value;
+        if (offset >= _outermost.length || _outermost[offset].isNone)
+            return Node.Kind.absent;
+        return _lateParents[_outermost[offset]]._node.kind;
     }
 
     // Whether the nodes from `first` on, which an expression has, are an index
@@ -152,7 +161,9 @@ package struct NodeWriter {
     private void end(ref Node node, in NodeIndex first) @nogc {
         node.endAt(next);
         if (node.isAssignment || node.kind == Node.Kind.call
-                || node.kind == Node.Kind.dot || node.kind == Node.Kind.new_)
+                || node.kind == Node.Kind.dot || node.kind == Node.Kind.new_
+                || node.kind == Node.Kind.traits
+                || node.kind == Node.Kind.mixedPart)
             _lastAssignmentEnd = next;
         node.assigns = _lastAssignmentEnd.value > first.value;
     }

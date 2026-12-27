@@ -124,7 +124,8 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
         case basicType, obsoleteType, qualified, pointer, functionType,
                 parameterType, typeof_, vector:
             return true;
-        case name, slot, moduleScope, dot, instance, index, slice, traits:
+        case name, lateName, slot, moduleScope, dot, instance, index, slice,
+                traits, mixedPart:
             return meaningOf(*reading.elaboration, reading.source, node).isType;
         case integer, boolean, null_, floating_, string_, dollar,
                 functionLiteral, binary, unary, conditional, cast_, andAnd,
@@ -134,13 +135,13 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, localImport,
+                typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, variableRecord, breakTo, continueTo, goto_,
                 gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, staticVariable,
-                alias_, enumConstant, enumType, enumMember, successor,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                gotoCase, label, foreach_, staticVariable, alias_, enumConstant,
+                enumType, enumMember, successor, aggregate, field, template_,
+                templateParameter, aliasAssign, staticIf, staticForeach,
+                staticAssert, assert_, expansion, templateMixin:
         case Node.Kind.expression:
             return false;
     }

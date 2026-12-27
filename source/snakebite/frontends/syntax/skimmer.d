@@ -33,7 +33,9 @@ package(snakebite.frontends) Validity skim(
     auto skimmer = Skimmer(TokenReader(syntax, identifiers));
     skimmer.advance;
     skimmer.readModuleName;
-    skimmer.declarations(Skimmer.Context.init, Token.Kind.end);
+    skimmer.declarations(Skimmer.Context.init);
+    if (skimmer.token != Token.Kind.end)
+        skimmer.fail;
     return skimmer.validity;
 }
 
@@ -174,13 +176,10 @@ private struct Skimmer {
             skipParentheses;
     }
 
-    // The declarations up to the token `end`, which stays the token.
-    private void declarations(Context context, in Token.Kind end) {
-        while (token != end) {
-            if (token == Token.Kind.end || token == Token.Kind.braceClose)
-                return fail;
+    // The declarations up to a `}` or the end of the text, which stays the token.
+    private void declarations(Context context) {
+        while (token != Token.Kind.braceClose && token != Token.Kind.end)
             declaration(context);
-        }
     }
 
     // One declaration. An attribute with `:` after it changes `context`.
@@ -237,6 +236,11 @@ private struct Skimmer {
                 advance;
                 if (token == template_)
                     return named(grouped(own, functionStart), start);
+                const isText = token == Token.Kind.parenOpen;
+                skipOptionalParentheses;
+                // The text can be the type of a function or a variable.
+                if (isText && token != Token.Kind.semicolon)
+                    return functionOrVariables(own, functionStart);
                 hideNames;
                 return skipTo(Token.Kind.semicolon);
             case template_, struct_, class_, union_, interface_:
@@ -322,7 +326,7 @@ private struct Skimmer {
 
     private void block(Context context) {
         advance;
-        declarations(context, Token.Kind.braceClose);
+        declarations(context);
         expect(Token.Kind.braceClose);
     }
 
@@ -332,7 +336,7 @@ private struct Skimmer {
         else if (!accept(Token.Kind.colon))
             declaration(context);
         else
-            declarations(context, Token.Kind.end);
+            declarations(context);
     }
 
     // A block or a declaration that the module does not have.
@@ -341,7 +345,7 @@ private struct Skimmer {
             return skipBlock;
         const outer = _isDiscarded;
         _isDiscarded = true;
-        declaration(context);
+        blockOrDeclaration(context);
         _isDiscarded = outer;
     }
 
@@ -391,12 +395,12 @@ private struct Skimmer {
         skipParentheses;
         const outer = context._condition;
         context._condition =
-            addCondition(Condition(start, /*isElse*/ false, outer));
+            addCondition(Condition(start: start, outer: outer));
         blockOrDeclaration(context);
         if (!accept(Keyword.else_))
             return;
         context._condition =
-            addCondition(Condition(start, /*isElse*/ true, outer));
+            addCondition(Condition(start: start, isElse: true, outer: outer));
         blockOrDeclaration(context);
     }
 
@@ -533,7 +537,7 @@ private struct Skimmer {
         const name = token;
         advance;
         if (name.isName) with (Token.Kind) switch (token.kind) {
-            case assign, parenOpen:
+            case assign:
                 declareName(context, name.identifier, start);
                 return skipTo(semicolon);
             case braceOpen, colon, semicolon:
@@ -541,7 +545,8 @@ private struct Skimmer {
                 return skipToBlock;
             default:
         }
-        // `enum Type name = value;`
+        // `enum Type name = value;`, `enum name(T) = value;` or
+        // `enum name() { }`, which is a function.
         backTo(name);
         functionOrVariables(context, start);
     }

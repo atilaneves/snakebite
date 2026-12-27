@@ -1,679 +1,298 @@
 module snakebite.frontends.rules.loops;
 
 
-// `foreach` over an array or over a range of numbers.
+// The loops that the compiler runs: a `static foreach`, and a `foreach` over a
+// sequence.
 private:
 
 
-import snakebite.backends.bytecode.vm: IndexBase;
-import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.bound: Bound;
-import snakebite.frontends.rules.elaboration: Local;
-import snakebite.frontends.rules.jumps:
-    endBlock, endTarget, resolveContinues, startTarget;
-import snakebite.frontends.rules.lifetimes:
-    begin, beginExpression, construct, endExpression, StoredValue;
-import snakebite.frontends.rules.operators: Operands, writeArithmetic;
-import snakebite.frontends.rules.ranges: Range;
-import snakebite.frontends.rules.statements:
-    Exits, Flow, flowSince, qualifiersOfInferred, statement;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Addressable, Truth, Value;
-import snakebite.frontends.syntax.numbers: NodeIndex;
-import snakebite.frontends.syntax.representation:
-    BasicType, ForeachParts, isIntegerOrVoid, Node, Operator, ParameterParts,
-    Qualifiers;
-import std.typecons: Nullable, nullable;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.meanings: Meaning, TypedValue;
+import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.representation: Node, StaticForeachParts;
 
 
-package Flow foreachStatement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-) {
-    const parts = reading.parts!ForeachParts(node);
-    const firstLive = reading.numLives;
-    const visible = reading.visible;
-    // `auto`: the end of the scope is after it.
-    auto result = reading.isAbsent(parts.end)
-        ? overArray(reading, node, parts)
-        : overNumbers(reading, node, parts);
-    if (reading.isInvalid)
-        return Flow.init;
-    result.endScope(reading, firstLive);
-    endBlock(reading, visible);
-    return result;
-}
+// The variables of a loop that the compiler runs.
+package struct CompiledVariables {
+    package MemberSlot element;
+    package MemberSlot index; // can be none
+    // Whether the loop goes from the last element to the first one.
+    package bool isReverse;
+    // The slot after the last one that the loop declares. Those of its body are
+    // after its variables.
+    package uint slotsEnd;
 
+    private void bind(Lookup)(
+        ref Elaboration!Lookup elaboration,
+        in Scope scope_,
+        in Meaning meaning,
+        in size_t position,
+    ) const {
+        import snakebite.frontends.rules.compiletime: ofSize;
 
-// What the counter of a loop does. As dmd, the loop from the last value to the
-// first one takes one from the counter in the test.
-private struct Counter {
-    // The variable that no name of the source is of.
-    private Value value;
-    // The variable that the counter goes to, or null when the loop goes down to
-    // zero.
-    private Nullable!Value limit;
-    private bool isReverse;
-}
-
-
-// Writes a loop with `counter`. `declareVariables` gives the variables of the
-// loop their values, before the statement at `body_`. `flow` has the exits of
-// what is before the loop, and the result those of the loop too.
-private Flow counted(Reading, Declare)(
-    ref Reading reading,
-    in Counter counter,
-    in NodeIndex body_,
-    Flow flow,
-    scope Declare declareVariables,
-) {
-    // D has no `++` for a `bool`.
-    if (counter.value.basic == BasicType.bool_) {
-        reading.invalid;
-        return Flow.init;
+        elaboration.bind(scope_, element, meaning);
+        if (!index.isNone)
+            elaboration.bind(scope_, index, ofSize(elaboration, position));
     }
-    scope inLoop = reading.startLoop;
-    const target = startTarget(reading, /*isLoop*/ true);
-    const start = reading.numInstructions;
-    CodeWriter.PendingJumps toEnd;
-    const one = Value.ofConstant(/*constant*/ 1, counter.value.basic);
-    const isDown = counter.isReverse;
-    if (isDown && counter.limit.isNull) {
-        reading.addPending(toEnd, reading.branch(
-            /*jumpWhen*/ false,
-            counter.value.place,
-            reading.factsOf(counter.value.type).size,
-        ));
-    } else
-        testCounter(reading, counter, toEnd);
-    void step(in Operator operator) {
-        writeArithmetic(
-            reading,
-            operator,
-            Operands(counter.value, one),
-            CodeWriter.Destination(counter.value.place),
-        );
-    }
-    if (isDown)
-        step(Operator.subtract);
 
-    const outer = reading.visible;
-    const firstLive = reading.numLives;
-    declareVariables();
-    if (reading.isInvalid)
-        return Flow.init;
-    // `auto`: the end of the loop changes it.
-    auto inside = statement(reading, body_);
-    inside.endScope(reading, firstLive);
-    endBlock(reading, outer);
-    const isContinued = resolveContinues(reading, target);
-    if (inside.possible.falls || isContinued) {
-        if (!isDown)
-            step(Operator.add);
-        reading.jump(start);
-    }
-    reading.resolveHere(toEnd);
-    inside.possible.breaks = endTarget(reading, target);
-    flow.follow(Flow(
-        inside.possible.ofLoop(Truth.unknown),
-        inside.assumed.ofLoop(Truth.unknown),
-    ));
-    return flow;
-}
+    // What the body declared for one element is not there for the next one,
+    // but for the slots that `isKept` says yes to.
+    package void forgetBody(Lookup, IsKept)(
+        ref Elaboration!Lookup elaboration,
+        in Scope scope_,
+        scope IsKept isKept,
+    ) const {
+        import std.algorithm.comparison: max;
 
-
-// Writes the jump that ends the loop.
-private void testCounter(Reading)(
-    ref Reading reading,
-    in Counter counter,
-    ref CodeWriter.PendingJumps toEnd,
-) {
-    static if (Reading.hasCode) {
-        import snakebite.backends.bytecode.vm: CompareKind, Comparison;
-        import snakebite.frontends.rules.types: factsOf;
-
-        const facts = counter.value.basic.factsOf;
-        reading.addPending(toEnd, reading.branchOnComparison(
-            counter.isReverse ? Comparison.greaterThan : Comparison.lessThan,
-            facts.isUnsigned ? CompareKind.unsigned : CompareKind.signed,
-            /*jumpWhen*/ false,
-            counter.value.place,
-            counter.limit.get.place,
-            facts.size,
-        ));
+        const last =
+            index.isNone ? element.value : max(element.value, index.value);
+        foreach (slot; last + 1 .. slotsEnd)
+            if (!isKept(MemberSlot(slot)))
+                elaboration.bind(scope_, MemberSlot(slot), Meaning.unset);
     }
 }
 
 
-// A new variable of the frame with `value`, which no name of the source is of.
-private Value hidden(Reading)(ref Reading reading, in Value value) {
-    const place = reading.reserveVariable(reading.factsOf(value.type));
-    reading.store(value, place);
-    // `auto`: it gets what it refers to.
-    auto variable = Value.ofStorage(place, value.type);
-    variable.points = value.points;
-    return variable;
-}
-
-
-// `foreach (a; first .. end)`.
-private Flow overNumbers(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in ForeachParts parts,
-) {
-    import snakebite.frontends.rules.conversions: folded;
-    import snakebite.frontends.rules.expressions: anyOperand;
-
-    const start = reading.mark;
-    beginExpression(reading);
-    // `auto`: it can become a value of the type of the variable.
-    auto first = anyOperand(reading, parts.subject);
-    if (reading.isInvalid)
-        return Flow.init;
-    // The end can change what the first value is of.
-    if (!first.isConstant)
-        first = reading.owned(reading.settled(first));
-    // `auto`: as `first`.
-    auto end = anyOperand(reading, parts.end);
-    if (reading.isInvalid)
-        return Flow.init;
-    if (!first.isInteger || !end.isInteger)
-        reading.notImplemented(
-            node,
-            "a `foreach` over a range of values that are not integers",
-        );
-    // dmd folds the two before it converts them.
-    first = folded(first);
-    end = folded(end);
-    const type = typeOfNumbers(reading, parts, first, end);
-    if (reading.isInvalid)
-        return Flow.init;
-
-    const isReverse = reading.node(node).kind == Node.Kind.foreachReverse;
-    Counter counter;
-    counter.isReverse = isReverse;
-    const range = rangeOfNumbers(first, end);
-    counter.value = hidden(reading, isReverse ? end : first);
-    counter.limit = hidden(reading, isReverse ? first : end);
-    endExpression(reading, reading.firstTemporary, node);
-    const before = flowSince(reading, start);
-
-    const isRef = reading.node(parts.variable).passedAs.isRef;
-    return counted(reading, counter, parts.body_, before, {
-        // dmd takes it as a temporary there.
-        reading.addVariable(/*canCaseSkip*/ true);
-        if (isRef && type == counter.value.type)
-            // The variable is the counter.
-            declareLocal(reading, parts.variable, Local(
-                type,
-                counter.value.place,
-                /*isRef*/ false,
-                /*isTemporary*/ true,
-            ));
-        else if (isRef)
-            reading.notImplemented(
-                parts.variable,
-                "this `ref` variable of a `foreach`",
-            );
-        else
-            declareNumber(
-                reading,
-                parts.variable,
-                type,
-                counter.value,
-                range,
-                /*isTemporary*/ true,
-            );
-    });
-}
-
-
-// What dmd knows of the values from `first` up to the one before `end`, or
-// null.
-private Nullable!Range rangeOfNumbers(in Value first, in Value end)
-    @safe @nogc nothrow pure
+// The variables of the `static foreach` at `node`.
+package CompiledVariables variablesOfStatic(in Scope scope_, in NodeIndex node)
+    @safe
 {
-    const least = first.range.least;
-    const greatest = end.range.greatest;
-    return least <= greatest
-        ? Range(
-            least,
-            greatest - Bound.notNegative(1),
-            first.range.isExact && end.range.isExact,
-        ).nullable
-        : Nullable!Range.init;
+    const form = scope_.node(scope_.parts!StaticForeachParts(node).form);
+    const slot = scope_.node(node).memberSlot;
+    return CompiledVariables(
+        element: slot,
+        index: form.foreachUse.hasIndex
+            ? MemberSlot(slot.value + 1)
+            : MemberSlot.init,
+        isReverse: form.foreachUse.isReverse,
+        slotsEnd: form.slotsEnd,
+    );
 }
 
 
-// The type of the variable of the loop. `first` and `end` get the type that
-// the counter has.
-private Type typeOfNumbers(Reading)(
-    ref Reading reading,
-    in ForeachParts parts,
-    ref Value first,
-    ref Value end,
-) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const typeNode = reading.parts!ParameterParts(parts.variable).type;
-    const qualifiers = qualifiersOfInferred(reading.source, typeNode);
-    if (!qualifiers.isNull) {
-        const type = commonNumbers(reading, first, end, parts.subject);
-        return elaboration.qualified(type, qualifiers.get);
-    }
-    const type = typeAt(*elaboration, reading.source, typeNode);
-    if (type.isNull || !type.get.basicOfValues.isIntegerOrVoid
-            || type.get.isAny(BasicType.void_)) {
-        if (!type.isNull)
-            reading.notImplemented(typeNode, "this type of a loop variable");
-        reading.invalid;
-        return Type(BasicType.void_);
-    }
-    first = implicitlyConverted(reading, first, type.get, parts.subject);
-    if (reading.isInvalid)
-        return type.get;
-    if (isPastLast(reading, end, type.get, parts.end))
-        first = castTo(reading, first, end.basic);
-    else
-        end = implicitlyConverted(reading, end, type.get, parts.end);
-    return type.get;
-}
-
-
-// The common type of `first` and `end`, the bounds of a range with a variable
-// that has no type in the text. `node` is the one of `first`. dmd gives the
-// counter the type of the end, and `first` gets that type too.
-private Type commonNumbers(Reading)(
-    ref Reading reading,
-    ref Value first,
-    ref Value end,
+// Goes over what the `static foreach` at `node` goes over. For each element it
+// gives the variables of the loop their meaning and calls `visit`, which reads
+// the body and returns whether to go on. The result says whether the loop is
+// valid and each `visit` said yes.
+package bool eachOfStatic(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in NodeIndex node,
+    scope Visit visit,
 ) {
-    import snakebite.frontends.rules.conversions: isKeptBeside;
-    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
-    import snakebite.frontends.rules.operators: BoolOperands, unified;
-    import snakebite.frontends.rules.typetable: withMerged;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.evaluation: withValue;
 
-    if (first.type == end.type)
-        return first.type;
-    if (!end.type.isBasic && isKeptBeside(end.type, first.type)) {
-        const isOneEnum = first.type.unqualified == end.type.unqualified;
-        const type = isOneEnum
-            ? first.type.withMerged(end.type.qualifiers)
-            : end.type.plain;
-        const counted = end.type.unqualified;
-        const start = isOneEnum || isKeptBeside(first.type, end.type)
-            ? first
-            : castTo(reading, first, end.basic);
-        first = implicitlyConverted(reading, start, counted, node);
-        end = end.reinterpreted(counted);
-        return type;
-    }
-    const both =
-        unified(reading, Operands(first, end), BoolOperands.promoted);
-    const common = Type(both.left.basic);
-    first = both.left.reinterpreted(common);
-    end = both.right.reinterpreted(common);
-    return common;
-}
-
-
-// Whether `end` is no value of `type`, but the one before it is: the last value
-// of the variable is before the end. The counter then has the type of `end`.
-private bool isPastLast(Reading)(
-    ref Reading reading,
-    in Value end,
-    in Type type,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.conversions: implicitConversion;
-    import snakebite.frontends.rules.value: Targets;
-
-    alias refused = Targets.Answer.refused;
-
-    const basic = type.basicOfValues;
-    if (!type.isBasic || end.basic == basic
-            || implicitConversion(end, basic) != refused)
+    const parts = scope_.parts!StaticForeachParts(node);
+    const variables = variablesOfStatic(scope_, node);
+    const meaning = meaningOf(elaboration, scope_, parts.sequence);
+    const sequence =
+        withValue(elaboration, scope_, meaning, parts.sequence);
+    if (!sequence.isValid)
         return false;
-    if (!end.isConstant)
-        reading.notImplemented(
+    if (!scope_.isAbsent(parts.end))
+        return eachNumber(
+            elaboration,
+            scope_,
             node,
-            "the end of a range that is not of the type of the variable",
+            sequence,
+            variables,
+            visit,
         );
-    const last = Value.ofConstant(end.constant - 1, end.basic);
-    return implicitConversion(last, basic) != refused;
+    if (sequence.isSequence)
+        return eachItem(
+            elaboration,
+            scope_,
+            parts.sequence,
+            sequence,
+            variables,
+            visit,
+        );
+    const length = lengthOf(elaboration, scope_, node, sequence);
+    foreach (step; 0 .. length) {
+        const index = variables.isReverse ? length - 1 - step : step;
+        const element = elementOf(elaboration, scope_, sequence, index);
+        variables.bind(elaboration, scope_, element, index);
+        if (!visit())
+            return false;
+    }
+    return true;
 }
 
 
-// Declares the variable at `node` with the value of the counter as one of
-// `type`. `range` is what is known of that value, or null. `isTemporary` is as
-// in `Local`.
-private void declareNumber(Reading)(
-    ref Reading reading,
+// As above, for `sequence`, which the expression at `node` is.
+package bool eachItem(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in NodeIndex node,
-    in Type type,
-    in Value counter,
-    in Nullable!Range range,
-    in bool isTemporary,
+    in Meaning sequence,
+    in CompiledVariables variables,
+    scope Visit visit,
 ) {
-    import snakebite.frontends.rules.expressions: castTo;
-    import snakebite.frontends.rules.functions: checkInout;
+    import snakebite.frontends.rules.compiletime: itemInExpression;
 
-    enum fixed =
-        Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
-
-    checkInout(reading, type, node);
-    if (reading.isInvalid)
-        return;
-    const value = castTo(reading, counter, type.basicOfValues);
-    const place = reading.reserveVariable(reading.factsOf(type));
-    reading.store(value, place);
-    // `auto`: it gets its range.
-    auto local = Local(type, place, /*isRef*/ false, isTemporary);
-    // dmd uses the range only of a variable that cannot change.
-    if (type.qualifiers & fixed)
-        local.range = range;
-    declareLocal(reading, node, local);
+    checkPart(elaboration, scope_, node, sequence);
+    const length = elaboration.itemsOf(sequence).length;
+    foreach (step; 0 .. length) {
+        const index = variables.isReverse ? length - 1 - step : step;
+        variables.bind(
+            elaboration,
+            scope_,
+            itemInExpression(elaboration, sequence, index),
+            index,
+        );
+        if (!visit())
+            return false;
+    }
+    return true;
 }
 
 
-// The variable of the loop at `node` is a value of `type` at `place`.
-private void declareAt(Reading)(
-    ref Reading reading,
+// The number of elements of `array`, which the loop at `node` goes over.
+private size_t lengthOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
     in NodeIndex node,
-    in Type type,
-    in size_t place,
-    in bool isRef = false,
+    in Meaning array,
 ) {
-    declareLocal(reading, node, Local(type, place, isRef));
-}
+    import snakebite.frontends.rules.images: numElementsOf;
+    import snakebite.frontends.rules.meanings: textOfBits;
+    import snakebite.frontends.rules.typetable: TypeTable;
 
-
-private void declareLocal(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Local local,
-) {
-    const slot = reading.node(node).memberSlot;
-    reading.elaboration.addLocal(reading.source, slot, local);
-}
-
-
-// `foreach (a; array)` or `foreach (index, a; array)`.
-private Flow overArray(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in ForeachParts parts,
-) {
-    import snakebite.frontends.rules.expressions: castTo;
-    import snakebite.frontends.rules.functions: checkInout;
-    import snakebite.native.value: arrayLengthOffset;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const start = reading.mark;
-    beginExpression(reading);
-    const own = arrayOperand(reading, parts);
-    if (!reading.isInvalid)
-        checkInout(reading, own.type, node);
-    if (reading.isInvalid)
-        return Flow.init;
-    const subject = reading.withoutEnum(own);
-    const kind = elaboration.kindOf(subject.type);
-    const isArray = kind == TypeTable.Kind.staticArray;
-    if (!isArray && kind != TypeTable.Kind.dynamicArray)
-        reading.notImplemented(node, "a `foreach` over a value of this type");
-    const slice = hidden(
-        reading,
-        isArray ? sliceOf(reading, subject, node) : subject,
-    );
-    if (reading.isInvalid)
-        return Flow.init;
-    endExpression(reading, reading.firstTemporary, node);
-
-    const isReverse = reading.node(node).kind == Node.Kind.foreachReverse;
-    const hasIndex = !reading.isAbsent(parts.second);
-    const indexType = hasIndex
-        ? typeOfIndex(reading, parts.variable, subject.type)
-        : Type(BasicType.ulong_);
-    if (reading.isInvalid)
-        return Flow.init;
-    const size = Value.ofStorage(
-        CodeWriter.placeAfter(slice.place, arrayLengthOffset),
-        Type(BasicType.ulong_),
-    );
-    // As in dmd, the counter has the type of the index, and so has the length:
-    // `ubyte` counts no element of an array with 256 of them.
-    const length = indexType.isAny(BasicType.ulong_)
-        ? size
-        : hidden(reading, castTo(reading, size, indexType.basicOfValues));
-    Counter counter;
-    counter.isReverse = isReverse;
-    counter.value = hidden(
-        reading,
-        isReverse ? length : Value.ofConstant(/*constant*/ 0, length.basic),
-    );
-    if (!isReverse)
-        counter.limit = length;
-    const before = flowSince(reading, start);
-
-    const variable = hasIndex ? parts.second : parts.variable;
-    return counted(reading, counter, parts.body_, before, {
-        declareElement(reading, variable, slice, counter.value);
-        reading.addVariable(/*canCaseSkip*/ false);
-        if (hasIndex && !reading.isInvalid)
-            declareIndex(
-                reading,
-                parts.variable,
-                indexType,
-                subject.type,
-                counter.value,
-            );
-    });
-}
-
-
-// The subject of the `foreach` with `parts`. The elements of an array literal
-// get the type of the variable when the text has one.
-private Value arrayOperand(Reading)(
-    ref Reading reading,
-    in ForeachParts parts,
-) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.expressions: anyOperand, converted;
-    import std.range: walkLength;
-
-    const variable =
-        reading.isAbsent(parts.second) ? parts.variable : parts.second;
-    const typeNode = reading.parts!ParameterParts(variable).type;
-    const hasType = qualifiersOfInferred(reading.source, typeNode).isNull;
-    if (reading.node(parts.subject).kind != Node.Kind.arrayLiteral
-            || reading.node(variable).passedAs.isRef || !hasType)
-        return anyOperand(reading, parts.subject);
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const element = typeAt(*elaboration, reading.source, typeNode);
-    if (element.isNull)
-        return reading.invalid;
-    const length = reading.children(parts.subject).walkLength;
-    // The type of an array with no element has no effect.
-    const type = length == 0
-        ? elaboration.arrayOf(element.get)
-        : elaboration.staticArrayOf(element.get, length);
-    return converted(reading, parts.subject, type);
-}
-
-
-// The static array `array` of the expression at `node` as a slice.
-private Value sliceOf(Reading)(
-    ref Reading reading,
-    in Value array,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.entities: sliceOfArray;
-
-    // A value with no place gets one for the time of the loop.
-    // Not `auto`, which is `const` here: it gets an address.
-    Value kept = array.hasAddress && !array.isConstant
-        ? array
-        : hidden(reading, array);
-    kept.addressable = Addressable.yes;
-    return sliceOfArray(reading, kept, node);
-}
-
-
-// Declares the variable at `node` for the element `index` of `slice`.
-private void declareElement(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Value slice,
-    in Value index,
-) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
-    import snakebite.frontends.rules.functions: checkInout, checkType;
-    import snakebite.frontends.rules.types: isCharacter;
-    import snakebite.native.value: TypeFacts;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const element = elaboration.nextOf(slice.type);
-    const typeNode = reading.parts!ParameterParts(node).type;
-    const qualifiers = qualifiersOfInferred(reading.source, typeNode);
-    // Not `auto`, which is `const` here: the text can have another one.
-    Type type = qualifiers.isNull
-        ? element
-        : elaboration.qualified(element, qualifiers.get);
-    if (qualifiers.isNull) {
-        const given = typeAt(*elaboration, reading.source, typeNode);
-        if (given.isNull) {
-            reading.invalid;
-            return;
+    if (array.isValue) {
+        const value = elaboration.valueOf(array);
+        const kind = elaboration.kindOf(value.type);
+        if (kind == TypeTable.Kind.staticArray)
+            return cast(size_t) elaboration.lengthOf(value.type);
+        if (kind == TypeTable.Kind.dynamicArray) {
+            const text = textOfBits(value.bits);
+            const next = elaboration.nextOf(value.type);
+            return text.isNone
+                ? 0
+                : numElementsOf(elaboration, scope_, text, next);
         }
-        type = given.get;
     }
-    checkType(*elaboration, reading.source, node, type);
-    checkInout(reading, type, node);
-    if (reading.isInvalid)
-        return;
-    const from = element.basicOfValues;
-    const to = type.basicOfValues;
-    if (from != to && from.isCharacter && to.isCharacter)
-        reading.notImplemented(node, "a `foreach` that decodes characters");
-
-    const isRef = reading.node(node).passedAs.isRef;
-    const address = isRef
-        ? reading.reserveVariable(TypeFacts.pointer)
-        : reading.reserveTemporary(TypeFacts.pointer);
-    const counter =
-        reading.settled(castTo(reading, index, BasicType.ulong_));
-    reading.loadElementAddress(
-        address,
-        IndexBase.slice,
-        slice.place,
-        reading.factsOf(element).size,
-        counter.place,
-    );
-    if (isRef) {
-        if (type.unqualified != element.unqualified)
-            reading.notImplemented(
-                node,
-                "this `ref` variable of a `foreach`",
-            );
-        if (elaboration.qualified(type, element.qualifiers) != type) {
-            reading.invalid;
-            return;
-        }
-        declareAt(reading, node, type, address, /*isRef*/ true);
-        return;
-    }
-    beginExpression(reading);
-    // `auto`: it gets what it refers to.
-    auto own = Value.ofStorage(CodeWriter.placeBehind(address), element);
-    own.points = slice.points;
-    const value = implicitlyConverted(reading, own, type, node);
-    if (reading.isInvalid)
-        return;
-    const place = reading.reserveVariable(reading.factsOf(type));
-    construct(reading, value, place, node);
-    endExpression(reading, reading.firstTemporary, node);
-    begin(reading, StoredValue(type, place, node));
-    declareAt(reading, node, type, place);
-}
-
-
-// The type of the index of an element of a value of the type `subject`, which
-// the variable at `node` gets.
-private Type typeOfIndex(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Type subject,
-) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const typeNode = reading.parts!ParameterParts(node).type;
-    const qualifiers = qualifiersOfInferred(reading.source, typeNode);
-    if (!qualifiers.isNull)
-        return elaboration
-            .qualified(Type(BasicType.ulong_), qualifiers.get);
-    const type = typeAt(*elaboration, reading.source, typeNode);
-    if (type.isNull || !type.get.basicOfValues.isIntegerOrVoid
-            || type.get.isAny(BasicType.void_)) {
-        reading.invalid;
-        return Type(BasicType.void_);
-    }
-    const isCovered = elaboration.kindOf(subject)
-            != TypeTable.Kind.staticArray
-        || rangeOfIndex(reading, subject).fits(type.get.basicOfValues);
-    if (!isCovered)
-        reading.invalid;
-    return type.get;
-}
-
-
-// What dmd knows of the index of an element of a value of the static array
-// `subject`. For an array with no elements the greatest one is that of `ulong`.
-private Range rangeOfIndex(Reading)(
-    ref Reading reading,
-    in Type subject,
-) {
-    return Range(
-        Bound.zero,
-        Bound.notNegative(reading.elaboration.lengthOf(subject) - 1),
-    );
-}
-
-
-// Declares the variable at `node` for the index `index` of an element of a
-// value of the type `subject`.
-private void declareIndex(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in Type type,
-    in Type subject,
-    in Value index,
-) {
-    if (reading.node(node).passedAs.isRef) {
-        // The variable is the counter.
-        declareAt(reading, node, type, index.place);
-        return;
-    }
-    const isKnown = reading.elaboration.kindOf(subject)
-        == TypeTable.Kind.staticArray;
-    declareNumber(
-        reading,
+    scope_.notImplemented(
         node,
-        type,
-        index,
-        isKnown
-            ? rangeOfIndex(reading, subject).nullable
-            : Nullable!Range.init,
-        /*isTemporary*/ false,
+        "a `static foreach` over something that is not a sequence or an array",
     );
+}
+
+
+private Meaning elementOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning array,
+    in size_t index,
+) {
+    import snakebite.frontends.rules.images: partOf;
+    import snakebite.frontends.rules.layouts: factsOf;
+
+    const value = elaboration.valueOf(array);
+    const type = elaboration.nextOf(value.type);
+    const start = index * factsOf(elaboration, scope_, type).size;
+    return elaboration.ofValue(partOf(elaboration, scope_, value, type, start));
+}
+
+
+// As `eachOfStatic`, for the numbers of the range that starts with `first`.
+private bool eachNumber(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning first,
+    in CompiledVariables variables,
+    scope Visit visit,
+) {
+    import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.types:
+        commonTypeOfArms, factsOf, isCharacter, normalised, promoted;
+    import snakebite.frontends.rules.typetable: Type;
+    import snakebite.frontends.syntax.representation: BasicType;
+
+    const parts = scope_.parts!StaticForeachParts(node);
+    const last = oneMeaningOf(elaboration, scope_, parts.end);
+    if (!last.isValid)
+        return false;
+    const areIntegers = isInteger(elaboration, first)
+        && isInteger(elaboration, last) && variables.index.isNone;
+    if (!areIntegers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over this range",
+        );
+    const start = elaboration.valueOf(first);
+    const end = elaboration.valueOf(last);
+    const isOneType = start.type.basic == end.type.basic;
+    // D has no next value for a `bool`.
+    if (isOneType && start.type.basic == BasicType.bool_)
+        return false;
+    const own = start.type.basic.isCharacter
+        ? start.type.basic
+        : start.type.basic.promoted;
+    const type = isOneType
+        ? own
+        : commonTypeOfArms(start.type.basic, end.type.basic);
+    const from = start.bits.normalised(type);
+    const to = end.bits.normalised(type);
+    const isEmpty = type.factsOf.isUnsigned
+        ? from >= to
+        : cast(long) from >= cast(long) to;
+    const length = isEmpty ? 0 : to - from;
+    // dmd makes an array of all the numbers first. If it can do so depends on
+    // the memory of the machine.
+    enum maxNumbers = 1 << 24;
+    if (length > maxNumbers)
+        scope_.notImplemented(
+            parts.end,
+            "a `static foreach` over so many numbers",
+        );
+    foreach (step; 0 .. length) {
+        const bits = variables.isReverse ? to - 1 - step : from + step;
+        const value = TypedValue(Type(type), bits.normalised(type));
+        const index = 0; // Such a loop has no index.
+        variables.bind(elaboration, scope_, elaboration.ofValue(value), index);
+        if (!visit())
+            return false;
+    }
+    return true;
+}
+
+
+private bool isInteger(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return meaning.isValue && elaboration.valueOf(meaning).type.isInteger;
+}
+
+
+// Stops when `sequence`, which the expression at `node` is, is a part of a
+// sequence and dmd reads an item of it in another manner than as an item of
+// `sequence`: see `itemInExpression`.
+private void checkPart(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning sequence,
+) {
+    import snakebite.frontends.rules.typetable: isDeclaredByName;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+    import std.algorithm.searching: all, any;
+
+    if (scope_.node(node).kind != Node.Kind.slice)
+        return;
+    const hasQualified = elaboration.itemsOf(sequence).any!(
+        item => item.isType && item.type.qualifiers != Qualifiers.none
+            && elaboration.kindOf(item.type).isDeclaredByName
+    );
+    if (!hasQualified)
+        return;
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    const whole = meaningOf(elaboration, scope_, scope_.firstChild(node));
+    const isOfTypes = whole.isSequence
+        && elaboration.itemsOf(whole).all!(item => item.isType);
+    if (!isOfTypes)
+        scope_.notImplemented(node, "a part of a sequence with a value");
 }

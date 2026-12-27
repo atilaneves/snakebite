@@ -9,8 +9,11 @@ import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart;
-import snakebite.frontends.rules.expressions: assigned, castTo, expression;
+import snakebite.frontends.rules.expressions:
+    assigned, castOfOther, castTo, expression;
+import snakebite.frontends.rules.operators: operatorOnOther;
 import snakebite.frontends.rules.pointers: stopWithoutTruth;
+import snakebite.frontends.rules.reading: callWithNoEffect;
 import snakebite.frontends.rules.statements: qualifiersOfInferred;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
 import snakebite.frontends.rules.value: Truth, truthOf, Unused, Value;
@@ -47,8 +50,11 @@ package struct Discarded {
 // Reads the expression at `node`, whose value nothing uses.
 package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.checking:
+        stopAtTemplate, stopAtTemplateIn;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.lifetimes: kept;
+    import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
     // Reads the expression as one whose value something uses.
@@ -58,10 +64,10 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         return Discarded(value.withNoUse, use);
     }
 
-    if (reading.isInvalid)
-        return Discarded.init;
     const item = reading.node(node);
     final switch (item.kind) with (Node.Kind) {
+        case mixedPart:
+            return readPart!discarded(reading, node, Discarded.init);
         case assign: {
             const value = assigned(reading, node, Kept.none);
             reading.drop(value);
@@ -72,7 +78,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         }
         case new_:
             return dropped(Use.effect);
-        case call, name, slot, dot, moduleScope, instance:
+        case call, name, lateName, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
         case prefixStep, postfixStep: {
             const value = step(reading, node, Kept.none);
@@ -84,10 +90,13 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         }
         case comma:
             return discardedComma(reading, node);
-        case andAnd, orOr:
-            return discardedLogical(reading, node);
-        case conditional:
-            return discardedConditional(reading, node);
+        case andAnd, orOr, conditional: {
+            const result = item.kind == conditional
+                ? discardedConditional(reading, node)
+                : discardedLogical(reading, node);
+            stopAtTemplateIn(reading, node);
+            return result;
+        }
         case cast_: {
             const parts = reading.parts!CastParts(node);
             if (!qualifiersOfInferred(reading.source, parts.type).isNull)
@@ -99,14 +108,13 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 return Discarded.init;
             }
             const operand = discarded(reading, parts.operand);
-            if (type.get.isAny(BasicType.void_))
+            if (type.get.isAny(BasicType.void_)) {
+                stopAtTemplate(reading, parts.operand);
                 return Discarded(Value.init, Use.accepted);
+            }
             if (!isIntegerOrVoid(operand.value)
                     || !type.get.basicOfValues.isIntegerOrVoid)
-                reading.notImplemented(
-                    node,
-                    "a cast that is not one of integers",
-                );
+                reading.notImplemented(node, castOfOther);
             return discardedCast(reading, operand, type.get.basicOfValues);
         }
         case unary: {
@@ -114,10 +122,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 return dropped(Use.useless);
             const operand = discarded(reading, reading.firstChild(node));
             if (!isIntegerOrVoid(operand.value))
-                reading.notImplemented(
-                    node,
-                    "an operator on a value that is not an integer",
-                );
+                reading.notImplemented(node, operatorOnOther);
             const type = operand.value.basic.promoted;
             return discardedCast(reading, operand, type);
         }
@@ -131,12 +136,13 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, return_, plainName,
-                with_, typeKeyword, templateRecord, importedName, localImport,
-                foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+                gotoCase, label, foreach_, return_, plainName, with_,
+                typeKeyword, templateRecord, importedName, foreachForm,
+                variableRecord, alias_, enumConstant, enumType, enumMember,
+                successor, aggregate, field, template_, templateParameter,
+                aliasAssign, staticVariable, staticIf, staticForeach,
+                staticAssert, assert_, fullImport, message, expansion,
+                templateMixin:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -349,10 +355,7 @@ private Discarded discardedConditional(Reading)(
         || secondArm.use == Use.effect
         || (firstArm.use != Use.useless && secondArm.use != Use.useless);
     if (!isUseful && (firstArm.use == Use.call || secondArm.use == Use.call))
-        reading.notImplemented(
-            node,
-            "a call that can have no side effect in this expression",
-        );
+        reading.notImplemented(node, callWithNoEffect);
     const use = isUseful ? Use.accepted : Use.useless;
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.

@@ -9,6 +9,7 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
+import std.bitmanip: bitfields;
 
 
 private struct TypeSet {
@@ -274,6 +275,120 @@ package enum Access : ubyte {
 }
 
 
+// How an expression gets to the storage of its value. dmd rewrites `&a[1]` for
+// some of them while it analyses the program, and it cannot run the result.
+package struct Path {
+    package enum Kind : ubyte {
+        other,
+        // It is the name of a variable.
+        variable,
+        // It is `this`, which can be implicit.
+        object,
+        // A value that a function is called on and that no name has.
+        receiver,
+        // `*p`, which can be implicit.
+        pointee,
+        // The full value that a call or a `?:` gives a `ref` to.
+        referent,
+        // A field of another struct.
+        field,
+        // `p.field`, where `p` is a pointer.
+        fieldOfPointee,
+        // `a[i]`.
+        element,
+        // As above, for an array in a struct: `s.a[i]`.
+        elementOfField,
+        // `a[1]`, where `a` is a static array that is a variable.
+        elementOfVariable,
+        // As above, for an element of such an element.
+        elementOfElement,
+        // `a[i][1]` or `p.field[1]`.
+        misplaced,
+    }
+
+    private Kind _kind;
+
+    // The path to an element of a static array that has this path.
+    package Path toElement(in bool isIndexConstant) const
+        @safe @nogc nothrow pure
+    {
+        return Path(kindOfElement(isIndexConstant));
+    }
+
+    private Kind kindOfElement(in bool isIndexConstant) const
+        @safe @nogc nothrow pure
+    {
+        if (!isIndexConstant)
+            return isInStruct ? Kind.elementOfField : Kind.element;
+        final switch (_kind) with (Kind) {
+            case other, object, receiver, pointee, referent:
+                return element;
+            case field:
+                return elementOfField;
+            case variable:
+                return elementOfVariable;
+            case elementOfVariable, elementOfElement:
+                return elementOfElement;
+            case fieldOfPointee, element, elementOfField, misplaced:
+                return misplaced;
+        }
+    }
+
+    // The path to a field of a struct that has this path.
+    package Path toField() const @safe @nogc nothrow pure {
+        return Path(
+            _kind == Kind.pointee ? Kind.fieldOfPointee : Kind.field,
+        );
+    }
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return _kind == Kind.field || _kind == Kind.fieldOfPointee;
+    }
+
+    // Whether it is a field, or can be a part of one.
+    package bool isInStruct() const @safe @nogc nothrow pure {
+        return isField || _kind == Kind.elementOfField
+            || _kind == Kind.misplaced;
+    }
+
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return _kind == Kind.variable;
+    }
+
+    package bool isObject() const @safe @nogc nothrow pure {
+        return _kind == Kind.object;
+    }
+
+    package bool isReceiver() const @safe @nogc nothrow pure {
+        return _kind == Kind.receiver;
+    }
+
+    // The path to what a function is called on, for that function. It has its
+    // own reference to the value.
+    package Path asReceiver() const @safe @nogc nothrow pure {
+        if (isVariable)
+            return this;
+        return Path(isObject || isPointee ? Kind.pointee : Kind.receiver);
+    }
+
+    // Whether it is all of what an address refers to.
+    package bool isPointee() const @safe @nogc nothrow pure {
+        return _kind == Kind.pointee || _kind == Kind.referent;
+    }
+
+    // Whether dmd refuses the address of what has this path (`SymOffExp`).
+    package bool isRefused() const @safe @nogc nothrow pure {
+        return _kind == Kind.elementOfElement;
+    }
+
+    // Whether dmd adds the index to a pointer to the whole array. A use of the
+    // result fails or ends dmd with a crash.
+    package bool isMisplaced() const @safe @nogc nothrow pure {
+        return _kind == Kind.misplaced;
+    }
+}
+
+
 // The owner of what a value refers to that has parts that refer to storage of
 // `left` and of `right`.
 package Owner joined(in Owner left, in Owner right) @safe @nogc nothrow pure {
@@ -317,19 +432,25 @@ package(snakebite.frontends) struct Value {
     // something else.
     package bool isShared;
     package Access access;
+    // Whether the storage is all of that of a variable, and an instruction gets
+    // to it with no pointer.
+    package bool isVariable;
     package Origin origin;
     package Unused unused;
-    // What the constant arms of a `?:` lose when code stores them as a number.
-    // It is here because a value with it still has only 64 bytes.
+    // What the constant arms of a `?:` lose when code stores them as a number,
+    // in one byte: see `maxSize`.
     package static struct Rounded {
         // The smallest floating point type that has the value of each arm.
         package enum Needed : ubyte { float_, double_, real_ }
 
-        package Needed needed;
-        // Whether a `float` made of the `double` is not the nearest one.
-        package bool isTwiceRounded;
-        // Whether a cast to another integer type can have changed an arm.
-        package bool isCast;
+        mixin(bitfields!(
+            Needed, "needed", 2,
+            // Whether a `float` made of the `double` is not the nearest one.
+            bool, "isTwiceRounded", 1,
+            // Whether a cast to another integer type can have changed an arm.
+            bool, "isCast", 1,
+            uint, "", 4,
+        ));
 
         package bool isKnown() const @safe @nogc nothrow pure {
             return needed != Needed.float_ || isTwiceRounded;
@@ -346,11 +467,29 @@ package(snakebite.frontends) struct Value {
         }
     }
     package Rounded rounded;
-    // Whether native code can have more bits of this `float` or `double` than
-    // the type: see `snakebite.language.operators.floating.keepsExcess`.
-    package bool hasExcess;
+    // Whether an instruction of native code makes this `float` or `double`. When
+    // dmd tests such a value for zero, a NaN can be zero, and it can leave out
+    // the cast that made the value. A variable and the result of a call or of an
+    // assignment have no such fault.
+    package enum Computed : ubyte {
+        no,
+        // It is a cast to a type with more bits, which is wrong only where the
+        // value itself is the condition.
+        widened,
+        yes,
+    }
+    // In one byte: see `maxSize`.
+    mixin(bitfields!(
+        // Whether native code can have more bits of this `float` or `double`
+        // than the type: see
+        // `snakebite.language.operators.floating.keepsExcess`.
+        bool, "hasExcess", 1,
+        Computed, "computed", 2,
+        uint, "", 5,
+    ));
+    package Path path;
     // The values that an integer can have, or the lengths that a slice can
-    // have.
+    // have. For the address of a constant text, the length of that text.
     package Range range;
     // The conversions that the type and the range do not show.
     package Conversions conversions;
@@ -361,6 +500,11 @@ package(snakebite.frontends) struct Value {
     package bool isOfCall;
     // What D knows of the truth of a value that is no constant.
     private Truth _truth;
+
+    // The rules copy a value often, and a copy of this size is a few
+    // instructions and no call.
+    private enum maxSize = 64;
+    static assert(Value.sizeof <= maxSize);
 
     // Whether the value is a cast of a constant. dmd does not fold it before a
     // conversion to a floating point type, and its type is enough there.
@@ -374,6 +518,16 @@ package(snakebite.frontends) struct Value {
 
     package bool isLiteral() const {
         return origin == Origin.structLiteral;
+    }
+
+    // The same storage, for a use that does not find it by the name of a
+    // variable.
+    package Value withoutName() const {
+        // Not `auto`, which is `const` here: it loses the name.
+        Value value = this;
+        value.isVariable = false;
+        value.path = Path.init;
+        return value;
     }
 
     package bool hasAddress() const {
@@ -454,8 +608,9 @@ package(snakebite.frontends) struct Value {
         return ofBits(bitsOf(text), type);
     }
 
-    // The constant of `type`, which is not a basic type, with `bits`: those of
-    // a text, or those of the number for an enum of numbers.
+    // The constant of `type`, which is not a basic type, that has `bits` at
+    // compile time: those of a text, or those of the number for an enum of
+    // numbers.
     package static Value ofBits(in ulong bits, in Type type) {
         // `auto`: it gets the bits.
         auto value = ofInitial(type);

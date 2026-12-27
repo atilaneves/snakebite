@@ -76,6 +76,8 @@ package enum IsNew : bool {
 
 // A type, with each suffix. `Parser.wholeType` calls it.
 package void type(ref Parser parser, in IsNew isNew) @safe {
+    import snakebite.frontends.syntax.mixins: mixedPart;
+
     const first = parser.nextNode;
     if (hasBareQualifier(parser)) {
         const qualifier = qualifierOf(parser.token);
@@ -90,7 +92,10 @@ package void type(ref Parser parser, in IsNew isNew) @safe {
 
     const isName = parser.token.isName || parser.token == Token.Kind.dot;
     const isTypeof = parser.token == Keyword.typeof_;
-    if (isName || parser.token == Keyword.__traits_)
+    const isMixin = parser.token == Keyword.mixin_;
+    if (isMixin)
+        mixedPart(parser, /*canBeType*/ true);
+    else if (isName || parser.token == Keyword.__traits_)
         parser.primaryOfType;
     else if (startsType(parser.token))
         basicPart(parser);
@@ -99,7 +104,7 @@ package void type(ref Parser parser, in IsNew isNew) @safe {
         parser.missingAtToken("a type");
     else
         parser.fail;
-    suffixes(parser, first, isName || isTypeof, isNew);
+    suffixes(parser, first, isName || isTypeof || isMixin, isNew);
 }
 
 
@@ -129,7 +134,7 @@ package bool basicSuffixes(ref Parser parser, in NodeIndex first) @safe {
 
 
 // Stops at a declaration that starts with two qualifiers, as `const shared int
-// a`: D does not permit all of these.
+// a`: D does not permit all of these. Stops also at `const @a int b`.
 package void stopAtTwoQualifiers(ref Parser parser) @safe {
     if (qualifierOf(parser.token) == Qualifiers.none)
         return;
@@ -138,11 +143,42 @@ package void stopAtTwoQualifiers(ref Parser parser) @safe {
     const second = lexer.next;
     if (second == Token.Kind.at_ || second == Keyword.pure_
             || second == Keyword.nothrow_)
-        parser.missing("a declaration with a qualifier and an attribute");
+        parser.missing(attributeAfterQualifier);
     const hasTwo = qualifierOf(second) != Qualifiers.none
         && lexer.next != Token.Kind.parenOpen;
     if (hasTwo)
         parser.missing("a declaration with two qualifiers");
+}
+
+
+private enum attributeAfterQualifier = "an attribute after a qualifier";
+
+
+// Refuses the qualifiers with no parentheses at the position when D reads them
+// as attributes of a declaration and one is there two times, or also `const`
+// and `immutable` are there.
+package void checkQualifiers(ref Parser parser) @safe {
+    enum contradiction = Qualifiers.const_ | Qualifiers.immutable_;
+
+    // `auto`: `next` moves it.
+    auto lexer = parser.lexerAfterToken;
+    // `auto`: each token can add one.
+    auto all = Qualifiers.none;
+    // Not `auto`, which is `const` here: it goes to each qualifier.
+    Token token = parser.token;
+    while (true) {
+        const qualifier = qualifierOf(token);
+        token = lexer.next;
+        if (qualifier != Qualifiers.none && token == Token.Kind.at_)
+            parser.missing(attributeAfterQualifier);
+        if (qualifier == Qualifiers.none || token == Token.Kind.parenOpen)
+            return;
+        if (all & qualifier)
+            return parser.fail;
+        all |= qualifier;
+        if ((all & contradiction) == contradiction)
+            return parser.fail;
+    }
 }
 
 
@@ -195,6 +231,10 @@ private void suffixes(
         }
     }
 }
+
+
+package(snakebite.frontends) enum functionTypeMessage =
+    "the type of a function";
 
 
 // The part of a type that a keyword starts, with no suffix.
@@ -260,13 +300,11 @@ package void aliased(ref Parser parser) @safe {
         return parser.wholeAssignment;
     if (parser.token == Token.Kind.at_)
         parser.missing("an attribute of an `alias`");
-    if (parser.peek == Token.Kind.arrow)
-        parser.missing("a function literal with a parameter with no type");
     const outerOfType =
         parser.typeAttributes.setUntilEnd(parser.outerAttributes.nullable);
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
-        parser.missing("the type of a function");
+        parser.missing(functionTypeMessage);
 }
 
 
@@ -278,6 +316,8 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     in bool isInParentheses,
 ) @safe {
     parser.advance;
+    // No type starts with a parenthesis: `(int)` is an expression for D.
+    const isValueAsked = parser.token == Token.Kind.parenOpen;
     // `auto`: a `..` changes it.
     auto kind = Node.Kind.index;
     if (parser.token == Token.Kind.bracketClose) {
@@ -298,7 +338,7 @@ package Node.Kind bracketSuffix(alias readFirst = Parser.typeOrAssignment)(
     // `(a)[b]` and `a[b].c` are no types.
     const isInExpression =
         isInParentheses || parser.token == Token.Kind.dot;
-    parser.wrap(first, Node.ofBrackets(kind, isInExpression));
+    parser.wrap(first, Node.ofBrackets(kind, isInExpression, isValueAsked));
     return kind;
 }
 

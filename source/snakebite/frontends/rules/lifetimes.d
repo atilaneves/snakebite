@@ -10,6 +10,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
@@ -325,8 +326,12 @@ package void endExpression(Reading)(
     foreach (i; first .. reading.numLives)
         if (reading.live(i).state == Live.State.unowned)
             stopAtUse(reading, node);
+    const start = reading.position;
     leave(reading, first);
     reading.dropLives(first);
+    // The code for this comes from the glue code of dmd, so dmd does not
+    // destroy the values of an expression while it compiles.
+    reading.skipWhileCompiling(start);
 }
 
 
@@ -347,7 +352,9 @@ package Value resultAtEnd(Reading)(
         isLvalue: value.isShared && !value.isOfCall,
         hasDestructors: hasDestructors,
     );
-    if (hasDestructors && reading.node(node).kind == Node.Kind.conditional)
+    const isConditional = reading.node(unmixed(reading, node)).kind
+        == Node.Kind.conditional;
+    if (hasDestructors && isConditional)
         reading.notImplemented(
             node,
             "a `?:` with values to destroy as the result of an expression",
@@ -529,18 +536,19 @@ package void eachElement(alias each, Reading)(
     }
 
     const address = reading.temporary(BasicType.ulong_);
-    const start = order == Order.first ? 0 : numElements * size;
+    // The address is one in the array also for the last element: a run at
+    // compile time finds the array through it.
+    const start = order == Order.first ? 0 : (numElements - 1) * size;
     reading.loadAddress(address, CodeWriter.placeAfter(array.place, start));
     const numLeft = reading.temporary(BasicType.ulong_);
     reading.loadWord(numLeft, numElements);
     const again = reading.numInstructions;
-    if (order == Order.last)
-        change(Arithmetic.subtract, address, size);
     const value =
         StoredValue(element, CodeWriter.placeBehind(address), array.node);
     each(reading, value);
-    if (order == Order.first)
-        change(Arithmetic.add, address, size);
+    const toNextElement =
+        order == Order.first ? Arithmetic.add : Arithmetic.subtract;
+    change(toNextElement, address, size);
     change(Arithmetic.subtract, numLeft, /*amount*/ 1);
     CodeWriter.PendingJumps toNext;
     const whileSomeLeft = true;

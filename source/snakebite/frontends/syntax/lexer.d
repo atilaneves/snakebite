@@ -54,6 +54,14 @@ package struct Lexer {
         _position = position;
     }
 
+    // Goes to `position` in `source`, which got more text.
+    package void moveTo(in Source source, in uint position)
+        @safe @nogc nothrow pure
+    {
+        _text = source.text;
+        moveTo(position);
+    }
+
     private char at(in uint distance) const @safe @nogc nothrow pure {
         const index = _position + distance;
         return index < _text.length ? _text[index] : Source.end;
@@ -125,7 +133,7 @@ package struct Lexer {
                 case end:
                     return false;
                 case quote:
-                    if (!skipQuoted)
+                    if (!skipQuoted(prefixBefore(_position)))
                         return false;
                     continue;
                 case slash:
@@ -233,21 +241,28 @@ package struct Lexer {
         return Token(Token.Kind.foreignIdentifier, start, _position);
     }
 
-    // Moves to the byte after the `}` of a `q{` whose `{` is before the
-    // position. False if the text has no such `}` or has something else than
-    // tokens before it.
+    // Moves from the byte after the `{` of a literal of tokens to the byte
+    // after its `}`. False if the text between them is not of tokens.
     private bool skipTokens() @safe nothrow pure {
-        // `auto`: each brace changes it.
+        // `auto`: each start and each end of a block changes it.
         auto depth = size_t(1);
-        while (depth != 0) {
-            const kind = next.kind;
-            if (kind == Token.Kind.end || kind == Token.Kind.malformed)
-                return false;
-            if (kind == Token.Kind.braceOpen)
-                ++depth;
-            else if (kind == Token.Kind.braceClose)
-                --depth;
-        }
+        while (depth != 0)
+            with (Token.Kind) switch (next.kind) {
+                case braceOpen:
+                    ++depth;
+                    break;
+                case braceClose:
+                    --depth;
+                    break;
+                case end, malformed:
+                    return false;
+                // D does not permit each such character.
+                case foreignIdentifier:
+                    _missing =
+                        "an identifier with a character that is not ASCII";
+                    return false;
+                default:
+            }
         return true;
     }
 
@@ -258,7 +273,8 @@ package struct Lexer {
             ? Token.Kind.character
             : Token.Kind.string_;
         const quote = _position;
-        if (!skipQuoted || !isWellFormed(start, quote))
+        const prefix = quote == start ? Source.end : _text[start];
+        if (!skipQuoted(prefix) || !isWellFormed(start, quote))
             return malformedToken(start);
         return kind == Token.Kind.string_
             ? stringToken(start)
@@ -320,13 +336,16 @@ package struct Lexer {
             .all!(c => c.isWhite || digitOf(c) < Base.hexadecimal);
     }
 
-    // Moves after the literal that starts with the quote at the position. A
-    // letter before the quote says how the literal is read. False if the
-    // literal has no end.
-    private bool skipQuoted() @safe @nogc nothrow pure {
+    // Moves after the literal that starts with the quote at the position.
+    // `prefix` is the letter before it that says how to read the literal, or
+    // `Source.end`. False if the literal has no end.
+    private bool skipQuoted(in char prefix) @safe @nogc nothrow pure {
         const quote = _text[_position];
-        const prefix = quote == '\'' ? Source.end : prefixBefore(_position);
         ++_position;
+        if (prefix == afterNumber) {
+            _missing = "a literal that a number comes directly before";
+            return false;
+        }
         if (prefix == 'i') {
             _missing = interpolatedString;
             return false;
@@ -352,54 +371,42 @@ package struct Lexer {
     }
 
     // The one letter that makes the word before the quote at `position`, or
-    // `Source.end`.
+    // `Source.end`. It is `afterNumber` when only the tokens before the quote
+    // can say if there is one.
     private char prefixBefore(in uint position) const
         @safe @nogc nothrow pure
     {
-        if (position == 0)
+        if (_text[position] == '\'')
             return Source.end;
-        if (position == 1)
-            return _text[0];
-        const isInWord = _text[position - 2].isOfWord
-            && !isAfterUnicodeEnd(_text, position - 1);
-        return isInWord
-            ? Source.end
-            : _text[position - 1];
+        // Not `auto`, which is `const` here: it goes to the start of the word.
+        uint start = position;
+        while (start != 0 && _text[start - 1].isOfWord
+                && !isAfterUnicodeEnd(_text, start))
+            --start;
+        const length = position - start;
+        if (length == 1)
+            return _text[start];
+        // In `2r"a"` the word is a number and then the letter.
+        const isNumber = length != 0 && classes[_text[start]] == Class.digit;
+        return isNumber ? afterNumber : Source.end;
     }
+
+    // Is no prefix of a literal.
+    private enum char afterNumber = '0';
 
     // Moves after a `q"..."` literal, from the byte after its first quote.
     private bool skipDelimited() @safe @nogc nothrow pure {
+        import std.ascii: isWhite;
+
         const open = _text[_position];
-        const start = _position;
         if (classes[open] == Class.foreign) {
             _missing = "a delimiter that is not ASCII";
             return false;
         }
-        if (classes[open] == Class.letter) {
-            // The delimiter is an identifier, and ends the text at the start
-            // of a line.
-            while (_text[_position].isOfWord) {
-                if (lineEndLength(_text, _position) != 0)
-                    return false;
-                ++_position;
-            }
-            const delimiter = _text[start .. _position];
-            while (true) {
-                // `auto`: it goes to the end of the line.
-                auto length = lineEndLength(_text, _position);
-                for (; length == 0; length = lineEndLength(_text, _position)) {
-                    if (isAtEnd || !skipCharacter)
-                        return false;
-                }
-                _position += length;
-                const end = _position + delimiter.length;
-                if (end < _text.length && _text[end] == '"'
-                        && _text[_position .. end] == delimiter) {
-                    _position = cast(uint) end + 1;
-                    return true;
-                }
-            }
-        }
+        if (classes[open] == Class.letter)
+            return skipHeredoc;
+        if (isWhite(open))
+            return false;
 
         const close = closerOf(open);
         size_t depth;
@@ -417,6 +424,63 @@ package struct Lexer {
             }
         }
         return _text[_position++] == '"';
+    }
+
+    // As `skipDelimited`, for a delimiter that is an identifier: the text is
+    // the lines after it, up to a line that starts with the same identifier.
+    private bool skipHeredoc() @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.token: keywords;
+        import std.algorithm.searching: canFind;
+
+        static immutable reserved = keywords;
+
+        const delimiter = lineWord;
+        if (delimiter.length == 0 || reserved.canFind(delimiter))
+            return false;
+        while (true) {
+            // Nothing else can be on the line of the first identifier.
+            if (!skipEndOfLine)
+                return false;
+            if (classes[_text[_position]] == Class.letter) {
+                const word = lineWord;
+                if (word.length == 0)
+                    return false;
+                if (word == delimiter)
+                    return _text[_position++] == '"';
+            }
+            while (lineEndLength(_text, _position) == 0)
+                if (isAtEnd || !skipCharacter)
+                    return false;
+        }
+    }
+
+    // Moves after the word at the position and returns it, or an empty text
+    // when D takes it for something else than an identifier.
+    private const(char)[] lineWord() return @safe @nogc nothrow pure {
+        import std.algorithm.comparison: among;
+        import std.algorithm.searching: any;
+        import std.ascii: isASCII;
+        import std.utf: byCodeUnit;
+
+        const start = _position;
+        while (_text[_position].isOfWord
+                && lineEndLength(_text, _position) == 0)
+            ++_position;
+        const word = _text[start .. _position];
+        const next = _text[_position];
+        const startsLiteral = next.among('"', '`', '{') != 0
+            && word.among("r", "x", "q", "i", "iq") != 0;
+        if (!startsLiteral && !word.byCodeUnit.any!(c => !c.isASCII))
+            return word;
+        _missing = "a line of a delimited literal that starts with this word";
+        return null;
+    }
+
+    // Moves after the end of the line at the position. False if there is none.
+    private bool skipEndOfLine() @safe @nogc nothrow pure {
+        const length = lineEndLength(_text, _position);
+        _position += length;
+        return length != 0;
     }
 
     // The character that ends a literal whose delimiter is `open`.
@@ -523,8 +587,16 @@ package struct Lexer {
             }
             const digit = digitOf(c);
             // `9` is a digit after `0b` too, and then a wrong one.
-            if (digit >= max(base, Base.decimal))
+            if (digit >= max(base, Base.decimal)) {
+                // A letter of a hexadecimal digit is a wrong digit too, but
+                // not the first one after a single digit.
+                const isWrongLetter = digit < Base.hexadecimal
+                    && _position != start + 1 && !isFloating(base, value);
+                if (isWrongLetter && isFloatingAfterLetters(base, value))
+                    return floatingLiteral(start, base);
+                isWrong = isWrong || isWrongLetter;
                 break;
+            }
             isWrong = isWrong || digit >= base;
             value = addu(mulu(value, base, isWrong), digit, isWrong);
             hasDigits = true;
@@ -597,12 +669,32 @@ package struct Lexer {
                 ? digitOf(at(1)) < base
                 : base != Base.binary && at(1) != '.'
                     && classes[at(1)] != Class.letter;
+        // D takes the exponent only after `0x`.
         if (c == 'p' || c == 'P')
-            return base == Base.hexadecimal;
+            return true;
         if (c == 'L')
             return at(1) == 'i';
         return c == 'i' || (base != Base.hexadecimal
             && (c == 'e' || c == 'E' || c == 'f' || c == 'F'));
+    }
+
+    // Whether the wrong digits from the position on, of which the first is a
+    // letter, come before something that makes the literal a floating one. D
+    // then reads the literal again from its start, and that ends before the
+    // letter: `12abci` is `12` and `abci`. `value` is that of the digits before
+    // the position.
+    private bool isFloatingAfterLetters(in Base base, in ulong value)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it moves over the digits.
+        auto lexer = this;
+        while (true) {
+            const c = lexer._text[lexer._position];
+            const isFloating = lexer.isFloating(base, value);
+            if (isFloating || (c != '_' && digitOf(c) >= Base.hexadecimal))
+                return isFloating;
+            ++lexer._position;
+        }
     }
 
     // A floating literal. The position is after the digits before its `.` or
@@ -612,6 +704,11 @@ package struct Lexer {
     {
         import std.algorithm.comparison: max;
 
+        // For D, only the `0` of `0b1f` is the literal.
+        if (base == Base.binary) {
+            _position = start + 1;
+            return Token(Token.Kind.floating, start, _position);
+        }
         const isHexadecimal = base == Base.hexadecimal;
         // `08.5` is no octal literal.
         const digitBase = max(base, Base.decimal);
@@ -624,7 +721,7 @@ package struct Lexer {
             ? c == 'p' || c == 'P'
             : c == 'e' || c == 'E';
         // `auto`: the exponent changes it.
-        auto isWrong = base == Base.binary || (isHexadecimal && !hasExponent);
+        auto isWrong = isHexadecimal && !hasExponent;
         if (hasExponent) {
             ++_position;
             if (at(0) == '+' || at(0) == '-')

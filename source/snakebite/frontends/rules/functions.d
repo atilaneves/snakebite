@@ -8,11 +8,13 @@ import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.meanings:
     DefaultIndex, FunctionIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.nesting: Nesting;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, Node, ParameterParts, Qualifiers, Safety;
+    BasicType, FunctionAttributes, Node, ParameterParts, Qualifiers, Safety,
+    Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -134,8 +136,8 @@ package(snakebite.frontends) struct DeclaredFunction {
     // The compiled function. It is empty until its body is compiled.
     package(snakebite.frontends) Function* code;
     package State state;
-    // How many instances that are being made are around it.
-    package uint numAround;
+    // What dmd was reading when something first asked for the body.
+    package Nesting nesting;
     // A part of the declaration with a type that no function can have when it
     // runs, or none. An expression that nothing runs can call the function.
     package NodeIndex notRunnable;
@@ -188,19 +190,26 @@ package void declareThis(Lookup)(
 
 // The function that the instance is. `refs` has a bit for each `auto ref`
 // parameter whose argument has an address.
+pragma(inline, true)
 package Meaning functionMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
     in ulong refs,
 ) {
+    import snakebite.frontends.rules.aggregates: hasFixedField;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
-    import snakebite.frontends.syntax.representation: Template;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
     import snakebite.native.value: TypeFacts;
 
     const scope_ = elaboration.scopeOf(instance);
     const template_ = elaboration.templateOf(instance);
+    if (!template_.outer.isNone && isInFunction(elaboration, instance))
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a function in a function",
+        );
     if (isForbiddenDefault(scope_, elaboration.instance(instance).template_))
         return Meaning.invalid;
     const attributes = template_.attributes;
@@ -208,16 +217,21 @@ package Meaning functionMeaning(Lookup)(
         instance: instance,
         returnsPlace: attributes.isRef,
         isCompiled: isDefinedElsewhere(elaboration, instance),
-        // D does not count around a function that is no template.
-        numAround: template_.form == Template.Form.function_
-            ? 0
-            : elaboration.numInProgress,
     };
     // The qualifiers are those of `this`, and such a function has none.
     if (attributes.isStatic && attributes.qualifiers != Qualifiers.none)
         return Meaning.invalid;
     if (!hasPermittedParameters(template_))
         return Meaning.invalid;
+    // D calls it also on a value that is not `shared`.
+    const isDestructor = !template_.name.isNone
+        && scope_.identifierOf(template_.name)
+            == Identifiers.WellKnown.__dtor_;
+    if (isDestructor && (attributes.qualifiers & Qualifiers.shared_))
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a destructor that is `shared`",
+        );
     if (attributes.isRef && attributes.isAuto)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
@@ -263,7 +277,7 @@ package Meaning functionMeaning(Lookup)(
         if (passedAs.isAuto && template_.form == Template.Form.function_) {
             // The default says then whether it is a `ref`.
             if (!scope_.isAbsent(parameter.get.default_))
-                scope_.notImplemented(node, "a default of an `auto ref`");
+                scope_.notImplemented(node, defaultOfAutoRef);
             return Meaning.invalid;
         }
         parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
@@ -278,9 +292,18 @@ package Meaning functionMeaning(Lookup)(
         const storage = scope_.storageOf(node);
         if (storage.isOut && !canBeOut(elaboration, parameter.get.type))
             return Meaning.invalid;
-        if (storage.isLazy || !elaboration.isOfFunctions(parameter.get.type))
+        // dmd refuses a call of the function, and not the function.
+        if (storage.isOut && hasFixedField(elaboration, parameter.get.type))
+            scope_.notImplemented(
+                type,
+                "an `out` parameter with a field that is `const`",
+            );
+        const isRunnable = !storage.isLazy
+            && elaboration.isOfFunctions(parameter.get.type);
+        if (!isRunnable) {
+            checkIsData(elaboration, scope_, type, parameter.get.type);
             result.notRunnable = type;
-        else {
+        } else {
             parameter.get.isInCaller = !parameter.get.isRef
                 && isPassedInMemory(elaboration, parameter.get.type);
             const facts = factsOf(elaboration, scope_, parameter.get);
@@ -305,8 +328,10 @@ package Meaning functionMeaning(Lookup)(
                 || holdsAddress(elaboration, scope_, type.get)))
             return Meaning.invalid;
         if (!type.get.isAny(BasicType.void_)
-                && !elaboration.isOfFunctions(type.get))
+                && !elaboration.isOfFunctions(type.get)) {
+            checkIsData(elaboration, scope_, template_.type, type.get);
             result.notRunnable = template_.type;
+        }
         result.findings.returnType = type;
         // Nothing says what the `inout` stands for then.
         if (elaboration.hasInout(type.get) && !hasInoutParameter)
@@ -320,6 +345,28 @@ package Meaning functionMeaning(Lookup)(
         );
     return Meaning(elaboration.addFunction(result));
 }
+
+
+// Whether the function `instance` is in another one: a mixin can be in it.
+private bool isInFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = elaboration.instance(instance).outer;
+    for (; !around.isNone; around = elaboration.instance(around).outer) {
+        const template_ = elaboration.templateOf(around);
+        // It is a function of the struct.
+        if (template_.hasMembers)
+            return false;
+        if (template_.isFunction)
+            return true;
+    }
+    return false;
+}
+
+
+package enum defaultOfAutoRef = "a default of an `auto ref`";
 
 
 // What a caller knows of an attribute from the text of a function.
@@ -360,7 +407,7 @@ private bool hasPermittedParameters(
 
 // Whether a function can give a value of `type` to an `out` parameter: first it
 // gets the initial value.
-private bool canBeOut(Lookup)(
+package bool canBeOut(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
@@ -401,6 +448,7 @@ private bool holdsAddress(Lookup)(
 
 // The parameter at `node`, with no place yet, or null when it has no valid
 // type.
+pragma(inline, true)
 private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -418,6 +466,21 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
         default_: parts.default_,
     };
     return parameter.nullable;
+}
+
+
+// Stops when `type`, at `node`, can be the type of a function, which no
+// function takes or returns.
+private void checkIsData(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.typetable: TypeTable;
+
+    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+        scope_.notImplemented(node, "a value of the type of a function");
 }
 
 
@@ -509,8 +572,10 @@ package bool demandBody(Lookup)(
     auto function_ = &elaboration.functionAt(index);
     if (function_.isCompiled)
         return true;
-    if (elaboration.numTests == 0
-            && function_.state == DeclaredFunction.State.unread) {
+    const isUnread = function_.state == DeclaredFunction.State.unread;
+    if (isUnread && !function_.isQueued)
+        function_.nesting = elaboration.nesting;
+    if (elaboration.numTests == 0 && isUnread) {
         if (!function_.isQueued)
             elaboration.enqueue(index);
         function_.isQueued = true;
@@ -553,7 +618,8 @@ package Findings certainFindings(Lookup)(
 }
 
 
-// Whether what the rules know of the function comes from its body.
+// Whether what the rules know of the function comes from its body. D infers
+// nothing for a function that has none.
 package bool isInferred(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
@@ -568,6 +634,7 @@ private bool infersAttributes(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.syntax.representation: Template;
 
@@ -578,23 +645,41 @@ private bool infersAttributes(Lookup)(
     if (template_.form != Template.Form.function_
             || scope_.isAbsent(template_.type))
         return true;
-    const outer = elaboration.instance(instance).outer;
+    const outer = outsideTexts(elaboration, instance);
     if (outer.isNone)
         return false;
     const around = &elaboration.templateOf(outer);
     final switch (around.form) with (Template.Form) {
         case function_, functionTemplate, literal:
             return true;
+        case mixinTemplate:
+            return isInTemplate(elaboration, outer);
         case members:
             return isInTemplate(elaboration, outer)
                 || isInSafe(elaboration, outer);
         // Only the function that a use of the template stands for.
         case block:
-            return elaboration.scopeOf(outer).identifierOf(around.name)
-                == scope_.identifierOf(template_.name);
+            return hasNameOfTemplate(elaboration, instance);
         case constant, alias_, struct_, union_:
             return false;
+        case mixedStatements, mixedDeclarations:
+            internalFailure("the text of a mixin is not around a function");
+            return false;
     }
+}
+
+
+// The innermost instance around `instance` that is not the text of a mixin, or
+// none: for D, what such a text declares is directly in what is around it.
+private InstanceIndex outsideTexts(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex outer = elaboration.instance(instance).outer;
+    while (!outer.isNone && elaboration.templateOf(outer).isMixedText)
+        outer = elaboration.instance(outer).outer;
+    return outer;
 }
 
 
@@ -610,10 +695,28 @@ private bool isInSafe(Lookup)(
     InstanceIndex around = members;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         const template_ = &elaboration.templateOf(around);
-        if (template_.isFunction)
+        if (template_.isFunction && !template_.isMixedText)
             return template_.attributes.safety == Safety.safe;
     }
     return false;
+}
+
+
+// Whether the function that `instance` stands for, which is no template, has
+// the name of the template that it is in.
+package bool hasNameOfTemplate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    const scope_ = elaboration.scopeOf(instance);
+    const template_ = elaboration.templateOf(instance);
+    const outer = outsideTexts(elaboration, instance);
+    // A function literal has no name.
+    if (outer.isNone || template_.name.isNone)
+        return false;
+    const name = elaboration.templateOf(outer).name;
+    return !name.isNone && elaboration.scopeOf(outer).identifierOf(name)
+        == scope_.identifierOf(template_.name);
 }
 
 
@@ -625,10 +728,12 @@ private void compile(Lookup)(
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.layouts: missingFor;
+    import snakebite.frontends.rules.nesting:
+        checkBodies, countedFunction, nestingOfBody;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const instance = elaboration.functionAt(index).instance;
-    const scope_ = elaboration.scopeOf(instance);
+    const scope_ = elaboration.scopeOf(instance).inCode;
     const template_ = elaboration.instance(instance).template_;
     const attributes = scope_.template_(template_).attributes;
     const start = scope_.template_(template_).calledWith;
@@ -646,10 +751,12 @@ private void compile(Lookup)(
             ),
         );
 
-    // The instances that the body asks for are in this one.
-    const numOutside = elaboration.numInProgress
-        .setUntilEnd(elaboration.functionAt(index).numAround);
+    const outerNesting =
+        elaboration.nesting.setUntilEnd(nestingOfBody(elaboration, index));
+    checkBodies(elaboration, scope_, start);
+    const outerCount = countedFunction(elaboration, scope_, start, instance);
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const later = elaboration.readLater;
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
     // Only what the body says of the function counts when another object has
@@ -808,9 +915,12 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     if (returnsValue && flow.assumed.falls)
         reading.invalid;
     else if (returnsValue && flow.possible.falls) {
-        const name = reading.source.template_(template_).nameNode;
+        const record = reading.source.template_(template_);
+        // A function literal has no name.
+        const name =
+            record.nameNode.isNone ? record.calledWith : record.nameNode;
         reading.trapAtEnd(
-            elaboration.fileNameOf(reading.source),
+            elaboration.fileNameOf(reading.source, name),
             elaboration.lineOf(reading.source, name),
         );
     } else if (flow.possible.falls) {
@@ -1029,7 +1139,10 @@ private void bindParameter(Lookup)(
     in Scope scope_,
     in DeclaredFunction.Parameter parameter,
 ) {
-    const local = Local(parameter.type, placeOf(parameter), parameter.isRef);
+    // `auto`: it gets what the parameter is.
+    auto local = Local(parameter.type, placeOf(parameter), parameter.isRef);
+    const thisSlot = elaboration.templateOf(scope_.instance).thisSlot;
+    local.isThis = parameter.isRef && parameter.slot == thisSlot;
     elaboration.addLocal(scope_, parameter.slot, local);
 }
 
@@ -1044,6 +1157,42 @@ private size_t placeOf(in DeclaredFunction.Parameter parameter)
     return parameter.isInCaller
         ? CodeWriter.placeBehind(parameter.offset)
         : parameter.offset;
+}
+
+
+// A new instance for a use of the function literal at `node`.
+private InstanceIndex literalInstance(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
+
+    const template_ = scope_.node(node).template_;
+    elaboration.demandBody(scope_.module_, template_);
+    const Instance made = {
+        module_: scope_.module_,
+        template_: template_,
+        outer: scope_.instance,
+    };
+    const origin = originAround(elaboration, scope_.instance);
+    const numSlots = scope_.template_(template_).numSlots;
+    return elaboration.addInstance(made, numSlots, origin);
+}
+
+
+// The function that the literal at `node` is, for a call of it that runs.
+pragma(inline, false)
+package Meaning literalFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    elaboration.checkStack(scope_, node);
+    const instance = literalInstance(elaboration, scope_, node);
+    // A `ref` parameter of a literal says so itself.
+    return functionMeaning(elaboration, instance, /*refs*/ 0);
 }
 
 
@@ -1066,7 +1215,6 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     in Nullable!uint numArguments = Nullable!uint.init,
 ) {
     import snakebite.frontends.rules.calls: takesArgument;
-    import snakebite.frontends.rules.instances: Instance;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
@@ -1075,16 +1223,11 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     alias Result = Nullable!LiteralResult;
 
     elaboration.checkStack(scope_, node);
+    const own = elaboration
+        .scopeOf(literalInstance(elaboration, scope_, node)).inCode;
+    const inner = scope_.isDetached ? own.detached : own;
     const template_ = scope_.node(node).template_;
-    elaboration.demandBody(scope_.module_, template_);
-    const Instance made = {
-        module_: scope_.module_,
-        template_: template_,
-        outer: scope_.instance,
-    };
     const record = scope_.template_(template_);
-    const instance = elaboration.addInstance(made, record.numSlots);
-    const inner = elaboration.scopeOf(instance);
     // Not `auto`, which is `const` here: it gets what the function around the
     // literal says.
     FunctionAttributes attributes = record.attributes;

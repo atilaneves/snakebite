@@ -12,6 +12,7 @@ module snakebite.frontends.rules.arrayliterals;
 private:
 
 
+import snakebite.frontends.rules.arrayconstants: arrayMeaning, arrayMeaningAs;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.reading: Wanted;
@@ -31,6 +32,8 @@ package Nullable!Value literalOf(Reading)(
 ) {
     if (!isArray(*reading.elaboration, type))
         return Nullable!Value.init;
+    if (isForCompile(reading))
+        return knownLiteral!arrayMeaningAs(reading, node, type).nullable;
     const wanted = reading.takeWanted;
     Choice choice;
     choice._type = type;
@@ -69,6 +72,36 @@ package Value literalValue(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Whether the program needs the expression that the rules read to compile, and
+// no function has it.
+private bool isForCompile(Reading)(ref Reading reading) {
+    if (reading.elaboration.isInTypeof)
+        return false;
+    static if (Reading.hasCode)
+        return reading.function_.isNone;
+    else
+        return true;
+}
+
+
+// The value of the array literal at `node` in such an expression, which `rule`
+// gives.
+private Value knownLiteral(alias rule, Reading, Arguments...)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.checking: knownValue;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const meaning = rule(*elaboration, reading.source, node, arguments);
+    return meaning.isValid
+        ? knownValue(*elaboration, reading.source, meaning, node)
+        : reading.invalid;
+}
+
+
 // The value of the array literal at `node` as one of the first type of
 // `candidates` that D converts it to, or with the type of its elements when
 // there is no such type.
@@ -79,6 +112,8 @@ package Value literalAsOneOf(Reading)(
 )
 in (candidates.length <= maxCandidates)
 {
+    if (isForCompile(reading))
+        return knownAsOneOf(reading, node, candidates);
     // `auto`: the elements choose the type.
     auto choice = choiceFor(reading, node, candidates);
     const level = 0;
@@ -87,6 +122,28 @@ in (candidates.length <= maxCandidates)
     const type = choice._type.get;
     return typedLiteral(reading, node, choice, level, type, Wanted.init)
         ._value;
+}
+
+
+// As above, for an expression that the program needs to compile.
+private Value knownAsOneOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type[] candidates,
+) {
+    import snakebite.frontends.rules.checking: knownValue;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    foreach (candidate; candidates) {
+        if (!isArray(*elaboration, candidate))
+            continue;
+        const meaning =
+            arrayMeaningAs(*elaboration, reading.source, node, candidate);
+        if (meaning.isValid)
+            return knownValue(*elaboration, reading.source, meaning, node);
+    }
+    return knownLiteral!arrayMeaning(reading, node);
 }
 
 
@@ -114,7 +171,14 @@ private bool isVoid(in Type type) @safe @nogc nothrow pure {
 
 
 private bool isLiteral(Reading)(ref Reading reading, in NodeIndex node) {
-    return reading.node(node).kind == Node.Kind.arrayLiteral;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const kind = reading.node(node).kind;
+    const isMixed = kind == Node.Kind.mixedPart
+        && reading.node(unmixed(reading, node)).kind == Node.Kind.arrayLiteral;
+    if (isMixed)
+        reading.notImplemented(node, "a `mixin` that is an array literal");
+    return kind == Node.Kind.arrayLiteral;
 }
 
 
@@ -793,6 +857,8 @@ private HeldNumbers holdNumbers(Reading)(
         auto merged = Nullable!BasicType.init;
         if (number.type != held._common) {
             held._common = mergedType(reading, held._common, number, child);
+            if (reading.isInvalid)
+                return HeldNumbers.init;
             held._isMixed = true;
             merged = held._common.basic;
         }
@@ -877,15 +943,14 @@ private Type mergedType(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.conditions: choiceType;
-    import snakebite.frontends.rules.types: commonType;
+    import snakebite.frontends.rules.commontypes: commonTypeOfNumbers;
 
     if (!before.isNumber || !value.isNumber)
         stopAtTwoTypes(reading, node);
-    const known = Value.ofPlace(/*place*/ 0, before);
-    return known.isInteger && value.isInteger
-        ? choiceType(reading, known, value, node)
-        : Type(commonType(known.basic, value.basic));
+    const common = commonTypeOfNumbers(before, value.type);
+    if (common.isNull)
+        reading.invalid;
+    return common.get(before);
 }
 
 

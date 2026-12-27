@@ -7,6 +7,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.lifetimes: StoredValue;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -57,8 +58,11 @@ package void giveContext(Reading)(ref Reading reading, in StoredValue value) {
     );
     const context = contextFor(reading, value.type, value.node);
     // The word of an initial value is null.
-    if (!context.isNull)
-        reading.copyValue(target, context.get, size_t.sizeof);
+    if (context.isNull)
+        return;
+    // dmd gives another context while it compiles.
+    stopNext(reading, value.node, StoppedOperation.context);
+    reading.copyValue(target, context.get, size_t.sizeof);
 }
 
 
@@ -73,12 +77,14 @@ private Nullable!size_t contextFor(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.entities: thisValue;
+    import snakebite.frontends.rules.mixins: outsideMixins;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
-    const this_ = thisValue(reading);
-    if (reading.source.instance == aggregate.contextFunction)
+    const this_ = thisValue(reading, node);
+    if (outsideMixins(*elaboration, reading.source.instance)
+            == aggregate.contextFunction)
         return this_.isNull
             ? Nullable!size_t.init
             : reading.addressOf(this_.get.place).nullable;

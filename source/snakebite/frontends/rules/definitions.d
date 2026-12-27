@@ -7,6 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.meanings: InstanceIndex;
 import snakebite.frontends.rules.variables: DeclaredVariable;
+import snakebite.frontends.syntax.numbers: ModuleIndex;
 import snakebite.frontends.syntax.representation: Template;
 import snakebite.language.definition: Definition, definitionOf;
 import std.typecons: Nullable;
@@ -40,7 +41,9 @@ package bool isInTemplate(Lookup)(
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         final switch (elaboration.templateOf(around).form)
                 with (Template.Form) {
-            case function_, members, literal:
+            // A mixin is no instance (`isInstantiated` in `dsymbol.d`).
+            case function_, members, literal, mixinTemplate, mixedStatements,
+                    mixedDeclarations:
                 break;
             case block, functionTemplate, constant, alias_, struct_, union_:
                 return true;
@@ -67,9 +70,17 @@ private struct DeclaredInstance(Lookup) {
         return template_.attributes.isExtern;
     }
 
+    // The declarations of a mixin are in the module that the mixin is in.
     public bool isInRootModule() {
-        return _elaboration
-            .isRoot(_elaboration.instance(_instance).module_);
+        const instance = _elaboration.instance(_instance);
+        // Not `auto`, which is `const` here: a mixin on the way out changes it.
+        ModuleIndex module_ = instance.module_;
+        // Not `auto`, which is `const` here: it goes out.
+        InstanceIndex around = instance.outer;
+        for (; !around.isNone; around = _elaboration.instance(around).outer)
+            if (!_elaboration.instance(around).mixin_.isNone)
+                module_ = _elaboration.mixinOf(around).module_;
+        return _elaboration.isRoot(module_);
     }
 
     public Nullable!Definition definitionOfOuter() {

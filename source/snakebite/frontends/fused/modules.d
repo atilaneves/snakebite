@@ -5,12 +5,13 @@ private:
 
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
+import snakebite.frontends.syntax.mixins: MixedText;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber,
-    ImportIndex, ModuleIndex, TemplateIndex;
+    ImportIndex, ModuleIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.parser: Parser, Validity;
-import snakebite.frontends.syntax.representation: Representation;
+import snakebite.frontends.syntax.representation: Extent, Representation;
 import snakebite.frontends.syntax.versions: Versions;
 
 
@@ -66,6 +67,13 @@ package(snakebite.frontends) struct Modules {
     private ModulePaths _modulePaths;
     // It can have fewer items than `modulePaths`.
     private Column!(Place, ModulePath) _places;
+    // Gets the name of the file of each imported module before the read of it,
+    // or null when no file has the module.
+    // A delegate: with a template parameter, the modules and each user of them
+    // would be templates.
+    private void delegate(string) _onImportedFile;
+    // Called for each `pragma(msg)`. Prints what dmd prints for the program.
+    private void delegate() _onMessage;
     // The module `object`, or none when nothing asked for it yet.
     private ModuleIndex _object;
 
@@ -75,12 +83,16 @@ package(snakebite.frontends) struct Modules {
         Identifiers* identifiers,
         in string[] importPaths,
         const(Versions.Common)* versions,
+        void delegate(string) onImportedFile,
+        void delegate() onMessage,
     ) {
         // An estimate for a program that imports a module of traits.
         enum numExpectedPaths = 256;
 
         _identifiers = identifiers;
         _importPaths = importPaths;
+        _onImportedFile = onImportedFile;
+        _onMessage = onMessage;
         _versions = versions;
         _modulePaths = ModulePaths(numExpectedPaths);
     }
@@ -104,7 +116,11 @@ package(snakebite.frontends) struct Modules {
                     || !nameRoot(index, file.path))
                 return Validity.invalid;
         }
-        return hasNameOfPackage ? Validity.invalid : Validity.valid;
+        if (hasNameOfPackage)
+            return Validity.invalid;
+        foreach (root; roots)
+            checkRootName(root);
+        return Validity.valid;
     }
 
     // Gives a root module its name: the one that the source declares, or the
@@ -162,6 +178,61 @@ package(snakebite.frontends) struct Modules {
             }
         }
         return false;
+    }
+
+    // Stops when the name of the root module `root` is also the one of a module
+    // or of a package in the import paths, or starts with the one of a module
+    // there that is no `package.d`. dmd refuses the program when it reads that
+    // module, and it reads each module that another one of the compile imports:
+    // always `object`, for example, and all that `object` imports.
+    private void checkRootName(in ModuleIndex root) {
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: any;
+        import std.array: join;
+        import std.file: exists;
+        import std.path: absolutePath, buildNormalizedPath, buildPath;
+
+        // `auto`: a file can have the name of a package.
+        auto syntax = syntaxOf(root);
+        const path = pathOf(root);
+        const parts = partsOf(path);
+        string fileNameIn(in string importPath, in IdentifierNumber[] parts) {
+            return importPath.buildPath(
+                parts.map!(part => _identifiers.spellingOf(part)).join("/"),
+            );
+        }
+        // Many programs have a name that nothing in the import paths starts
+        // with.
+        enum ends = ["", ".d", ".di"];
+        const isFree = !_importPaths.any!(
+            importPath => ends
+                .any!(end => (fileNameIn(importPath, parts[0 .. 1]) ~ end)
+                    .exists)
+        );
+        if (isFree)
+            return;
+
+        const own = syntax.fileName.absolutePath.buildNormalizedPath;
+        const sought = fileNameOf(path);
+        const isOther = sought !is null
+            && sought.absolutePath.buildNormalizedPath != own;
+        const hasPackage = !isPackage(root) && _importPaths
+            .any!(importPath => fileNameIn(importPath, parts).exists);
+        // Not `auto`, which is `const` here: it goes out.
+        ModulePath outer = packageOf(path);
+        while (!outer.isNone && !isModuleFile(fileNameOf(outer)))
+            outer = packageOf(outer);
+        if (isOther || hasPackage || !outer.isNone)
+            syntax.notImplementedAt(
+                /*position*/ 0,
+                "a program with a name that the import paths have",
+            );
+    }
+
+    // Whether `fileName`, which can be null, is the one of a module that is not
+    // the `package.d` of a package.
+    private static bool isModuleFile(in string fileName) @safe nothrow pure {
+        return fileName !is null && !isPackageFile(fileName);
     }
 
     private ModuleIndex add(
@@ -318,12 +389,15 @@ package(snakebite.frontends) struct Modules {
         return imported;
     }
 
+    package(snakebite.frontends) void onMessage() {
+        _onMessage();
+    }
+
     package(snakebite.frontends) bool hasImported(
         in ModuleIndex module_,
         in ImportIndex import_,
     ) {
-        const path = pathOf(module_, import_);
-        return !loadedModule(path).isNone || fileNameOf(path) !is null;
+        return canHaveModule(pathOf(module_, import_));
     }
 
     // The module with the name `path`, or none when nothing read it yet.
@@ -344,6 +418,7 @@ package(snakebite.frontends) struct Modules {
         if (!known.isNone)
             return known;
         const fileName = fileNameOf(path);
+        _onImportedFile(fileName);
         if (fileName is null)
             return ModuleIndex.init;
         const index =
@@ -368,6 +443,11 @@ package(snakebite.frontends) struct Modules {
         placeOf(path)._module = index;
         _modules[index]._parser.isImported = true;
         return index;
+    }
+
+    // Whether the compile read the module with the name `path`, or a file has it.
+    package(snakebite.frontends) bool canHaveModule(in ModulePath path) {
+        return !loadedModule(path).isNone || fileNameOf(path) !is null;
     }
 
     // Whether there can be a module with the name `path`, or one in the package
@@ -434,9 +514,13 @@ package(snakebite.frontends) struct Modules {
     package(snakebite.frontends) bool isPackage(in ModuleIndex module_) const
         @safe nothrow pure
     {
+        return isPackageFile(syntaxOf(module_).fileName);
+    }
+
+    private static bool isPackageFile(in string fileName) @safe nothrow pure {
         import std.path: baseName, stripExtension;
 
-        return syntaxOf(module_).fileName.baseName.stripExtension == "package";
+        return fileName.baseName.stripExtension == "package";
     }
 
     package(snakebite.frontends) bool isInPackageOf(
@@ -531,6 +615,24 @@ package(snakebite.frontends) struct Modules {
             : parseTemplateBody(loaded._parser, index);
     }
 
+    package(snakebite.frontends) MixedText readMixed(
+        in ModuleIndex module_,
+        in NodeIndex mixin_,
+        in TemplateIndex around,
+        in char[] text,
+    ) {
+        import snakebite.frontends.syntax.mixins: parseMixed;
+
+        // `auto`: the parser adds to it.
+        auto syntax = syntaxOf(module_);
+        const start = syntax.end;
+        const result =
+            parseMixed(_modules[module_]._parser, mixin_, around, text);
+        if (around.isNone)
+            _naming.addNew(module_, *syntax, start);
+        return result;
+    }
+
     // The files of a library have no error, so this frontend does not know
     // the syntax of what is at `position`.
     private static void mustBeValid(
@@ -571,12 +673,25 @@ private struct NamingModules {
         ref const Representation syntax,
     ) {
         ++_numModules;
-        foreach (index; syntax.declarationIndices) {
+        addNew(module_, syntax, Extent.init);
+    }
+
+    // Adds what a mixin added to the module from `start` on, if the module is
+    // here already.
+    private void addNew(
+        in ModuleIndex module_,
+        ref const Representation syntax,
+        in Extent start,
+    ) {
+        if (module_.value >= _numModules)
+            return;
+        const end = syntax.end;
+        foreach (index; start.declarationsTo(end)) {
             const declaration = syntax.declaration(index);
             if (!declaration.isLocal)
                 add(module_, syntax.identifierOf(declaration.name));
         }
-        foreach (index; syntax.importIndices) {
+        foreach (index; start.importsTo(end)) {
             const import_ = syntax.import_(index);
             if (import_.namesModule && !import_.isLocal)
                 add(module_, syntax.pathOf(index)[0]);

@@ -125,19 +125,21 @@ private struct Operand {
 }
 
 
-// Reads the expression at `node`, which an append adds to an array of the type
+// Reads the expression at `written`, which an append adds to an array of the type
 // `type`.
 private Operand operandOf(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in NodeIndex written,
     in Type type,
 ) {
     import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
     import snakebite.frontends.rules.expressions: anyOperand,
         implicitlyConverted;
+    import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.reading: canConvert;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
+    const node = unmixed(reading, written);
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(type);

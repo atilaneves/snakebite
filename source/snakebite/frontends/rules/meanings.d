@@ -12,7 +12,7 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ModuleIndex, Number, TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.reals: RealBits;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
 // The place of an instance in `Instances`.
@@ -59,7 +59,10 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
-        // A field of a struct or a union.
+        // Something that only has members with names: an instance of a
+        // template that has no member with its own name.
+        container,
+        // A field of a struct or of a union, with no value that has it.
         field,
         // A variable that is not in the frame of a function.
         variable,
@@ -75,6 +78,7 @@ package(snakebite.frontends) struct Meaning {
         invalid,
         open,
         inProgress,
+        ended,
     }
 
     private enum uint numIndexBits = 28;
@@ -98,6 +102,8 @@ package(snakebite.frontends) struct Meaning {
     package enum Meaning open = Meaning(Kind.none, Absence.open);
     // The meaning is not known before something that asks for it ends.
     package enum Meaning inProgress = Meaning(Kind.none, Absence.inProgress);
+    // A parameter or a variable of a function that the rules read before.
+    package enum Meaning ended = Meaning(Kind.none, Absence.ended);
 
     package this(in Type type) @safe @nogc nothrow pure {
         this(Kind.type, type.number);
@@ -133,20 +139,6 @@ package(snakebite.frontends) struct Meaning {
 
     package this(in LocalIndex local) @safe @nogc nothrow pure {
         this(Kind.local, local.value);
-    }
-
-    package this(in FieldIndex field) @safe @nogc nothrow pure {
-        this(Kind.field, field.value);
-    }
-
-    package bool isField() const @safe @nogc nothrow pure {
-        return kind == Kind.field;
-    }
-
-    package FieldIndex field() const @safe @nogc nothrow pure
-    in (isField)
-    {
-        return FieldIndex(index);
     }
 
     package this(in VariableIndex variable) @safe @nogc nothrow pure {
@@ -213,6 +205,49 @@ package(snakebite.frontends) struct Meaning {
 
     package bool isRuntime() const @safe @nogc nothrow pure {
         return kind == Kind.runtime;
+    }
+
+    package this(in InstanceIndex instance) @safe @nogc nothrow pure {
+        this(Kind.container, instance.value);
+    }
+
+    package bool isContainer() const @safe @nogc nothrow pure {
+        return kind == Kind.container;
+    }
+
+    package this(
+        in FieldIndex field,
+        in Qualifiers qualifiers = Qualifiers.none,
+    ) @safe @nogc nothrow pure {
+        this(Kind.field, field.value << numQualifierBits | qualifiers);
+    }
+
+    private enum numQualifierBits = 4;
+    static assert(Qualifiers.max < 1 << numQualifierBits);
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return kind == Kind.field;
+    }
+
+    package FieldIndex field() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        return FieldIndex(index >> numQualifierBits);
+    }
+
+    // The qualifiers of the struct or the union that the source names the
+    // field with.
+    package Qualifiers fieldQualifiers() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        return cast(Qualifiers) (index & ((1 << numQualifierBits) - 1));
+    }
+
+    // The instance that the container is.
+    package InstanceIndex instance() const @safe @nogc nothrow pure
+    in (isContainer)
+    {
+        return InstanceIndex(index);
     }
 
     package FunctionIndex function_() const @safe @nogc nothrow pure
@@ -385,6 +420,9 @@ package struct Meanings {
     // The bits of a constant of a floating point type with the value `value`:
     // see `isZeroOfBits`.
     package ulong bitsOf(in RealBits value) {
+        // It is the initial value.
+        if (value == RealBits.of(real.nan))
+            return 0;
         const index = ulong(_reals.intern(value));
         const isZero = value.value == 0;
         return (index + 1) << 1 | isZero;

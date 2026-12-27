@@ -18,7 +18,7 @@ package alias DeclaredIndex = Number!"declared type";
 
 
 // A type. Two types are the same type if they are equal.
-package struct Type {
+package(snakebite.frontends) struct Type {
     private enum uint numQualifierBits = 4;
     private enum uint qualifierMask = (1 << numQualifierBits) - 1;
 
@@ -95,6 +95,18 @@ package struct Type {
         return index.value <= BasicType.max;
     }
 
+    // Whether it is an integer type, a character type or `bool`.
+    package bool isInteger() const @safe @nogc nothrow pure {
+        import snakebite.frontends.syntax.representation: isIntegerOrVoid;
+
+        return isBasic && basic.isIntegerOrVoid && basic != BasicType.void_;
+    }
+
+    // Whether D lets nothing change a value of the type.
+    package bool isFixed() const @safe @nogc nothrow pure {
+        return (qualifiers & (Qualifiers.const_ | Qualifiers.immutable_)) != 0;
+    }
+
     package BasicType basic() const @safe @nogc nothrow pure
     in (isBasic)
     {
@@ -130,22 +142,6 @@ package Qualifiers combined(in Qualifiers outer, in Qualifiers inner)
 {
     const all = cast(Qualifiers) (outer | inner);
     return all & Qualifiers.immutable_ ? Qualifiers.immutable_ : all;
-}
-
-
-// The enum `type` with the qualifiers that D gives the common type of it and of
-// the same enum with `qualifiers`.
-package Type withMerged(in Type type, in Qualifiers qualifiers)
-    @safe @nogc nothrow pure
-{
-    const all = type.qualifiers | qualifiers;
-    if (all == type.qualifiers && all == qualifiers)
-        return type;
-    enum fixed = Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
-    const merged = all & fixed
-        ? all & Qualifiers.shared_ | Qualifiers.const_
-        : all;
-    return type.withQualifiers(cast(Qualifiers) merged);
 }
 
 
@@ -220,6 +216,8 @@ package(snakebite.frontends) struct TypeTable {
 
     @disable this(this);
 
+    // Those that `noteTwice` got. There is almost never one.
+    private Type[] _notedTwice;
     private Column!(Entry, TypeIndex) _entries;
     // It does not have the basic types.
     private HashIndex!TypeIndex _index;
@@ -235,6 +233,19 @@ package(snakebite.frontends) struct TypeTable {
         _index = HashIndex!TypeIndex(numExpected);
         foreach (_; EnumMembers!BasicType)
             _entries.put(Entry(Kind.basic));
+    }
+
+    // Keeps that dmd can have more than one type that is `type`.
+    package void noteTwice(in Type type) {
+        if (!isNotedTwice(type))
+            _notedTwice ~= type;
+    }
+
+    package bool isNotedTwice(in Type type) const @nogc {
+        foreach (each; _notedTwice)
+            if (each == type)
+                return true;
+        return false;
     }
 
     // The rules ask it more than any other thing, so there is no call for it.
@@ -348,13 +359,13 @@ package(snakebite.frontends) struct TypeTable {
                     parameter, placeholder:
                 return key;
             case enum_: {
-                // dmd looks through the enum, and puts `const` on what it
-                // finds there. The enum itself only loses its qualifiers.
-                const base = nextOf(key);
-                return storedKeyOf(base) == base ? key : key.unqualified;
+                // dmd looks through the enum for elements that can change.
+                // The enum itself only loses its qualifiers.
+                const base = valuesOf(key.unqualified);
+                return hasMutableNext(base) ? key.unqualified : key;
             }
             case pointer, dynamicArray, staticArray, associativeArray: {
-                if (nextOf(key).qualifiers & Qualifiers.immutable_)
+                if (!hasMutableNext(key))
                     return key;
                 const constant = qualified(key, Qualifiers.const_);
                 // The qualifiers of a static array are those of its elements,
@@ -364,6 +375,18 @@ package(snakebite.frontends) struct TypeTable {
                     : Qualifiers.none;
                 return constant.withQualifiers(cast(Qualifiers) kept);
             }
+        }
+    }
+
+    // Whether `type`, which is no enum, has elements, or points to something,
+    // that is not `immutable`.
+    private bool hasMutableNext(in Type type) {
+        final switch (kindOf(type)) with (Kind) {
+            case basic, enum_, struct_, union_, class_, functionLiteral,
+                    function_, parameter, placeholder:
+                return false;
+            case pointer, dynamicArray, staticArray, associativeArray:
+                return !(nextOf(type).qualifiers & Qualifiers.immutable_);
         }
     }
 
