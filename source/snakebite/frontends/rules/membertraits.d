@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, textOfBits;
 import snakebite.frontends.rules.typenames: nameOfOtherType;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
 import std.typecons: nullable, Nullable;
@@ -22,7 +22,7 @@ package Meaning hasMember(Lookup)(
     in Meaning base,
     in Meaning name,
 ) {
-    import snakebite.frontends.rules.calls: isFunctionTemplate;
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
     import snakebite.frontends.rules.properties: memberNamed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -31,7 +31,7 @@ package Meaning hasMember(Lookup)(
         return Meaning.invalid;
     // D can also call a function with a value.
     const isPlain = base.isType || base.isContainer
-        || (base.isSymbol && !isFunctionTemplate(elaboration, base));
+        || (base.isSymbol && !isFunctionSymbol(elaboration, base));
     if (!isPlain)
         scope_.notImplemented(node, "whether this has a member");
     // An error in the member is an answer.
@@ -72,7 +72,8 @@ package Meaning memberNames(Lookup)(
     in NodeIndex node,
     in Meaning meaning,
 ) {
-    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.aggregates: holdNames;
+    import snakebite.frontends.rules.completeness: demandDeclared;
     import snakebite.frontends.rules.enums: namesOf;
 
     // D refuses a template, and each type that no declaration makes.
@@ -83,11 +84,15 @@ package Meaning memberNames(Lookup)(
     const type = meaning.type;
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case struct_, union_: {
+            demandDeclared(elaboration, scope_, node, type);
             scope held = elaboration.startHolding;
-            foreach (index; demandFields(elaboration, type).indices)
-                elaboration.hold(
-                    nameMeaning(elaboration, elaboration.field(index).name),
-                );
+            holdNames(
+                elaboration,
+                scope_,
+                node,
+                type,
+                (in IdentifierNumber name) => nameMeaning(elaboration, name),
+            );
             return elaboration.ofSequence(elaboration.heldFrom(held.first));
         }
         case enum_: {

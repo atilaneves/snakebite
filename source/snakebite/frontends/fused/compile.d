@@ -17,13 +17,19 @@ import snakebite.native.value: TypeFacts;
 // Compiles the program whose one source file is `path` into `program`, which
 // `runner` runs. `fileName` is the name of that file as the program sees it.
 // The files of the modules that it imports are in `importPaths`, and
-// `versionIdentifiers` are the ones that the compile defines. The result says
-// whether the program is valid; `program` is complete only when it is.
+// `versionIdentifiers` are the ones that the compile defines. It calls
+// `onImportedFile` with the name of the file of each imported module before it
+// reads the file, or with null when no file has the module. It calls
+// `onMessage` when it finds a `pragma(msg)`, to print what dmd prints for
+// the program. The result says whether the program is valid; `program` is
+// complete only when it is.
 package(snakebite) Validity compile(
     in string path,
     in string fileName,
     in string[] importPaths,
     in string[] versionIdentifiers,
+    void delegate(string) onImportedFile,
+    void delegate() onMessage,
     ref Program program,
     ref Runner runner,
 ) {
@@ -36,6 +42,8 @@ package(snakebite) Validity compile(
         path,
         importPaths,
         versionIdentifiers,
+        onImportedFile,
+        onMessage,
     );
     return Compilation(modules, fileName, &program, &runner)
         .compileProgram;
@@ -466,7 +474,10 @@ private struct Compilation {
         auto function_ = &elaboration.functionAt(index);
         const type = function_.returnType;
         const isVoid = type.isAny(BasicType.void_);
-        if (function_.numParameters != 0 || function_.returnsPlace
+        if (function_.numParameters != 0)
+            modules.syntaxOf(Modules.root)
+                .notImplementedAt(/*position*/ 0, "`main` with parameters");
+        if (function_.returnsPlace
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
         _module.start.main = MainStart(
@@ -480,7 +491,6 @@ private struct Compilation {
     private string moduleName() {
         import std.array: join;
         import std.algorithm.iteration: map;
-        import std.path: baseName, stripExtension;
 
         const root = modules.syntaxOf(Modules.root);
         const declared = root.moduleName
@@ -490,6 +500,6 @@ private struct Compilation {
             .join(".");
         return declared.length
             ? declared
-            : root.fileName.baseName.stripExtension;
+            : root.nameOfFile;
     }
 }

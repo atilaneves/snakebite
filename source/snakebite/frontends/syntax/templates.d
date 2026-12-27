@@ -9,9 +9,9 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Node, ParameterUse, SlotUse, Template, TemplateName;
+    AggregateParts, Node, ParameterUse, SlotUse, Template, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
-import snakebite.frontends.syntax.types: aliased;
+import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
 
 // Reads the block of `template_`, or the body of the function that it is.
@@ -85,13 +85,14 @@ package void bindLaterNames(
 ) @safe {
     while (index != end) {
         const node = parser.node(index);
-        if (node.kind == Node.Kind.template_) {
-            bindLaterNames(
-                parser,
-                parser.firstChild(index),
-                node.end,
-                depth + 1,
-            );
+        // The members of a struct can have a scope of their own.
+        const isInner = node.kind == Node.Kind.template_
+            || node.kind == Node.Kind.aggregate;
+        if (isInner) {
+            const isOfScope = node.kind == Node.Kind.template_
+                || !parser.isAbsent(parser.parts!AggregateParts(index).record);
+            const inner = isOfScope ? depth + 1 : depth;
+            bindLaterNames(parser, parser.firstChild(index), node.end, inner);
             index = node.end;
             continue;
         }
@@ -109,6 +110,20 @@ package void bindLaterNames(
 }
 
 
+// The nodes from `first` on are now in the template that the text is in, a new
+// one in the template that they were in.
+package void moveInto(ref Parser parser, in NodeIndex first) @safe {
+    foreach (i; first.value .. parser.nextNode.value) {
+        const index = NodeIndex(i);
+        const node = parser.node(index);
+        if (node.kind != Node.Kind.slot)
+            continue;
+        const use = SlotUse(node.slotUse.depth + 1, node.slotUse.slot);
+        parser.setNode(index, Node.ofSlot(use, node.name));
+    }
+}
+
+
 // Adds the node of a use of `identifier` in a template.
 package void addName(
     ref Parser parser,
@@ -122,20 +137,46 @@ package void addName(
         return;
     }
     const depth = parser.templatePosition.level - name.get.level;
-    const use = SlotUse(depth, name.get.slot);
-    parser.add(Node.ofSlot(use, nameIndex), position);
+    // `auto`: it gets what is known of the name.
+    auto node = Node.ofSlot(SlotUse(depth, name.get.slot), nameIndex);
+    node.assigns = depth != 0 || name.get.kind != TemplateName.Kind.variable;
+    parser.add(node, position);
 }
+
+
+// Adds the node of the `this` at the position, a parameter that the text does
+// not declare. A function literal uses the one of the function around it.
+package void addThis(ref Parser parser) @safe {
+    import std.conv: text;
+
+    // `auto`: it goes out of the literals.
+    auto template_ = parser.templatePosition.template_;
+    while (!template_.isNone && parser.template_(template_).form
+            == Template.Form.literal)
+        template_ = parser.template_(template_).outer;
+    const slot = parser.templateNameOf(thisIdentifier);
+    const isInFunction = !template_.isNone && !slot.isNull
+        && parser.template_(template_).level == slot.get.level;
+    if (!isInFunction)
+        parser.missing("`this` in this place");
+    addName(parser, thisIdentifier, parser.token.start);
+    parser.advance;
+}
+
+
+package enum thisIdentifier = IdentifierNumber(Keyword.this_);
 
 
 // The slot of `identifier`, which the text declares at the position. Two
 // declarations of one name are in two branches of a `static if`, so they can
-// have one slot.
+// have one slot. `kindInFunction` is the kind of the name in a function.
 package MemberSlot declaredSlot(
     ref Parser parser,
     in IdentifierNumber identifier,
+    in TemplateName.Kind kindInFunction = TemplateName.Kind.other,
 ) @safe {
     if (parser.templatePosition.isFunction)
-        return slotInFunction(parser, identifier);
+        return slotInFunction(parser, identifier, kindInFunction);
     const own = parser.ownSlotOf(identifier);
     if (!own.isNone) {
         // In the block it hides the parameter.
@@ -156,10 +197,11 @@ package MemberSlot declaredSlot(
 private MemberSlot slotInFunction(
     ref Parser parser,
     in IdentifierNumber identifier,
+    in TemplateName.Kind kindOfName,
 ) @safe {
     const kind = parser.isConditional
         ? TemplateName.Kind.conditional
-        : TemplateName.Kind.other;
+        : kindOfName;
     const around = parser.templateNameOf(identifier);
     if (around.isNull || around.get.level != parser.templatePosition.level)
         return newSlot(parser, identifier, kind);
@@ -313,9 +355,10 @@ package TemplateIndex templateDeclaration(
             parser.missing("a function whose type is `enum`");
         parser.expect(Token.Kind.assign);
         record.value = parser.nextNode;
-        if (form == Template.Form.alias_)
+        if (form == Template.Form.alias_) {
+            checkQualifiers(parser);
             parser.aliased;
-        else
+        } else
             parser.wholeAssignment;
         endOfDeclaration(parser);
     }
@@ -455,10 +498,12 @@ private ParameterUse parameter(alias slotOf)(
 
     const identifier = parser.identifier;
     use.slot = slotOf(parser, identifier);
-    // Only a parameter with a name alone can be a sequence.
-    if (use.kind == ParameterUse.Kind.type
-            && parser.accept(Token.Kind.ellipsis))
+    if (parser.accept(Token.Kind.ellipsis)) {
+        // `alias a...` and `int a...` are no parameters.
+        if (use.kind != ParameterUse.Kind.type)
+            parser.fail;
         use.kind = ParameterUse.Kind.sequence;
+    }
     if (use.kind != ParameterUse.Kind.sequence
             && parser.accept(Token.Kind.colon))
         specialisation(parser, use.kind);

@@ -10,6 +10,89 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ImportIndex, NodeIndex;
 
 
+// What `.stringof` or `.mangleof` at `node`, which is a `.` and a name, means
+// as a property of the module, which has no other one. `Meaning.unset` when it
+// is something else: a declaration can have the name.
+package Meaning propertyOfModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.names: moduleMeaning;
+    import snakebite.frontends.rules.properties: isTextOf;
+    import snakebite.frontends.rules.strings: textMeaning;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    const nameNode = scope_.firstChild(node);
+    const identifier = scope_.identifierAt(nameNode);
+    if (!identifier.isTextOf)
+        return Meaning.unset;
+    const name = scope_.node(nameNode).name;
+    const isDeclared = !scope_.declarationOf(name).isNone
+        || moduleMeaning(elaboration, scope_, name, nameNode).isValid;
+    const isStringof = identifier == Identifiers.WellKnown.stringof_;
+    if (isDeclared && isStringof)
+        return Meaning.unset;
+    // In an expression dmd takes the one of the module before it looks for a
+    // declaration, but not where it reads a type.
+    if (isDeclared)
+        scope_.notImplemented(node, "`.mangleof` with a declaration of it");
+    return textMeaning(
+        elaboration,
+        isStringof
+            ? "module " ~ lastNameOf(elaboration, scope_)
+            : mangledName(elaboration, scope_, node),
+    );
+}
+
+
+// The mangled name of the module of `scope_`, which the property at `node` asks
+// for: the length and the text of each part of the name.
+private string mangledName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import std.algorithm.iteration: filter, map;
+    import std.algorithm.searching: count;
+    import std.array: join;
+    import std.conv: text;
+
+    // `auto`: a range.
+    auto parts = scope_.moduleName.map!(part => scope_.identifierAt(part));
+    if (parts.empty)
+        return text(scope_.nameOfFile.length, scope_.nameOfFile);
+    // A second one refers to the first one.
+    const isRepeated = !parts.save
+        .filter!(part => parts.save.count(part) > 1)
+        .empty;
+    if (isRepeated)
+        scope_.notImplemented(
+            node,
+            "the mangled name of a module with a part two times",
+        );
+    return parts
+        .map!(part => elaboration.spellingOf(part))
+        .map!(spelling => text(spelling.length, spelling))
+        .join;
+}
+
+
+// The last part of the name of the module of `scope_`.
+private const(char)[] lastNameOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // `auto`: the loop gives it each part.
+    auto last = NodeIndex.init;
+    foreach (node; scope_.moduleName)
+        last = node;
+    return last.isNone
+        ? scope_.nameOfFile
+        : elaboration.spellingOf(scope_.identifierAt(last));
+}
+
+
 // The module or the package that `identifier` is in the module of `scope_`
 // because an import starts with it, or `Meaning.unset`. The use is at the byte
 // `position`.

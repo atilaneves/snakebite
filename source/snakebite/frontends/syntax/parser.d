@@ -57,7 +57,7 @@ package(snakebite.frontends) struct Parser {
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
         functionLiteral, startsLiteral;
-    import snakebite.frontends.syntax.templates: addName;
+    import snakebite.frontends.syntax.templates: addName, addThis;
     import snakebite.frontends.syntax.types:
         basicPart, basicSuffixes, basicTypeOf, bracketSuffix, dotSuffix,
         hasBareQualifier, instanceSuffix, pointerSuffix, qualifierOf,
@@ -108,6 +108,10 @@ package(snakebite.frontends) struct Parser {
         _tokens = TokenReader(syntax, identifiers);
     }
 
+    // Whether the members of the struct that the text is in are private from
+    // the position on.
+    package bool areMembersPrivate;
+
     // What the modules of this package that read a part of the text use.
 
     package ref inout(TokenReader) tokens() inout return {
@@ -120,6 +124,11 @@ package(snakebite.frontends) struct Parser {
 
     package bool isInTemplate() const {
         return _templates.isInTemplate;
+    }
+
+    // Whether the text is in a struct or a union, and in no function of it.
+    package bool isInMembers() const {
+        return isInTemplate && ownTemplate.hasMembers;
     }
 
     package TemplateScope.Position templatePosition() const {
@@ -492,6 +501,8 @@ package(snakebite.frontends) struct Parser {
     // Reads one statement. It adds one node, or more for `int a, b;` in a
     // block.
     private void statement(in Place place) {
+        import snakebite.frontends.syntax.declarations: isMessage;
+
         if (token == Token.Kind.semicolon) {
             if (place == Place.inStatement)
                 return fail;
@@ -512,6 +523,7 @@ package(snakebite.frontends) struct Parser {
         with (Keyword) switch (token.keyword) {
             case if_: return ifStatement;
             case while_: return whileStatement;
+            case with_: return withStatement;
             case do_: return doStatement;
             case for_: return forStatement;
             case foreach_, foreach_reverse_: return foreachStatement;
@@ -519,7 +531,7 @@ package(snakebite.frontends) struct Parser {
             case break_: return jumpStatement(Node.Kind.break_);
             case continue_: return jumpStatement(Node.Kind.continue_);
             case assert_: return assertStatement;
-            case true_, false_, cast_, is_, null_, __traits_, ref_:
+            case true_, false_, cast_, is_, null_, __traits_, ref_, this_:
                 return expressionStatement;
             case import_:
                 if (peek == Token.Kind.parenOpen)
@@ -527,6 +539,10 @@ package(snakebite.frontends) struct Parser {
                 return declarationIn(place);
             case alias_, enum_, template_, static_, struct_, union_:
                 return declarationIn(place);
+            case pragma_:
+                if (isMessage(this))
+                    return declarationIn(place);
+                break;
             case auto_, const_, immutable_, inout_, shared_:
                 return variablesIn(place);
             // `typeof(a);` is an expression with no effect.
@@ -668,7 +684,9 @@ package(snakebite.frontends) struct Parser {
         if (isAuto && (!token.isName || peek != Token.Kind.assign))
             missing("this form of a variable with `auto`");
         stopAtTwoQualifiers(this);
-        const isQualified = !isAuto && isQualifiedValue;
+        const isQualified = !isAuto && isQualifiedName(Token.Kind.assign);
+        if (!isAuto && isQualifiedName(Token.Kind.parenOpen))
+            missing("a function in a function");
         // `auto`: it goes after the qualifier.
         auto qualifier = token;
         if (isQualified)
@@ -690,13 +708,14 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.semicolon);
     }
 
-    // Whether the text is as `const x = value;`.
-    private bool isQualifiedValue() {
+    // Whether the text is as `const x =`, when `next` is the token after the
+    // name.
+    private bool isQualifiedName(in Token.Kind next) {
         if (qualifierOf(token) == Qualifiers.none)
             return false;
         // `auto`: `next` moves it.
         auto lexer = lexerAfterToken;
-        return lexer.next.isName && lexer.next == Token.Kind.assign;
+        return lexer.next.isName && lexer.next == next;
     }
 
     // The name and the value of the variable whose open node is `variable`.
@@ -710,18 +729,24 @@ package(snakebite.frontends) struct Parser {
         if (token == Token.Kind.colon)
             missing(bitField);
         const hasInitializer = accept(Token.Kind.assign);
-        const isUninitialized = hasInitializer && accept(Keyword.void_);
-        if (needsValue && (!hasInitializer || isUninitialized))
+        // `void*.init` is a value.
+        const isUninitialized = hasInitializer && token == Keyword.void_
+            && (peek == Token.Kind.semicolon || peek == Token.Kind.comma);
+        if (isUninitialized)
+            advance;
+        if (needsValue && !hasInitializer)
             return fail;
         // The initializer does not see the variable.
         if (!hasInitializer || isUninitialized)
             absent;
+        else if (startsStructInitializer)
+            fullExpression!structInitializer;
         else
             fullExpression!assignment;
         // An error in the text can leave the variable with no name.
         if (isInvalid)
             return;
-        const slot = declaredSlot(this, number);
+        const slot = declaredSlot(this, number, TemplateName.Kind.variable);
         if (isInvalid)
             return;
         // `auto`: it gets what the text says.
@@ -731,6 +756,58 @@ package(snakebite.frontends) struct Parser {
             node.becomeUninitialized;
         _syntax.setNode(variable, node);
         _nodes.close(variable);
+    }
+
+    // Whether the text is as `{ a: b }`, which gives a struct its fields.
+    // Another block is a function literal: D looks for a token that only a
+    // statement has.
+    private bool startsStructInitializer() {
+        if (token != Token.Kind.braceOpen)
+            return false;
+        // `auto`: `next` moves it.
+        auto lexer = lexerAfterToken;
+        uint numBraces = 1;
+        uint numParentheses;
+        while (numBraces != 0) {
+            const each = lexer.next;
+            const isScope = each == Keyword.scope_ && numParentheses == 0;
+            if (numBraces == 1 && (isScope || isOfStatement(each)))
+                return false;
+            if (each == Token.Kind.end)
+                return true;
+            if (each == Token.Kind.braceOpen)
+                ++numBraces;
+            else if (each == Token.Kind.braceClose)
+                --numBraces;
+            else if (each == Token.Kind.parenOpen)
+                ++numParentheses;
+            else if (each == Token.Kind.parenClose && numParentheses != 0)
+                --numParentheses;
+        }
+        return true;
+    }
+
+    private static bool isOfStatement(in Token token)
+        @safe @nogc nothrow pure
+    {
+        if (!token.isKeyword)
+            return token == Token.Kind.semicolon;
+        // The other keywords are not a set that this function decides on.
+        with (Keyword) switch (token.keyword) {
+            case asm_, class_, debug_, enum_, if_, interface_, pragma_,
+                    struct_, switch_, synchronized_, try_, union_, version_,
+                    while_, with_:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void structInitializer() {
+        const literal = open(Node.Kind.call);
+        absent;
+        arguments(Token.Kind.braceClose);
+        close(literal);
     }
 
     package void absent() {
@@ -768,6 +845,26 @@ package(snakebite.frontends) struct Parser {
         condition;
         scopedStatement(_isElseAwaited);
         _nodes.close(while_);
+    }
+
+    private void withStatement() {
+        import snakebite.frontends.syntax.numbers: MemberSlot;
+        import snakebite.frontends.syntax.representation: SlotUse;
+
+        const numSlots = templatePosition.numSlots;
+        if (numSlots == SlotUse.numSlots)
+            missing("a `with` after so many declarations");
+        const with_ = open(Node.Kind.with_);
+        // `auto`: it gets the slot.
+        auto node = _syntax.node(with_);
+        node.memberSlot = MemberSlot(numSlots);
+        _syntax.setNode(with_, node);
+        advance;
+        expect(Token.Kind.parenOpen);
+        fullExpression!(expression, /*canBeType*/ true);
+        expect(Token.Kind.parenClose);
+        scopedStatement(_isElseAwaited);
+        _nodes.close(with_);
     }
 
     private void doStatement() {
@@ -1289,13 +1386,24 @@ package(snakebite.frontends) struct Parser {
         noteExpression(first);
     }
 
-    private void arguments() {
+    // The arguments of a call, or the values of `{ a, b }`, whose last token is
+    // `end`.
+    private void arguments(in Token.Kind end = Token.Kind.parenClose) {
         advance;
-        while (token != Token.Kind.parenClose) {
+        while (token != end) {
+            const isNamed = token.isName
+                && !lexerAfterToken.isAtEndOfArgument
+                && peek == Token.Kind.colon;
+            const named =
+                isNamed ? open(Node.Kind.namedArgument) : NodeIndex.init;
+            if (isNamed) {
+                plainName;
+                advance;
+            }
             nested!assignment;
-            if (token == Token.Kind.colon)
-                missing("a named argument");
-            if (token != Token.Kind.parenClose)
+            if (isNamed)
+                close(named);
+            if (token != end)
                 expect(Token.Kind.comma);
             if (isInvalid)
                 return;
@@ -1539,6 +1647,9 @@ package(snakebite.frontends) struct Parser {
                 return;
             case null_:
                 addLeaf(Node.Kind.null_);
+                return;
+            case this_:
+                addThis(this);
                 return;
             case ref_:
                 if (!startsLiteral(this))

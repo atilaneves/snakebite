@@ -28,8 +28,7 @@ package(snakebite) struct Arrays(T) {
 
     // A copy of `items`.
     package(snakebite) T[] keep(Item: T)(Item[] items) @safe nothrow pure {
-        // Most of the arrays of a small function are empty, and a copy costs
-        // a call also then.
+        // Most functions of a program have none of some items.
         if (items.length == 0)
             return null;
         // `auto`: it gets the items.

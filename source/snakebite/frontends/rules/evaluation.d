@@ -169,6 +169,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     copiedElements,
     assignedStruct,
     targetWithEffect,
+    context,
 }
 
 
@@ -205,6 +206,8 @@ package(snakebite.frontends) void stopAt(
             case targetWithEffect:
                 return "an assignment at compile time to the elements of what"
                     ~ " an assignment or a call gives";
+            case context:
+                return "a struct of a function with a `this` at compile time";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:

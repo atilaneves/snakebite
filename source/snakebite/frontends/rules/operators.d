@@ -317,6 +317,8 @@ private bool areFloating(in Operands operands) @safe @nogc nothrow pure {
 
 // The result of `operator` on `operands`, one of which is a floating point
 // number, where only its type counts.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private Value floatingResult(Reading)(
     ref Reading reading,
     in Operator operator,
@@ -457,8 +459,12 @@ private void guardPointers(Reading)(
         auto elaboration = reading.elaboration;
         const pointee = elaboration.nextOf(left.type);
         const kind = elaboration.kindOf(pointee);
-        // These have an identity of their own in dmd.
-        if (kind.isAggregate || kind == TypeTable.Kind.staticArray)
+        if (kind.isAggregate) {
+            reading.guardObjects(left.place, right.place);
+            return;
+        }
+        // It has an identity of its own in dmd.
+        if (kind == TypeTable.Kind.staticArray)
             return;
         const isInteger = pointee.isBasic
             && pointee.basic.isArithmetic && !pointee.basic.isFloating;

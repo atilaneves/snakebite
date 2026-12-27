@@ -16,7 +16,9 @@ package void traitsExpression(ref Parser parser) @safe {
     const traits = parser.open(Node.Kind.traits);
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
-    const name = parser.identifierOf(parser.plainName);
+    // With no name here, it is the number of no identifier.
+    const name = parser.token.identifier;
+    parser.plainName;
     const isTrial = name == Identifiers.WellKnown.compiles_;
     const isComparison = name == Identifiers.WellKnown.isSame_;
     while (parser.accept(Token.Kind.comma)) {

@@ -95,8 +95,7 @@ package Meaning convertedMeaning(Lookup)(
             type,
             node,
         );
-    if (meaning.isRuntime || meaning.isFunction)
-        stopAtRuntime(scope_, node);
+    stopAtFunction(elaboration, scope_, meaning, node);
     if (!meaning.isValue)
         return Meaning.invalid;
     if (elaboration.valueOf(meaning).type == type)
@@ -196,6 +195,38 @@ package Meaning ofLocal(Lookup)(
 }
 
 
+// Stops when `meaning`, which is what the expression at `node` means where D
+// needs a value, is a function, which D calls, or what a function gives.
+pragma(inline, true)
+package void stopAtFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: valueOfFunction;
+
+    if (meaning.isValue)
+        return;
+    if (isGiven(elaboration, meaning))
+        scope_.notImplemented(node, valueOfFunction);
+}
+
+
+// Whether a function gives the value of an expression that means `meaning`.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private bool isGiven(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
+
+    return meaning.isRuntime || meaning.isFunction
+        || isFunctionSymbol(elaboration, meaning);
+}
+
+
 private noreturn stopAtRuntime(in Scope scope_, in NodeIndex node) @safe {
     scope_.notImplemented(
         node,
@@ -281,16 +312,40 @@ package void stopAtTemplate(Reading)(ref Reading reading, in NodeIndex node) {
 // As `stopAtTemplate`, for the operands of the `&&`, `||` or `?:` at `node`
 // that can have the type `void`.
 package void stopAtTemplateIn(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid)
+        stopAtOperandOf(reading, node);
+}
+
+
+// As `stopAtTemplateIn`, in a program that is not valid.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void stopAtOperandOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.syntax.representation:
         ConditionalParts, OperandParts;
 
-    if (!reading.isInvalid)
-        return;
     if (reading.node(node).kind != Node.Kind.conditional)
         return stopAtTemplate(reading, reading.parts!OperandParts(node).right);
     const parts = reading.parts!ConditionalParts(node);
     stopAtTemplate(reading, parts.first);
     stopAtTemplate(reading, parts.second);
+}
+
+
+// The function that the expression at `node` names with no call of it: see
+// `uncalledMember`.
+package Meaning uncalledMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: isMember, uncalledMember;
+
+    if (!isMember(scope_, node))
+        return Meaning.unset;
+    // `auto`: the rules change it.
+    auto reading = checkingOf(elaboration, scope_);
+    return uncalledMember(reading, node);
 }
 
 
@@ -302,15 +357,15 @@ package Value knownValue(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.meanings: textOfBits;
-
     if (meaning.isSequence)
         scope_.notImplemented(node, "a sequence in an expression");
-    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+    if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+            || meaning.isField)
         stopAtRuntime(scope_, node);
     if (meaning.isField)
         scope_.notImplemented(node, fieldAlone);
     if (!meaning.isValue) {
+        stopAtFunction(elaboration, scope_, meaning, node);
         if (meaning.isValid && !meaning.isType)
             elaboration.loneTemplate = node;
         return Value.init;
@@ -322,5 +377,5 @@ package Value knownValue(Lookup)(
         result.type = value.type;
         return result;
     }
-    return Value.ofText(textOfBits(value.bits), value.type);
+    return Value.ofBits(value.bits, value.type);
 }

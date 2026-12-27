@@ -18,13 +18,13 @@ import snakebite.failure.report: internalFailure;
 import snakebite.language.operators.integral:
     CompoundRule, numBitsPerByte;
 import snakebite.native.value: loadSigned, loadUnsigned, storeIntegral;
-import snakebite.stack.frames: FrameStack;
+import snakebite.stack.frames: FrameStack, ReturnPlace;
 import std.algorithm.comparison: max;
 import std.algorithm.iteration: filter;
-import std.algorithm.searching: find;
+import std.algorithm.searching: any, find;
 import std.array: array;
 import std.traits: EnumMembers;
-import std.typecons: Nullable;
+import std.typecons: Flag, Nullable;
 
 
 // What a run while the program compiles has to know of an instruction that the
@@ -81,10 +81,24 @@ package(snakebite) struct Guard {
         // The function returns the `ref` parameter that has its argument at
         // `target`, by `ref`.
         reference,
+        // A function gets the address of the temporary at `target`, which has
+        // `numBytes` bytes. It can have an address from an earlier value.
+        temporary,
+        // The function returns its `this`, whose address is at `target`, by
+        // `ref`.
+        object,
+        // The next instruction gives the struct that the pointer at `target`
+        // refers to a new value. dmd refuses that for the address of a `this`.
+        whole,
         // The instruction compares the pointers at `target` and `value`, which
         // refer to `numBytes` bytes. For dmd two pointers to fields are equal
         // while it compiles when the fields have equal values.
         pointers,
+        // The instruction compares the pointers to structs at `target` and
+        // `value`. For dmd the address of a `this` that is a field of a struct
+        // is a pointer to that field, and the address of another `this` is not
+        // a pointer to the variable or to the element that it is.
+        objects,
         // The instruction compares values that have pointers in them.
         valuesWithPointers,
         // The copy of the code puts the word at `target` in the frame slot
@@ -221,7 +235,7 @@ package(snakebite) struct GuardedHost {
         return _homes;
     }
 
-    // The positions, when the call of `frame` runs and each later one has ended.
+    // The positions, when the call of `frame` runs and each later one ended.
     private ref Positions positionsIn(const(ubyte)* frame) return {
         _positions.endAfter(frame);
         return _positions;
@@ -472,6 +486,10 @@ private enum numFields = Field.max + 1;
 private enum numAddressSlots = 2 * numFields;
 
 
+// Whether a parameter is in a temporary of the caller.
+private alias IsInCaller = Flag!"IsInCaller";
+
+
 // The checks of one instruction.
 private struct Check {
     // The handler that the instruction has without its checks.
@@ -564,6 +582,7 @@ package(snakebite) struct GuardedFunction {
         _function.keepInterpreted;
         _callees = new GuardedFunction*[_function.callSites.length];
         orderAsSource;
+        ownResult;
         noteElements;
         findHomed(facts.arraySizes);
         addAddressSlots;
@@ -582,6 +601,109 @@ package(snakebite) struct GuardedFunction {
         _hasEntry = _parameters.length != 0 || _homed.length != 0;
     }
 
+    // A function can make its result where its caller wants it, and so the
+    // caller sees the result before the function ends. In dmd the function has
+    // a variable of its own while it compiles. The copy gets one, and copies it
+    // to the caller when it returns.
+    private void ownResult() {
+        const place = _function.returnPlace;
+        if (place.offset == size_t.max || isResultWrittenLast)
+            return;
+        const start = _function.frameSize;
+        const own = start + (place.alignment - start % place.alignment)
+            % place.alignment;
+        size_t moved(in size_t operand) {
+            return own + cast(uint) operand;
+        }
+        const forms = handlerForms;
+        foreach (ref instruction; _function.instructions) {
+            const form = forms.find(instruction.handler);
+            if (form is null || form.isAmbiguous)
+                internalFailure("the VM does not know what a handler does");
+            if (form.general is &opReturnVoid) {
+                instruction.handler = &opReturn;
+                instruction.source = own;
+                instruction.width = place.size;
+                continue;
+            }
+            const fields = resultFieldsOf(instruction, *form);
+            if (fields == 0)
+                continue;
+            useGeneral(instruction, *form);
+            foreach (field; [EnumMembers!Field])
+                if (fields & 1 << field) {
+                    // `auto`: it gets the other place.
+                    auto operand = instruction.operandOf(field);
+                    *operand = moved(*operand);
+                }
+        }
+        // `auto`: they get the place.
+        auto guards = _guards.dup;
+        foreach (ref guard; guards) {
+            if (isInResult(guard.target))
+                guard.target = moved(guard.target);
+            if (!guard.value.isConstant && isInResult(guard.value.bits))
+                guard.value.bits = moved(guard.value.bits);
+        }
+        _guards = guards;
+        _function.frameSize = own + place.size;
+        _function.returnPlace = ReturnPlace.init;
+    }
+
+    // Whether the function has nothing left to do after each instruction that
+    // writes its result where its caller wants it.
+    private bool isResultWrittenLast() const {
+        const forms = handlerForms;
+        const instructions = _function.instructions;
+        foreach (i, ref instruction; instructions) {
+            const form = forms.find(instruction.handler);
+            if (form is null || resultFieldsOf(instruction, *form) == 0)
+                continue;
+            const isLast = form.hazard != Hazard.address
+                && i + 1 < instructions.length
+                && instructions[i + 1].handler is &opReturnVoid;
+            if (!isLast)
+                return false;
+        }
+        return true;
+    }
+
+    // The operands of `instruction`, which has the form `form`, that are where
+    // the caller wants the result.
+    private ubyte resultFieldsOf(
+        in Instruction instruction,
+        in HandlerForm form,
+    ) const {
+        ubyte fields;
+        foreach (field; [EnumMembers!Field]) {
+            const bit = 1 << field;
+            const operand = *instruction.operandOf(field);
+            const isIndirect = (form.storage & bit)
+                && ((form.cleared & bit) || !operand.isFrameOperand);
+            if (isIndirect
+                    && operand.addressSlotOf == _function.returnPlace.offset)
+                fields |= bit;
+        }
+        return fields;
+    }
+
+    private bool isInResult(in size_t operand) const {
+        return !operand.isFrameOperand
+            && operand.addressSlotOf == _function.returnPlace.offset;
+    }
+
+    // Makes `instruction`, which has the form `form`, have the general handler,
+    // which finds each operand by its first bit.
+    private static void useGeneral(
+        ref Instruction instruction,
+        in HandlerForm form,
+    ) {
+        foreach (field; [EnumMembers!Field])
+            if (form.cleared & 1 << field)
+                *instruction.operandOf(field) |= indirectBit;
+        instruction.handler = cast(Instruction.Handler) form.general;
+    }
+
     private void addAddressSlots() {
         _addressSlots = (_function.frameSize + size_t.sizeof - 1)
             / size_t.sizeof * size_t.sizeof;
@@ -595,8 +717,6 @@ package(snakebite) struct GuardedFunction {
     // Finds the variables that can have the array of another variable, or whose
     // array something else can have.
     private void findHomed(in uint[] arraySizes) {
-        import std.algorithm.searching: any;
-
         void add(in size_t offset, in uint numBytes, in bool isParameter) {
             const isKnown = _homed.any!(each => each.offset == offset);
             if (!isKnown && numBytes != 0)
@@ -701,11 +821,7 @@ package(snakebite) struct GuardedFunction {
                 | loaded(indexSlot, loadSlotFor(Field.right));
         if (!isChanged)
             return form;
-        // The general handler finds each operand by its first bit.
-        foreach (field; [EnumMembers!Field])
-            if (form.cleared & 1 << field)
-                *instruction.operandOf(field) |= indirectBit;
-        instruction.handler = cast(Instruction.Handler) form.general;
+        useGeneral(instruction, *form);
         return handlerForms.find(form.general);
     }
 
@@ -753,8 +869,6 @@ package(snakebite) struct GuardedFunction {
     // Gives the parts of each expression the order that dmd has while it
     // compiles.
     private void orderAsSource() {
-        import std.algorithm.searching: any;
-
         // Most functions have the right order.
         if (!_guards.any!(guard => guard.kind == Guard.Kind.first))
             return;
@@ -774,7 +888,6 @@ package(snakebite) struct GuardedFunction {
     // a run looks at them.
     private static const(Guard)[] inOrder(const(Guard)[] guards) {
         import std.algorithm.mutation: SwapStrategy;
-        import std.algorithm.searching: any;
         import std.algorithm.sorting: sort;
 
         enum Turn {
@@ -811,8 +924,6 @@ package(snakebite) struct GuardedFunction {
     // array. An index finds the element, and another instruction writes its
     // address where the program wants it.
     private void noteElements() {
-        import std.algorithm.searching: any;
-
         const forms = handlerForms;
         const(HandlerForm)* formOf(in Instruction instruction) {
             return forms.find(instruction.handler);
@@ -964,6 +1075,9 @@ package(snakebite) struct GuardedFunction {
             case declared, initialised, reference:
                 guard.variable = numberAt(guard.target);
                 return true;
+            case temporary:
+                guard.target = guardOperand(guard.target, guard);
+                return true;
             case compiling:
                 ++instruction.source;
                 return false;
@@ -978,11 +1092,12 @@ package(snakebite) struct GuardedFunction {
                 if (!guard.value.isConstant)
                     guard.value.bits = guardOperand(guard.value.bits, guard);
                 return true;
-            case pointers:
+            case pointers, objects:
                 guard.target = guardOperand(guard.target, guard);
                 guard.value.bits = guardOperand(guard.value.bits, guard);
                 return true;
-            case stop, refused, skipped, valuesWithPointers, entered:
+            case stop, refused, skipped, valuesWithPointers, entered, object,
+                    whole:
                 return true;
             case loaded, hidden:
                 internalFailure("only a run makes such a guard");
@@ -1088,6 +1203,11 @@ package(snakebite) struct GuardedFunction {
 
     // The number of the variable whose name `instruction` takes, or 0.
     private uint variableOf(in Instruction instruction) {
+        const source = instruction.source;
+        // The frame has the address of a parameter in a temporary of the
+        // caller.
+        const isInCaller = !source.isFrameOperand
+            && !_homed.any!(each => each.home == source.addressSlotOf);
         // The frame offset of the variable.
         size_t offsetOf() {
             const operand = instruction.source;
@@ -1098,18 +1218,24 @@ package(snakebite) struct GuardedFunction {
             return operand;
         }
         final switch (instruction.addressKindOf) with (AddressOf) {
-            case place, field, pointee, partOfStruct:
+            case place, field, pointee, partOfStruct, object, receiver:
                 return 0;
             case variable, aggregate, array:
-                return numberAt(offsetOf);
+                return isInCaller
+                    ? numberAt(source.addressSlotOf, IsInCaller.yes)
+                    : numberAt(offsetOf);
             case reference:
                 return numberAt(instruction.source.addressSlotOf);
         }
     }
 
-    // The number of the variable at `offset` in the frame. It gets one if it
+    // The number of the variable at `offset` in the frame, or of the parameter
+    // whose address in a temporary of the caller is there. It gets one if it
     // has none.
-    private uint numberAt(in size_t offset) {
+    private uint numberAt(
+        in size_t offset,
+        in IsInCaller isInCaller = IsInCaller.no,
+    ) {
         foreach (variable; _named)
             if (variable.offset == offset)
                 return variable.number;
@@ -1118,12 +1244,11 @@ package(snakebite) struct GuardedFunction {
         const isReference =
             parameters.length != 0 && parameters[0].isReference;
         const homed = homedAt(offset);
-        const number = _host.numberFor(
-            &this,
-            isReference,
-            offset,
-            homed is null ? noHome : homed.home,
-        );
+        // Such an address is where a home has the address of its array.
+        const home = isInCaller
+            ? offset
+            : homed is null ? noHome : homed.home;
+        const number = _host.numberFor(&this, isReference, offset, home);
         _named ~= NamedVariable(offset, number);
         if (parameters.length != 0)
             parameters[0].number = number;
@@ -1302,14 +1427,23 @@ package(snakebite) struct GuardedFunction {
             case pointee:
                 address = wordInSlot;
                 break;
-            case place, field, partOfStruct: {
+            case object: {
+                const place = addressIn(operand.addressSlotOf, frame);
+                if (place is null)
+                    return Outcome.refused;
+                noteTaken(place, AddressOf.object);
+                address = objectAt(cast(size_t) place);
+                break;
+            }
+            case place, field, partOfStruct, receiver: {
                 const isCleared = (check.cleared & 1 << Field.source) != 0;
                 const place = placeOf(
                     isCleared ? operand | indirectBit : operand,
                     frame,
                 );
                 address = cast(size_t) place;
-                if (place !is null)
+                const isTaken = (*pc).addressKindOf != receiver;
+                if (isTaken && place !is null)
                     noteTaken(place, (*pc).addressKindOf);
                 break;
             }
@@ -1575,8 +1709,33 @@ package(snakebite) struct GuardedFunction {
                     .referenceTo(guard.variable, *word);
                 return pc;
             }
+            case temporary: {
+                const place = placeOf(guard.target, frame);
+                if (_host._homes.isTaken(place, guard.numBytes))
+                    _host.stop(_key, "another value in a temporary that has an "
+                        ~ "address at compile time");
+                return pc;
+            }
+            case object: {
+                // The call ends, as above.
+                // `auto`: it gets the address.
+                auto word = cast(size_t*) (frame + guard.target);
+                const place = addressIn(guard.target, frame);
+                if (place is null)
+                    return null;
+                noteTaken(place, AddressOf.object);
+                *word = objectAt(cast(size_t) place);
+                return pc;
+            }
+            case whole: {
+                const word = *cast(const(size_t)*) (frame + guard.target);
+                return _host.positionsIn(frame).isOfObject(word) ? null : pc;
+            }
             case pointers:
                 checkPointers(guard, frame);
+                return pc;
+            case objects:
+                checkObjects(guard, frame);
                 return pc;
             case valuesWithPointers:
                 if (!_host._fields.isEmpty)
@@ -1648,6 +1807,19 @@ package(snakebite) struct GuardedFunction {
         const areFields = left !is right
             && _host._fields.has(left) && _host._fields.has(right);
         if (areFields && left[0 .. numBytes] == right[0 .. numBytes])
+            stopAtFields;
+    }
+
+    // Ends the compile when dmd says that the two pointers of `guard` are equal
+    // because one is the `this` that is the field of the other.
+    private void checkObjects(ref const Guard guard, ubyte* frame) {
+        const left = cast(size_t) addressAt(guard.target, frame);
+        const right = cast(size_t) addressAt(guard.value.bits, frame);
+        const isSamePlace = left == right.objectAt || right == left.objectAt;
+        if (!isSamePlace)
+            return;
+        const plain = cast(const(ubyte)*) (left.isObject ? right : left);
+        if (_host._fields.has(plain))
             stopAtFields;
     }
 

@@ -90,7 +90,7 @@ private Meaning testedMeaning(Lookup)(
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    return meaningOf(elaboration, scope_, node);
+    return meaningOf(elaboration, scope_.inTest, node);
 }
 
 

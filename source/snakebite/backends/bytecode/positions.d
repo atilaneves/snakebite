@@ -16,6 +16,12 @@ import snakebite.backends.bytecode.homes: Home;
 private enum size_t handleBit = size_t(1) << 63;
 
 
+// The bit of a handle that has the address of the value that a function is
+// called on. dmd has a reference to the value for the address of `this`, and
+// not to the variable that has the value. No address of a process has this bit.
+private enum size_t objectBit = size_t(1) << 62;
+
+
 // A handle of no variable. dmd refuses each use of it.
 package enum size_t noVariable = size_t.max;
 
@@ -26,6 +32,32 @@ package enum size_t noHome = size_t.max;
 
 package bool isHandle(in size_t word) @safe @nogc nothrow pure {
     return (word & handleBit) != 0;
+}
+
+
+// Whether `word` is the address that a function took of its `this`.
+package bool isObject(in size_t word) @safe @nogc nothrow pure {
+    enum bits = handleBit | objectBit;
+    return (word & bits) == bits && word != noVariable;
+}
+
+
+// The word for the address of the `this` that is at `address`.
+package size_t objectAt(in size_t address) @safe @nogc nothrow pure {
+    return handleBit | objectBit | address;
+}
+
+
+// The address that `word`, a handle that names no variable, has, or null.
+//
+// Not inline: the hot path would load the masks for each address.
+pragma(inline, false)
+private const(ubyte)* addressWithoutVariable(in size_t word)
+    @trusted @nogc nothrow pure
+{
+    return word == noVariable
+        ? null
+        : cast(const(ubyte)*) (word & ~(handleBit | objectBit));
 }
 
 
@@ -143,7 +175,8 @@ package struct Positions {
     package bool isOwn(in size_t argument, const(void)* callee) const
         @nogc nothrow
     {
-        return argument.isHandle && argument != noVariable
+        // `noVariable` has the bit too.
+        return argument.isHandle && (argument & objectBit) == 0
             && _variables[numberOf(argument)].function_ is callee;
     }
 
@@ -198,8 +231,10 @@ package struct Positions {
         // Not `auto`, which is `const` here: a `ref` can name another variable.
         size_t word = handle;
         while (word.isHandle) {
-            if (word == noVariable)
-                return null;
+            // One test, because this is the hot path. `noVariable` has the bit
+            // too.
+            if (word & objectBit)
+                return addressWithoutVariable(word);
             const variable = &_variables[numberOf(word)];
             if (variable.position.address is null
                     || !variable.position.hasValue)
@@ -211,12 +246,26 @@ package struct Positions {
         return cast(const(ubyte)*) word;
     }
 
+    // Whether `word`, or the `ref` parameter that it names, refers to the
+    // `this` of a function.
+    package bool isOfObject(in size_t word) const @nogc nothrow {
+        // Not `auto`: as above.
+        size_t next = word;
+        while (next.isHandle && next != noVariable && !next.isObject) {
+            const variable = &_variables[numberOf(next)];
+            if (variable.position.address is null || !variable.isReference)
+                return false;
+            next = *cast(const(size_t)*) variable.position.address;
+        }
+        return next.isObject;
+    }
+
     // The home of the variable that `handle` names, or null when it has none or
     // when dmd cannot read it.
     package Home* homeOf(in size_t handle) const @nogc nothrow {
         // Not `auto`: as above.
         size_t word = handle;
-        while (word.isHandle && word != noVariable) {
+        while (word.isHandle && word != noVariable && !word.isObject) {
             const variable = &_variables[numberOf(word)];
             if (variable.position.address is null)
                 return null;
@@ -239,6 +288,9 @@ package struct Positions {
         while (word.isHandle) {
             if (word == noVariable)
                 return true;
+            // The caller of the function can have the value.
+            if (word.isObject)
+                return false;
             const variable = &_variables[numberOf(word)];
             const position = variable.position;
             if (position.address is null)

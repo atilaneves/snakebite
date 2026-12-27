@@ -24,8 +24,7 @@ package Meaning memberNamed(Lookup)(
     in Meaning base,
     in IdentifierNumber name,
 ) {
-    import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.calls: isFunctionTemplate;
+    import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.modulenames: partOfPackage;
 
@@ -54,7 +53,7 @@ package Meaning memberNamed(Lookup)(
             // D can call a function with no `()`, and gives each template a
             // name.
             const isHard = isTextOf(name)
-                || isFunctionTemplate(elaboration, base)
+                || isFunctionSymbol(elaboration, base)
                 || elaboration.isImportedTwice(base);
             if (isHard)
                 scope_.notImplemented(node, "a member of a template");
@@ -82,8 +81,10 @@ package Meaning memberNamed(Lookup)(
                 name,
             );
         case function_, local, runtime:
-            internalFailure("a value has no member at compile time");
-            return Meaning.invalid;
+            scope_.notImplemented(
+                node,
+                "a member of a value that only the program knows",
+            );
     }
 }
 
@@ -135,18 +136,26 @@ private Meaning ofField(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.completeness: demandComplete;
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.nesting: countSizesIn;
 
     if (name == WellKnown.offsetof_) {
         const owner = elaboration.field(field.field).owner;
+        demandComplete(elaboration, scope_, node, owner);
         // The layout gives each field its offset.
         layoutOf(elaboration, scope_, node, owner);
+        countSizesIn(elaboration, owner);
         return ofSize(elaboration, elaboration.field(field.field).offset);
     }
-    if (!isOfType(name))
-        scope_.notImplemented(node, "a member of a field with no value");
+    // `S.a`, with no value that has the field: only its type counts.
     const type = typeOfField(elaboration, field);
-    return ofType(elaboration, scope_, node, type, name);
+    const member = ofType(elaboration, scope_, node, type, name);
+    const isKnown = isOfType(name) || member.isField
+        || (member.isValue && name == WellKnown.length_);
+    if (!isKnown)
+        scope_.notImplemented(node, "a member of a field with no `this`");
+    return member;
 }
 
 
@@ -180,25 +189,6 @@ package bool isOfType(in IdentifierNumber name) @safe @nogc nothrow pure {
 }
 
 
-// Whether `a.b` at `node` is a member of an enum, and not a property.
-package bool isEnumMember(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.enums: memberOf;
-    import snakebite.frontends.syntax.representation: DotParts;
-
-    const parts = scope_.parts!DotParts(node);
-    const base = meaningOf(elaboration, scope_, parts.base);
-    if (!base.isType || elaboration.kindOf(base.type) != TypeTable.Kind.enum_)
-        return false;
-    const name = scope_.identifierAt(parts.name);
-    return memberOf(elaboration, base.type, name) != Meaning.unset;
-}
-
-
 package Meaning ofType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -206,24 +196,32 @@ package Meaning ofType(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.aggregates: fieldNamed, fieldsOf;
+    import snakebite.frontends.rules.aggregates:
+        checkGenerated, checkInitial, fieldsOf, memberOf;
     import snakebite.frontends.rules.compiletime: ofSize;
-    import snakebite.frontends.rules.enums: memberOf;
+    import snakebite.frontends.rules.completeness:
+        demandComplete, demandDeclared;
+    static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.nesting: countSize;
     import snakebite.frontends.rules.strings: textMeaning;
     import snakebite.frontends.rules.typeconversions: isFloating;
     import snakebite.frontends.rules.typenames: nameOf;
 
     const kind = elaboration.kindOf(type);
+    if (kind.isAggregate)
+        demandDeclared(elaboration, scope_, node, type);
     if (kind == TypeTable.Kind.enum_) {
-        const member = memberOf(elaboration, type, name);
+        const member = snakebite.frontends.rules.enums
+            .memberOf(elaboration, type, name);
         if (member != Meaning.unset)
             return member;
     }
     if (kind.isAggregate) {
-        const field = fieldNamed(elaboration, type, name);
-        if (!field.isNone)
-            return Meaning(field, type.qualifiers);
+        const member = memberOf(elaboration, type, name, scope_, node);
+        if (member != Meaning.unset)
+            return member;
+        checkGenerated(elaboration, type, name, scope_, node);
     }
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);
@@ -233,8 +231,16 @@ package Meaning ofType(Lookup)(
     }
 
     // The names of the source are not a closed set.
+    if (isOfType(name))
+        countSize(elaboration, scope_, node, type);
+    if (name == WellKnown.sizeof_ || name == WellKnown.alignof_)
+        demandComplete(elaboration, scope_, node, type);
     switch (name.value) with (WellKnown) {
         case init_.value:
+            // dmd refuses it for the name of some of the literals only.
+            if (kind == TypeTable.Kind.functionLiteral)
+                scope_.notImplemented(node, "`.init` of a function literal");
+            checkInitial(elaboration, scope_, node, type);
             return initialValue(elaboration, type);
         case sizeof_.value: {
             const layout = layoutOf(elaboration, scope_, node, type);
@@ -272,7 +278,7 @@ package Meaning ofType(Lookup)(
             break;
         case tupleof_.value:
             if (kind.isAggregate)
-                return fieldsOf(elaboration, type);
+                return fieldsOf(elaboration, scope_, node, type);
             if (type.isBasic)
                 return Meaning.invalid;
             break;
@@ -322,7 +328,7 @@ private bool mayHaveMember(Lookup)(
 
 
 // Whether each type has a property with the name `name`, or none has.
-private bool isOfEachType(in IdentifierNumber name)
+package bool isOfEachType(in IdentifierNumber name)
     @safe @nogc nothrow pure
 {
     return name == WellKnown.init_ || name == WellKnown.sizeof_
