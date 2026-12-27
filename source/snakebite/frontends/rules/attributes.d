@@ -54,10 +54,10 @@ private void checkHeld(Lookup)(
     in NodeIndex node,
     in uint first,
 ) {
+    import snakebite.language.call.druntimehook: moduleOfAttributes;
     import std.algorithm.comparison: equal;
     import std.algorithm.iteration: map;
 
-    static immutable nameOfModule = ["core", "attribute"];
     foreach (meaning; elaboration.heldFrom(first)) {
         const isDeclared = meaning.isType
             && elaboration.kindOf(meaning.type).isDeclaredByName;
@@ -66,7 +66,7 @@ private void checkHeld(Lookup)(
         const module_ = elaboration.scopeOfDeclared(meaning.type).module_;
         const isOfCompiler = elaboration.nameOf(module_)
             .map!(part => elaboration.spellingOf(part))
-            .equal(nameOfModule);
+            .equal(moduleOfAttributes);
         if (isOfCompiler)
             scope_.notImplemented(node, "an attribute of `core.attribute`");
     }
