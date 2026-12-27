@@ -1500,10 +1500,16 @@ package struct Activation {
             && (isWhole || (target >= start && target < end));
     }
 
-    void cleanup(FrameStack* frames, Passing* passing = null) {
+    void cleanup(FrameStack* frames) {
         // Most activations leave no temporary to destroy.
         if (frames.cleanupMark > cleanupMark)
-            cleanupSince(cleanupMark, &this, frames, passing);
+            cleanupSince(cleanupMark, &this, frames);
+    }
+
+    // As above, when the exception `passing` ends the code.
+    void cleanupThrown(FrameStack* frames, ref Passing passing) {
+        if (frames.cleanupMark > cleanupMark)
+            cleanupThrownSince(cleanupMark, &this, frames, passing);
     }
 
     // Forgets the temporaries that `cleanup` would destroy.
@@ -1849,7 +1855,7 @@ private Activation* handleException(
     size_t firstHandler = 0,
 ) {
     // `auto`: the state changes.
-    auto state = cast(DispatchState*) frames.backendEntry;
+    auto state = stateOf(frames);
     auto passing = Passing.of(throwable, active, state, firstHandler);
     while (true) {
         // A halt that ends a cell is not an error guest code handles: no
@@ -1857,7 +1863,7 @@ private Activation* handleException(
         if (passing.isHalting)
             active.discardCleanups(frames);
         else
-            active.cleanup(frames, &passing);
+            active.cleanupThrown(frames, passing);
         // `auto`: a `const` class is no `TypeInfo_Class`.
         auto actual = passing.classIn(state.vm, active.function_);
         const handler = passing.isHalting
@@ -1937,46 +1943,106 @@ private Activation* popActivation(Activation* active, FrameStack* frames) {
 }
 
 
-// Destroys the temporaries from `mark` on. `passing` is the exception that ends
-// their expression, or null when the expression is complete.
+// Destroys the temporaries from `mark` on of an expression that is complete.
 private void cleanupSince(
     in size_t mark,
     Activation* active,
     FrameStack* frames,
-    Passing* passing = null,
 ) {
-    auto state = cast(DispatchState*) frames.backendEntry;
-    // A destructor can throw too.
-    Passing own;
-    const isComplete = passing is null;
-    if (isComplete)
-        passing = &own;
+    // Only a destructor that throws pays for the exceptions in flight.
     // `scope`: it lives as long as the frame.
     scope destroy = (in size_t siteIndex) {
-        auto site = &active.callSites[siteIndex];
-        if (passing._isAny && (!site.cleansOnThrow || passing.isHalting))
-            return;
-        assert(site.cleanupStart !is null, "temporary cleanup start missing");
-        assert(site.cleanupEnd !is null, "temporary cleanup end missing");
-        passing.run(active, state, () {
-            state.current = active;
-            dispatch(cast(const(Instruction)*) site.cleanupStart,
-                active.frame, null, active.function_, frames, state.vm,
-                cast(const(Instruction)*) site.cleanupEnd, true);
-        });
+        try
+            destroyTemporary(&active.callSites[siteIndex], active, frames);
+        catch (Throwable thrown)
+            endWithThrow(thrown, mark, active, frames);
+    };
+    frames.finishCleanups(mark, destroy);
+}
+
+
+// A destructor of an expression that is complete threw `thrown`. The other
+// temporaries from `mark` on end before that goes on, and not as the exception
+// leaves the destructor: guest code runs with no exception in flight in the
+// host.
+private noreturn endWithThrow(
+    Throwable thrown,
+    in size_t mark,
+    Activation* active,
+    FrameStack* frames,
+) {
+    // `auto`: a destructor that throws too changes it.
+    auto passing = Passing.of(thrown, active, stateOf(frames));
+    // `scope`: it lives as long as the frame.
+    scope destroy = (in size_t siteIndex) {
+        destroyThrown(&active.callSites[siteIndex], active, frames, passing);
+    };
+    frames.finishCleanups(mark, destroy);
+    throw passing.rethrown(stateOf(frames));
+}
+
+
+// As above, when the exception `passing` ends the expressions.
+private void cleanupThrownSince(
+    in size_t mark,
+    Activation* active,
+    FrameStack* frames,
+    ref Passing passing,
+) {
+    // `scope`: it lives as long as the frame.
+    scope destroy = (in size_t siteIndex) {
+        destroyThrown(&active.callSites[siteIndex], active, frames, passing);
     };
     const sites = active.callSites;
-    if (isComplete)
-        frames.finishCleanups(mark, destroy);
-    else
-        frames.finishThrownCleanups(
-            mark,
-            (in size_t one, in size_t other) =>
-                sites[one].expression == sites[other].expression,
-            destroy,
+    frames.finishThrownCleanups(
+        mark,
+        (in size_t one, in size_t other) =>
+            sites[one].expression == sites[other].expression,
+        destroy,
+    );
+}
+
+
+private void destroyThrown(
+    in CallSite* site,
+    Activation* active,
+    FrameStack* frames,
+    ref Passing passing,
+) {
+    if (site.cleansOnThrow && !passing.isHalting)
+        passing.run(
+            active,
+            stateOf(frames),
+            () { destroyTemporary(site, active, frames); },
         );
-    if (own._isAny)
-        throw own.rethrown(state);
+}
+
+
+pragma(inline, true)
+private void destroyTemporary(
+    in CallSite* site,
+    Activation* active,
+    FrameStack* frames,
+) {
+    assert(site.cleanupStart !is null, "temporary cleanup start missing");
+    assert(site.cleanupEnd !is null, "temporary cleanup end missing");
+    auto state = stateOf(frames);
+    state.current = active;
+    dispatch(
+        cast(const(Instruction)*) site.cleanupStart,
+        active.frame,
+        null,
+        active.function_,
+        frames,
+        state.vm,
+        cast(const(Instruction)*) site.cleanupEnd,
+        true,
+    );
+}
+
+
+private DispatchState* stateOf(FrameStack* frames) {
+    return cast(DispatchState*) frames.backendEntry;
 }
 
 

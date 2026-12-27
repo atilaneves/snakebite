@@ -20,7 +20,8 @@ import snakebite.native.value: TypeFacts;
 // every lifetime transition happen at one seam.
 public struct TemporaryLifetime {
     private alias Action = void delegate();
-    private alias Destroy = void delegate(Expression, ref Throwable);
+    private alias Destroy = void delegate(Expression);
+    private alias DestroyThrown = void delegate(Expression, ref Throwable);
     private alias EndsTemporaries = bool delegate(Expression);
     private alias Initialize = extern(C++) void delegate(
         StructLiteralExp,
@@ -74,6 +75,7 @@ public struct TemporaryLifetime {
     private CStack!ExpressionState _expressionStates;
     private size_t _expressionDepth;
     private Destroy _destroy;
+    private DestroyThrown _destroyThrown;
     private EndsTemporaries _endsTemporaries;
     private CStack!Slot _slots;
     private size_t _slotBase;
@@ -81,13 +83,19 @@ public struct TemporaryLifetime {
 
     @disable this(this);
 
-    // `destroy` runs a destructor while an exception ends the full expression,
-    // or null: the exception does not leave `destroy`, which can put another
-    // one in its place. `endsTemporaries` says whether an exception in a full
-    // expression runs the destructors of what the expression made.
-    public this(Destroy destroy, EndsTemporaries endsTemporaries) {
+    // `destroy` runs a destructor. `destroyThrown` runs one while an exception
+    // ends the full expression: no exception leaves it, and it can put another
+    // one in the place of the first. `endsTemporaries` says whether an
+    // exception in a full expression runs the destructors of what the
+    // expression made.
+    public this(
+        Destroy destroy,
+        DestroyThrown destroyThrown,
+        EndsTemporaries endsTemporaries,
+    ) {
         _frames = FrameStack(defaultFrameCapacity);
         _destroy = destroy;
+        _destroyThrown = destroyThrown;
         _endsTemporaries = endsTemporaries;
     }
 
@@ -130,32 +138,21 @@ public struct TemporaryLifetime {
         scope Action action,
     ) {
         const opens = _expressions.opens(position);
-        // What ends the expression. It is not in flight in the host while the
-        // destructors run: they are guest code, which can throw too.
-        Throwable pending;
         _expressions.run(
             position,
             cast(const(void)*) root,
             { beginExpression(root); },
             {
-                scope(failure)
-                    if (opens)
-                        selectAtThrow;
-                if (!opens) {
-                    action();
-                    return;
-                }
                 try
                     action();
                 catch (Throwable thrown) {
-                    selectAtThrow;
-                    pending = thrown;
+                    if (opens)
+                        _expressions.runEnd({ endThrown(root, thrown); });
+                    throw thrown;
                 }
             },
-            { endExpression(pending); },
+            { endExpression; },
         );
-        if (pending !is null)
-            throw pending;
     }
 
     // The slots of one guest call: given back, with their bytes, when the
@@ -364,21 +361,20 @@ public struct TemporaryLifetime {
         _floor = _temporaries.length;
     }
 
-    // An exception ends the innermost full expression. Forgets the values that
-    // it does not destroy.
-    private void selectAtThrow() {
-        // `auto`: dmd takes the root as mutable.
-        auto state = &_expressionStates[_expressionDepth - 1];
-        const hasSome = _stack.mark > state.stackMark;
+    // `pending` ends the innermost full expression, which is `root`: destroys
+    // its values. It is not in flight in the host now, because the destructors
+    // are guest code, which can throw too.
+    private void endThrown(Expression root, ref Throwable pending) {
+        const mark = _expressionStates[_expressionDepth - 1].stackMark;
+        const hasSome = _stack.mark > mark;
         if (!hasSome)
             return;
-        if (_endsTemporaries(state.root))
-            _stack.selectAtThrow(state.stackMark);
-        else
-            _stack.finish(state.stackMark, (in size_t payload) {});
+        if (_endsTemporaries(root))
+            _stack.selectAtThrow(mark);
+        endValues(root, mark, pending);
     }
 
-    private void endExpression(ref Throwable pending) {
+    private void endExpression() {
         assert(_expressionDepth != 0);
         // `auto`: dmd takes the root as mutable.
         auto state = _expressionStates[--_expressionDepth];
@@ -387,10 +383,29 @@ public struct TemporaryLifetime {
         // expression throws while unwinding this full expression.
         scope(exit) releaseStorage(state.mark);
 
+        // Only a destructor that throws pays for the exceptions in flight.
         _stack.finish(state.stackMark, (in size_t payload) {
-            // An exception of a destructor ends the expression as another one.
-            if (pending is null || _endsTemporaries(state.root))
-                _destroy(_temporaries[payload].edtor, pending);
+            try
+                _destroy(_temporaries[payload].edtor);
+            catch (Throwable thrown) {
+                // As in `endThrown`: it is not in flight in the host.
+                endValues(state.root, state.stackMark, thrown);
+                throw thrown;
+            }
+        });
+    }
+
+    // Destroys the values from `mark` on of the full expression `root`, which
+    // `pending` ends, or forgets them when dmd does not destroy them.
+    private void endValues(
+        Expression root,
+        in size_t mark,
+        ref Throwable pending,
+    ) {
+        const areDestroyed = _endsTemporaries(root);
+        _stack.finish(mark, (in size_t payload) {
+            if (areDestroyed)
+                _destroyThrown(_temporaries[payload].edtor, pending);
         });
     }
 

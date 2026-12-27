@@ -737,7 +737,11 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             Cache!(StaticChainKey, Hop[])(&shared_.staticChains);
         _catchTypes = Cache!(Catch, TypeInfo_Class)(&shared_.catchTypes);
         _frames = FrameStack(defaultFrameCapacity);
-        _temporaries = TemporaryLifetime(&destroyTemporary, &endsTemporaries);
+        _temporaries = TemporaryLifetime(
+            &destroyTemporary,
+            &destroyTemporaryAtThrow,
+            &endsTemporaries,
+        );
         // The first touch of this thread's thread-local table allocates,
         // and a destructor that the GC finalizer runs cannot.
         _nativeData.tlsSlots;
@@ -2373,13 +2377,24 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         staticChainBetween(_preparing, owner);
     }
 
-    extern(D) private void destroyTemporary(
-        Expression expression, ref Throwable pending,
-    ) {
+    extern(D) private void destroyTemporary(Expression expression) {
         if (_halted)
             return;
 
-        runCleanup(pending, _function, { runForEffect(expression); });
+        // The next destructor runs in the same call: see `withExpressionOf`.
+        const frame = _innermostFrame;
+        scope (failure)
+            while (_innermostFrame !is frame)
+                releaseClaim;
+        runForEffect(expression);
+    }
+
+    extern(D) private void destroyTemporaryAtThrow(
+        Expression expression,
+        ref Throwable pending,
+    ) {
+        if (!_halted)
+            runCleanup(pending, _function, { runForEffect(expression); });
     }
 
     // The plan of a call site, made when execution reaches the call or when
