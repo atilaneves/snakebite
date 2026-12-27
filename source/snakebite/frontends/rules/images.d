@@ -73,7 +73,7 @@ private void copyImage(Lookup)(
                 bytes,
                 image,
             );
-        case pointer:
+        case pointer, class_:
             if (loadUnsigned(bytes.ptr, size_t.sizeof) != 0)
                 scope_.notImplemented(
                     node,
@@ -316,7 +316,7 @@ private TypedValue ofImage(Lookup)(
             const word = loadUnsigned(image.ptr, image.length);
             return TypedValue(type, word.normalised(type.basic));
         }
-        case pointer:
+        case pointer, class_:
             return TypedValue(type);
         case dynamicArray: {
             const word =
@@ -451,7 +451,7 @@ private void eachPart(Lookup, Visit)(
     const values = elaboration.valuesOf(type);
     const kind = elaboration.kindOf(values);
     final switch (kind) with (TypeTable.Kind) {
-        case basic, pointer, associativeArray, enum_, functionLiteral,
+        case basic, pointer, associativeArray, enum_, class_, functionLiteral,
                 function_, parameter, placeholder:
             return;
         case dynamicArray:

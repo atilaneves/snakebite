@@ -28,6 +28,8 @@ package(snakebite) struct Input {
     package(snakebite) const(string)[] libraryVersionIdentifiers;
     // Whether a `debug` with no identifier is true.
     package(snakebite) bool isDebug;
+    // Whether the compile has the option `-preview=dip1000`.
+    package(snakebite) bool hasDip1000;
     // Called with the name of the file of each imported module before the
     // compile reads the file, or with null when no file has the module.
     package(snakebite) void delegate(string) onImportedFile;
@@ -71,7 +73,8 @@ package(snakebite) Validity compile(
     );
     if (modules.parseProgram(input.roots) == Validity.invalid)
         return Validity.invalid;
-    return Compilation(modules, &program, &runner).compileProgram;
+    return Compilation(modules, &program, &runner)
+        .compileProgram(input.hasDip1000);
 }
 
 
@@ -166,11 +169,12 @@ private struct Compilation {
         return *_modules;
     }
 
-    private Validity compileProgram() {
+    private Validity compileProgram(in bool hasDip1000) {
         import snakebite.frontends.rules.checks: checkModules;
 
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
+        elaboration.hasDip1000 = hasDip1000;
         if (checkModules(elaboration, modules.roots) == Validity.invalid)
             return Validity.invalid;
         if (canForgetText)
@@ -515,6 +519,34 @@ private struct Compilation {
         return _module.reserveData(facts);
     }
 
+    // Makes type information: the `Data` of
+    // `snakebite.language.statics.typedata`.
+    package(snakebite.frontends) auto typeData() {
+        import snakebite.frontends.fused.typedata: TypeData;
+
+        return TypeData(_program, _module);
+    }
+
+    // The address of the type information that `typeData` made at `start`.
+    // `symbol` is its name when another object can also have it, and else null.
+    package(snakebite.frontends) Address addressOfTypeInfo(
+        in char[] symbol,
+        in void* start,
+    ) {
+        import snakebite.native.address: Target;
+
+        if (symbol is null)
+            return Address(Target.Kind.staticData, start);
+        // Each name is of the start of its symbol.
+        enum distance = 0;
+        // No declaration states the type information.
+        const declaredBy = string.init;
+        // `auto`: the store changes the name.
+        auto name = _plans.store.names
+            .namedWithOwn(symbol.idup, distance, declaredBy, start);
+        return Address(Target.Kind.hostSymbol, name);
+    }
+
     // What an instruction finds the storage of `variable` with: its address,
     // or that of a `TlsDescriptor` for a thread-local one. `own` is the storage
     // that the program has for it, or none when only another object has it.
@@ -766,7 +798,7 @@ private struct Compilation {
     }
 
     // The name of the module as D writes it.
-    package string moduleName(in ModuleIndex module_) {
+    package(snakebite.frontends) string moduleName(in ModuleIndex module_) {
         import std.array: join;
         import std.algorithm.iteration: map;
 

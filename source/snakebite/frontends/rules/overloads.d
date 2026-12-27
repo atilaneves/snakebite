@@ -729,7 +729,8 @@ private Nullable!Matches matchedCall(Lookup)(
     in Origin origin,
     in HasOthers hasOthers,
 ) {
-    import snakebite.frontends.rules.arguments: deducedMatch, defaultMatch;
+    import snakebite.frontends.rules.arguments:
+        argumentMatch, deducedMatch, defaultMatch;
     import snakebite.frontends.rules.calls: matchOfCalled;
     import snakebite.frontends.rules.deduction:
         deducedArgument, isAlias, withoutQualifiers;
@@ -867,20 +868,28 @@ private Nullable!Matches matchedCall(Lookup)(
         if (place++ < numGiven)
             continue;
         const use = scope_.node(node).parameterUse;
-        if (elaboration.meaningIn(scope_, use.slot) != Meaning.open) {
+        const known = elaboration.meaningIn(scope_, use.slot);
+        if (known != Meaning.open) {
             const pattern =
                 scope_.parts!TemplateParameterParts(node).specialisation;
-            if (!scope_.isAbsent(pattern))
-                scope_.notImplemented(
-                    pattern,
-                    "a specialised parameter that a call gives a type",
-                );
             // Not `auto`, which is `const` here: dmd prefers a parameter that
             // takes no type.
             Match match = Match.converts;
             const isCompared = use.kind == ParameterUse.Kind.alias_
                 || (hasOthers && use.kind == ParameterUse.Kind.value);
-            if (isCompared)
+            if (!scope_.isAbsent(pattern)) {
+                // The type that the call gives has to match the specialisation,
+                // which can give a meaning to other parameters.
+                const special = argumentMatch(
+                    elaboration,
+                    parameters,
+                    node,
+                    Argument(known),
+                );
+                if (special.isNull)
+                    return Nullable!Matches.init;
+                match = special.get;
+            } else if (isCompared)
                 match = deducedMatch(elaboration, parameters, node).get;
             if (match == Match.none)
                 return Matches.none.nullable;
@@ -1444,7 +1453,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     gotoDefault, gotoCase, switch_, finalSwitch, case_,
                     caseRange, default_, label, foreach_, successor,
                     staticVariable, lateName, mixedPart, expansion,
-                    templateMixin, scopeGuard, tryFinally:
+                    templateMixin, scopeGuard, tryFinally, typeid_, fileName,
+                    lineNumber, new_:
                 return false;
         }
     return true;

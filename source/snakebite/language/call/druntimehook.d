@@ -38,6 +38,46 @@ public enum DruntimeHook {
 }
 
 
+// What the compiler takes from the module `object` with no name of it in the
+// source: the templates that an expression with an array or a `new` calls, and
+// the classes that describe a type. A member is spelled as in druntime. The
+// default frontend has these calls in the `lowering` of the expression.
+public enum ObjectMember {
+    _d_arrayappendT,
+    _d_arrayappendcTX,
+    _d_arraycatnTX,
+    _d_arrayliteralTX,
+    _d_arraysetlengthT,
+    _d_newarrayT,
+    _d_newarrayU,
+    _d_newarraymTX,
+    _d_newitemT,
+    TypeInfo,
+    Object,
+}
+
+
+// The hook that makes a new array, whose elements start with zero bytes only
+// when `isZero`.
+public DruntimeHook newArrayHook(in bool isZero) @safe @nogc nothrow pure {
+    return isZero
+        ? DruntimeHook.newArrayZeroed
+        : DruntimeHook.newArrayInitialized;
+}
+
+
+// The hook that appends a `dchar` to an array of `char` or of `wchar`, whose
+// elements have `elementSize` bytes.
+public DruntimeHook dcharAppendHook(in size_t elementSize)
+    @safe @nogc nothrow pure
+in (elementSize == char.sizeof || elementSize == wchar.sizeof)
+{
+    return elementSize == char.sizeof
+        ? DruntimeHook.arrayAppendChar
+        : DruntimeHook.arrayAppendWchar;
+}
+
+
 // The symbol that druntime calls for the D `main` of a program. The mangler of
 // dmd gives it for the default frontend.
 public enum mainSymbol = "_Dmain";

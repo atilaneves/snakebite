@@ -103,7 +103,7 @@ package Meaning memberNames(Lookup)(
         }
         case basic, pointer, dynamicArray, staticArray, associativeArray:
             return Meaning.invalid;
-        case functionLiteral, function_, parameter, placeholder:
+        case class_, functionLiteral, function_, parameter, placeholder:
             scope_.notImplemented(node, "the members of this type");
     }
 }

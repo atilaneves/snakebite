@@ -53,7 +53,8 @@ package Meaning moduleDeclaration(Lookup)(
                     is_, traits, enumMember, successor, field,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, scopeGuard, tryFinally:
+                    mixedPart, expansion, scopeGuard, tryFinally, typeid_,
+                    fileName, lineNumber, new_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -134,7 +135,8 @@ private Meaning declared(Lookup)(
                     vector, is_, traits, enumMember, successor, field,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, templateMixin, scopeGuard, tryFinally:
+                    mixedPart, expansion, templateMixin, scopeGuard, tryFinally,
+                    typeid_, fileName, lineNumber, new_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -359,14 +361,14 @@ package bool declareOne(Lookup)(
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
                 variableRecord, compound, expression, if_, while_, do_, for_,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, return_, comma, assign,
-                with_, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, functionType, parameterType, namedArgument,
-                typeof_, vector, is_, traits, enumMember, successor,
-                templateParameter, assert_, lateName, mixedPart, scopeGuard,
-                tryFinally:
+                label, foreach_, return_, comma, assign, with_, conditional,
+                andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                cast_, call, addressOf, dereference, moduleScope, dot, instance,
+                index, slice, arrayLiteral, qualified, pointer, functionType,
+                parameterType, namedArgument, typeof_, vector, is_, traits,
+                enumMember, successor, templateParameter, assert_, lateName,
+                mixedPart, scopeGuard, tryFinally, typeid_, fileName,
+                lineNumber, new_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

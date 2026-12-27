@@ -17,6 +17,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Operator;
+import snakebite.native.value: arrayLengthOffset;
 import std.typecons: nullable, Nullable;
 
 
@@ -85,7 +86,7 @@ private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
                 // It stops at a member that is not a field.
                 demandFields(*reading.elaboration, type);
                 return false;
-            case basic, pointer, enum_, functionLiteral, function_,
+            case basic, pointer, enum_, class_, functionLiteral, function_,
                     parameter, placeholder:
                 return true;
         }
@@ -169,6 +170,35 @@ private Value byteOffset(Reading)(
 }
 
 
+// The slice `value` of the expression at `node` as one of `type`, a `void[]`:
+// its length is a number of bytes.
+package Value sliceOfBytes(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: lengthOf;
+
+    const pointer = reading.elaboration
+        .pointerTo(reading.elaboration.nextOf(value.type));
+    const stride = strideOf(reading, node, pointer);
+    if (stride == 1 && !value.isConstant)
+        return value.reinterpreted(type);
+    if (value.isText)
+        reading.notImplemented(node, "a conversion of a string to `void[]`");
+    // `auto`: it is the same slice with another length.
+    auto result = reading.owned(value).reinterpreted(type);
+    result.range = Range.of(BasicType.ulong_);
+    const length = byteOffset(reading, lengthOf(reading, result), stride);
+    reading.store(
+        length,
+        CodeWriter.placeAfter(result.place, arrayLengthOffset),
+    );
+    return result;
+}
+
+
 private Value difference(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -228,7 +258,7 @@ private Nullable!bool canBeCondition(Reading)(
                 : Nullable!bool.init;
         case enum_:
             return canBeCondition(reading, elaboration.valuesOf(type));
-        case dynamicArray, associativeArray, pointer:
+        case dynamicArray, associativeArray, pointer, class_:
             return true.nullable;
         case staticArray:
             return false.nullable;
@@ -266,7 +296,7 @@ private Value otherAsCondition(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
     import snakebite.frontends.rules.floating: isZeroInType;
-    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+    import snakebite.native.value: TypeFacts;
 
     if (value.isFloating) {
         // dmd folds a condition in an expression with the number that it has
@@ -280,7 +310,9 @@ private Value otherAsCondition(Reading)(
         truth.assignment = value.assignment;
         return truth;
     }
-    if (isPointerOrNull(reading, value))
+    const isObject =
+        reading.elaboration.kindOf(value.type) == TypeTable.Kind.class_;
+    if (isPointerOrNull(reading, value) || isObject)
         return value.asWord;
     stopWithoutTruth(reading, value.type, node);
     if (value.isConstant)
@@ -299,8 +331,8 @@ private Value otherAsCondition(Reading)(
             BasicType.ulong_,
         );
     }
-    const words =
-        Operands(wordAt(arrayLengthOffset), wordAt(arrayPointerOffset));
+    const truth = TypeFacts.Truth.ofArray;
+    const words = Operands(wordAt(truth.offset), wordAt(truth.secondOffset));
     const isUnsigned = true;
     writeCombination(
         reading,
@@ -328,7 +360,8 @@ package void stopWithoutTruth(Reading)(
     const kind = reading.elaboration.kindOf(values);
     const hasTruth = values.basicOfValues.isNumberOrVoid
         || values.isAny(BasicType.null_) || kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray;
+        || kind == TypeTable.Kind.dynamicArray
+        || kind == TypeTable.Kind.class_;
     if (!hasTruth)
         reading.notImplemented(node, "a condition of this type");
 }

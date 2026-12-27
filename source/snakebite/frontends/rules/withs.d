@@ -50,6 +50,7 @@ private With subjectOf(Reading)(
 ) {
     import snakebite.frontends.rules.entities:
         addressAs, behind, entityOf, valueOf;
+    import snakebite.frontends.rules.functions: checkInout;
     import snakebite.frontends.rules.lifetimes:
         begin, beginExpression, construct, endExpression, StoredValue;
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -83,6 +84,9 @@ private With subjectOf(Reading)(
     result.type = isPointer ? elaboration.nextOf(value.type) : value.type;
     if (!elaboration.kindOf(result.type).isAggregate)
         reading.notImplemented(node, "`with` of a value that is no struct");
+    checkInout(reading, result.type, node);
+    if (reading.isInvalid)
+        return result;
     // The body can change what the text of the subject names, such as the
     // pointer in `with (*p)`: its address is found one time.
     if (isPointer || value.hasAddress) {

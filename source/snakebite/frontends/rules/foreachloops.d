@@ -9,6 +9,7 @@ import snakebite.backends.bytecode.vm: IndexBase;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.bound: Bound;
 import snakebite.frontends.rules.elaboration: Local;
+import snakebite.frontends.rules.entities: Entity;
 import snakebite.frontends.rules.jumps:
     endBlock, endTarget, resolveContinues, startTarget, Target;
 import snakebite.frontends.rules.lifetimes:
@@ -363,10 +364,14 @@ private void declareNumber(Reading)(
     in bool isTemporary,
 ) {
     import snakebite.frontends.rules.expressions: castTo;
+    import snakebite.frontends.rules.functions: checkInout;
 
     enum fixed =
         Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
 
+    checkInout(reading, type, node);
+    if (reading.isInvalid)
+        return;
     const value = castTo(reading, counter, type.basicOfValues);
     const place = reading.reserveVariable(reading.factsOf(type));
     reading.store(value, place);
@@ -408,15 +413,16 @@ private Flow overItems(Reading)(
     in NodeIndex node,
     in ForeachParts parts,
 ) {
-    import snakebite.frontends.rules.entities: entityOf, valueOf;
+    import snakebite.frontends.rules.entities: valueOf;
     import snakebite.frontends.rules.expressions: castTo;
+    import snakebite.frontends.rules.functions: checkInout;
     import snakebite.native.value: arrayLengthOffset;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const start = reading.mark;
     beginExpression(reading);
-    const entity = entityOf(reading, parts.subject);
+    const entity = itemsOf(reading, parts);
     if (reading.isInvalid)
         return Flow.init;
     if (!entity.isValue && entity.meaning.isSequence)
@@ -424,6 +430,8 @@ private Flow overItems(Reading)(
     const own = valueOf(reading, entity, parts.subject);
     if (!own.isUsable)
         reading.invalid;
+    if (!reading.isInvalid)
+        checkInout(reading, own.type, node);
     if (reading.isInvalid)
         return Flow.init;
     const subject = reading.withoutEnum(own);
@@ -481,6 +489,39 @@ private Flow overItems(Reading)(
 }
 
 
+// What the `foreach` with `parts` goes over. The elements of an array literal
+// get the type of the variable when the text has one.
+private Entity itemsOf(Reading)(ref Reading reading, in ForeachParts parts) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.entities: entityOf;
+    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.syntax.representation: Node;
+    import std.range: walkLength;
+
+    const subject = unmixed(reading, parts.subject);
+    if (reading.node(subject).kind != Node.Kind.arrayLiteral)
+        return entityOf(reading, subject);
+    const variable =
+        reading.isAbsent(parts.second) ? parts.variable : parts.second;
+    const typeNode = reading.parts!ParameterParts(variable).type;
+    const hasType = qualifiersOfInferred(reading.source, typeNode).isNull;
+    if (reading.node(variable).passedAs.isRef || !hasType)
+        return entityOf(reading, subject);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const element = typeAt(*elaboration, reading.source, typeNode);
+    if (element.isNull)
+        return Entity(reading.invalid);
+    const length = reading.children(subject).walkLength;
+    // The type of an array with no element has no effect.
+    const type = length == 0
+        ? elaboration.arrayOf(element.get)
+        : elaboration.staticArrayOf(element.get, length);
+    return Entity(converted(reading, subject, type));
+}
+
+
 // The static array `array` of the expression at `node` as a slice.
 private Value sliceOf(Reading)(
     ref Reading reading,
@@ -495,7 +536,6 @@ private Value sliceOf(Reading)(
         ? array
         : hidden(reading, array);
     kept.addressable = Addressable.yes;
-    scope safety = reading.keepSafety;
     return sliceOfArray(reading, kept, node);
 }
 
@@ -511,7 +551,7 @@ private void declareElement(Reading)(
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
-    import snakebite.frontends.rules.functions: checkType;
+    import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.types: isCharacter;
     import snakebite.native.value: TypeFacts;
 
@@ -533,6 +573,9 @@ private void declareElement(Reading)(
         type = given.get;
     }
     checkType(*elaboration, reading.source, node, type);
+    checkInout(reading, type, node);
+    if (reading.isInvalid)
+        return;
     const from = element.basicOfValues;
     const to = type.basicOfValues;
     if (from != to && from.isCharacter && to.isCharacter)
