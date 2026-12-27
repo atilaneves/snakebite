@@ -42,7 +42,7 @@ package Nullable!Value literalOf(Reading)(
     auto literal = typedLiteral(reading, node, choice, level, type, wanted);
     if (reading.isInvalid && canBeEach(reading, node, type))
         reading.notImplemented(node, "an array literal for each element");
-    return literal._value.nullable;
+    return literal.value.nullable;
 }
 
 
@@ -112,16 +112,31 @@ package Value literalAsOneOf(Reading)(
 )
 in (candidates.length <= maxCandidates)
 {
-    if (isForCompile(reading))
-        return knownAsOneOf(reading, node, candidates);
+    return literalAndType(reading, node, candidates).value;
+}
+
+
+// As above, with the type that the elements alone give the literal.
+package Literal literalAndType(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type[] candidates,
+)
+in (candidates.length <= maxCandidates)
+{
+    if (isForCompile(reading)) {
+        const value = knownAsOneOf(reading, node, candidates);
+        return reading.isInvalid
+            ? Literal.init
+            : Literal(value, knownLiteral!arrayMeaning(reading, node).type);
+    }
     // `auto`: the elements choose the type.
     auto choice = choiceFor(reading, node, candidates);
     const level = 0;
     if (choice._type.isNull)
-        return outerLiteral(reading, node, choice, level)._value;
+        return outerLiteral(reading, node, choice, level);
     const type = choice._type.get;
-    return typedLiteral(reading, node, choice, level, type, Wanted.init)
-        ._value;
+    return typedLiteral(reading, node, choice, level, type, Wanted.init);
 }
 
 
@@ -148,10 +163,10 @@ private Value knownAsOneOf(Reading)(
 
 
 // An array literal that the rules read.
-private struct Literal {
-    private Value _value;
+package struct Literal {
+    package Value value;
     // The type that the elements give it, whatever its use needs.
-    private Type _own;
+    package Type own;
 }
 
 
@@ -452,8 +467,8 @@ private Literal innermostLiteral(Reading)(
             Nullable!Literal(Literal(value, own)),
         );
     return Literal(
-        implicitlyConverted(reading, literal._value, type, node),
-        literal._own,
+        implicitlyConverted(reading, literal.value, type, node),
+        literal.own,
     );
 }
 
@@ -636,16 +651,16 @@ private Literal writeElements(Reading)(
                 );
             else {
                 reading.wanted = wanted;
-                part._value =
+                part.value =
                     reading.readFolded(child, () => anyOperand(reading, child));
-                part._own = part._value.type;
+                part.own = part.value.type;
             }
         }
         if (reading.isInvalid)
             return Literal.init;
-        if (part._value.isNumber && !hasEmpty && common.isNull) {
+        if (part.value.isNumber && !hasEmpty && common.isNull) {
             scope truncated = elaboration.heldNumbers.truncatedAtEnd;
-            const held = holdNumbers(reading, node, child, part._value);
+            const held = holdNumbers(reading, node, child, part.value);
             // The literal beside this one gave the type.
             if (choice._isOwn && held._common != element)
                 stopAtTwoTypes(reading, child);
@@ -656,12 +671,12 @@ private Literal writeElements(Reading)(
         // `[]` takes the type of the other elements.
         hasEmpty = hasEmpty || isEmpty;
         if (!isEmpty) {
-            if (part._value.isNumber
-                    || (!common.isNull && common.get != part._own))
+            if (part.value.isNumber
+                    || (!common.isNull && common.get != part.own))
                 stopAtTwoTypes(reading, child);
-            common = part._own;
+            common = part.own;
         }
-        const value = implicitlyConverted(reading, part._value, element, child);
+        const value = implicitlyConverted(reading, part.value, element, child);
         if (reading.isInvalid)
             return Literal.init;
         constructPart(reading, value, place, child);

@@ -57,10 +57,52 @@ package Value slotValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const meaning = meaningOf(*reading.elaboration, reading.source, node);
+    return itemValue(reading, meaning, node);
+}
+
+
+// The value of `meaning`, which the source at `node` or an item of a sequence
+// there means.
+pragma(inline, true)
+package Value itemValue(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     if (meaning.isLocal)
         return readValue(reading, localValue(reading, meaning, node), node);
     const entity = entityWith(reading, meaning, node);
     return valueOf(reading, withValue(reading, entity, node), node);
+}
+
+
+// The sequence that the source at `node` names, or `Meaning.unset` when it does
+// not name one: D has an expression for each item in the place of one, such as
+// an argument of a call.
+pragma(inline, true)
+package Meaning sequenceAt(Reading)(ref Reading reading, in NodeIndex node) {
+    const kind = reading.node(node).kind;
+    return kind == Node.Kind.slot || kind == Node.Kind.slice
+        ? sequenceOfName(reading, node)
+        : Meaning.unset;
+}
+
+
+private Meaning sequenceOfName(Reading)(ref Reading reading, NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    // `auto`: it goes to what the slices are of.
+    auto base = node;
+    while (reading.node(base).kind == Node.Kind.slice)
+        base = reading.parts!SliceParts(base).base;
+    if (reading.node(base).kind != Node.Kind.slot)
+        return Meaning.unset;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!meaningOf(*elaboration, reading.source, base).isSequence)
+        return Meaning.unset;
+    const entity = entityOf(reading, node);
+    return entity.isValue ? Meaning.unset : entity.meaning;
 }
 
 
@@ -747,8 +789,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.variables: storedVariable;
 
     const operandNode = unmixed(reading, reading.firstChild(node));
-    if (isMember(reading.source, operandNode))
-        reading.addressedMember = operandNode;
+    reading.addressed = operandNode;
     const operand = namedEntity(reading, operandNode);
     if (reading.isInvalid)
         return Value.init;
@@ -1156,7 +1197,7 @@ private Entity memberAt(Reading)(
         return Entity(field);
     }
     if (isFunctionSymbol(*reading.elaboration, member)
-            && node == reading.addressedMember)
+            && node == reading.addressed)
         reading.notImplemented(node, "the address of a member function");
     if (namesFunction(reading, member))
         return Entity(callWithoutParentheses(
@@ -1568,7 +1609,7 @@ private Entity property(Reading)(
 ) {
     import snakebite.frontends.rules.ranges: Range;
     import snakebite.frontends.rules.strings: pointerTo;
-    import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+    import snakebite.native.value: arrayLengthOffset;
 
     alias WellKnown = Identifiers.WellKnown;
 
@@ -1598,28 +1639,15 @@ private Entity property(Reading)(
         address.unused = Unused.ofProperty;
         return Entity(address);
     }
-    if (isPointer && !isSlice) {
-        if (!value.hasAddress || value.isConstant)
-            reading.notImplemented(node, "`.ptr` of this static array");
-        const next = elaboration.nextOf(value.type);
-        const elements = value.withoutName;
-        const isIndexConstant = true;
-        guardAddressOf(reading, value.path.toElement(isIndexConstant), node);
-        // `auto`: it gets what D says when nothing uses it.
-        auto address =
-            addressAs(reading, elements, elaboration.pointerTo(next));
-        address.unused = Unused.ofProperty;
-        return Entity(address);
-    }
-    const type = isPointer
-        ? elaboration.pointerTo(elaboration.nextOf(value.type))
-        : Type(BasicType.ulong_);
-    const offset = isPointer ? arrayPointerOffset : arrayLengthOffset;
-    const place = CodeWriter.placeAfter(reading.placeOf(value), offset);
-    // `auto`: it gets the owner. An assignment to it is one that this frontend
-    // does not have, so it has no address.
-    auto part = Value.ofPlace(place, type).withStorageOf(value);
-    part.points = isPointer ? value.points : Owner.other;
+    // `auto`: it gets what D says when nothing uses it.
+    auto part = isPointer
+        ? pointerToElements(reading, value, node)
+        : partOfSlice(
+            reading,
+            value,
+            arrayLengthOffset,
+            Type(BasicType.ulong_),
+        );
     part.unused = Unused.ofProperty;
     // dmd does not look for a constant in `a[]`.
     const isLiteral = value.isText && reading
@@ -1630,6 +1658,49 @@ private Entity property(Reading)(
             BasicType.ulong_,
         );
     return Entity(part);
+}
+
+
+// The address of the first element of `array`, a slice or a static array, for
+// the expression at `node`.
+package Value pointerToElements(Reading)(
+    ref Reading reading,
+    in Value array,
+    in NodeIndex node,
+) {
+    import snakebite.native.value: arrayPointerOffset;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const type = elaboration.pointerTo(elaboration.nextOf(array.type));
+    if (elaboration.kindOf(array.type) == TypeTable.Kind.dynamicArray) {
+        // `auto`: it gets the owner.
+        auto pointer = partOfSlice(reading, array, arrayPointerOffset, type);
+        pointer.points = array.points;
+        return pointer;
+    }
+    if (!array.hasAddress || array.isConstant)
+        reading.notImplemented(node, "the address of this static array");
+    const isIndexConstant = true;
+    guardAddressOf(reading, array.path.toElement(isIndexConstant), node);
+    return addressAs(reading, array.withoutName, type);
+}
+
+
+// The length or the pointer of `slice`, which is at `offset` and has the type
+// `type`. An assignment to it is one that this frontend does not have, so it
+// has no address.
+private Value partOfSlice(Reading)(
+    ref Reading reading,
+    in Value slice,
+    in size_t offset,
+    in Type type,
+) {
+    const place = CodeWriter.placeAfter(reading.placeOf(slice), offset);
+    // `auto`: it gets the owner.
+    auto part = Value.ofPlace(place, type).withStorageOf(slice);
+    part.points = Owner.other;
+    return part;
 }
 
 
@@ -1792,10 +1863,12 @@ private Entity partOf(alias ofMeaning, Reading, OfBase)(
     const base = entityOf(reading, baseNode);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!base.meaning.isValue && isAtCompileTime(reading, base))
-        return Entity(
-            ofMeaning(*reading.elaboration, reading.source, node, base.meaning),
-        );
+    if (!base.meaning.isValue && isAtCompileTime(reading, base)) {
+        const part =
+            ofMeaning(*reading.elaboration, reading.source, node, base.meaning);
+        // An item of a sequence can be a variable.
+        return entityWith(reading, part, node);
+    }
     return Entity(ofBase(baseValueOf(reading, base, baseNode)));
 }
 
@@ -2029,7 +2102,9 @@ private Value element(Reading)(
     const place = elementPlace(reading, operands, node);
     // `auto`: it gets the owner. It is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
-    checkRunnable(reading, result, node);
+    // An element of a `void[]` has an address, but no value.
+    if (!type.isAny(BasicType.void_) || node != reading.addressed)
+        checkRunnable(reading, result, node);
     result.path = isSlice
         ? Path(Path.Kind.element)
         : array.path.toElement(index.isConstant);

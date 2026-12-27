@@ -279,8 +279,8 @@ package struct Reading(Lookup, Writer) {
     package uint numConditional;
     // The last such use.
     package FieldOfLiteral fieldOfLiteral;
-    // The last `a.b` that is the operand of `&`.
-    package NodeIndex addressedMember;
+    // The last operand of `&`.
+    package NodeIndex addressed;
     // The last `?:` whose constant arms lose something when code stores them.
     package NodeIndex roundedChoice;
     // The last operator or cast on floating point values, which can have a

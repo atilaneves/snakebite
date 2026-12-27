@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.concatenations: concatenated;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
     anyOperand, castRange, castTo, lastNumber, valueOperand;
@@ -19,7 +20,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Node, OperandParts, Operator;
+    BasicType, LeftChain, Node, OperandParts, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -77,8 +78,7 @@ private Value operandOf(Reading)(
     in NodeIndex node,
 ) {
     const refusesTypes = operator == Operator.equal
-        || operator == Operator.notEqual || operator.isShift
-        || operator == Operator.concatenate;
+        || operator == Operator.notEqual || operator.isShift;
     return refusesTypes
         ? valueOperand(reading, node)
         : anyOperand(reading, node);
@@ -222,15 +222,60 @@ private Operands convertedTo(Reading)(
 package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
-    // `auto`: each operator is the left operand of the next one.
-    auto operands = operandsOf(reading, chain.front);
+    return isConcatenation(reading, chain.front)
+        ? valueFromConcatenation(reading, chain, Nullable!Value.init)
+        : valueOfChain(reading, chain, operandsOf(reading, chain.front));
+}
+
+
+// The value of the operators of `chain`. The first one is no `~` and has the
+// operands `operands`.
+private Value valueOfChain(Reading)(
+    ref Reading reading,
+    ref LeftChain chain,
+    Operands operands,
+) {
     while (true) {
         const value = resultOfAll(reading, chain.front, operands);
         chain.popFront;
         if (reading.isInvalid || chain.empty)
             return value;
+        if (isConcatenation(reading, chain.front))
+            return valueFromConcatenation(
+                reading,
+                chain,
+                Nullable!Value(value),
+            );
+        // Each operator is the left operand of the next one.
         operands = operandsAfter(reading, value, chain.front);
     }
+}
+
+
+// As above, where the first operator is a `~`. `left` is as for `concatenated`.
+// Few chains have one.
+pragma(inline, false)
+private Value valueFromConcatenation(Reading)(
+    ref Reading reading,
+    ref LeftChain chain,
+    in Nullable!Value left,
+) {
+    const value = concatenated(reading, chain, left);
+    return reading.isInvalid || chain.empty
+        ? value
+        : valueOfChain(
+            reading,
+            chain,
+            operandsAfter(reading, value, chain.front),
+        );
+}
+
+
+private bool isConcatenation(Reading)(
+    ref const Reading reading,
+    in NodeIndex node,
+) {
+    return reading.node(node).operator == Operator.concatenate;
 }
 
 
@@ -329,11 +374,8 @@ package Value resultOf(Reading)(
                 operator,
                 unified(reading, operands, BoolOperands.kept),
             );
-        case Family.concatenation:
-            // Neither operand of a function is an array.
-            return reading.invalid;
-        case other:
-            internalFailure("this operator does not have two operands");
+        case Family.concatenation, other:
+            internalFailure("this operator has rules of its own");
     }
 }
 
@@ -410,23 +452,10 @@ private Value resultOfOthers(Reading)(
                 ? comparisonOfOthers(reading, node, operands)
                 : .comparison(reading, operator, words.get);
         }
-        case Family.concatenation:
-            if (operands.left.isText && operands.right.isText
-                    && operands.left.type == operands.right.type) {
-                const text = Value.ofText(
-                    reading.elaboration
-                        .joined(operands.left.text, operands.right.text),
-                    operands.left.type,
-                );
-                return operands.left.keepsType || operands.right.keepsType
-                    ? text.withKeptType
-                    : text;
-            }
-            reading.notImplemented(node, "a `~` of arrays");
         case Family.bitwise, Family.shift:
             reading.notImplemented(node, operatorOnOther);
-        case other:
-            internalFailure("this operator does not have two operands");
+        case Family.concatenation, other:
+            internalFailure("this operator has rules of its own");
             return Value.init;
     }
 }

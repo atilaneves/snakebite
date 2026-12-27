@@ -300,10 +300,17 @@ package Meaning readMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: namedEntity;
+    import snakebite.frontends.rules.compiletime: indexed;
+    import snakebite.frontends.rules.entities: namedEntity, sequenceAt;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
+    if (scope_.node(node).kind == Node.Kind.index) {
+        // An item can be a variable, which has no value here.
+        const base = sequenceAt(reading, scope_.firstChild(node));
+        if (base.isSequence)
+            return indexed(elaboration, scope_, node, base);
+    }
     const entity = namedEntity(reading, node);
     checkPromises(reading, node);
     if (reading.isInvalid)

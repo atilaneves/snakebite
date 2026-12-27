@@ -369,6 +369,18 @@ package Nullable!Type typeAt(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
+    return typeOfMeaning(elaboration, scope_, meaning, node);
+}
+
+
+// As above, where `meaning` is what the source at `node` means.
+pragma(inline, true)
+package Nullable!Type typeOfMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     if (meaning.isType)
         return meaning.type.nullable;
     if (!meaning.isValue)
@@ -664,12 +676,14 @@ private Meaning typesOf(Lookup)(
     scope held = elaboration.startHolding;
     foreach (i; 0 .. elaboration.itemsOf(sequence).length) {
         const item = elaboration.itemsOf(sequence)[i];
-        if (!item.isValue && !item.isField)
+        if (item.isLocal)
+            elaboration.hold(Meaning(elaboration.locals[item.local].type));
+        else if (item.isValue)
+            elaboration.hold(Meaning(elaboration.valueOf(item).type));
+        else if (item.isField)
+            elaboration.hold(Meaning(typeOfField(elaboration, item)));
+        else
             scope_.notImplemented(node, "the types of a sequence");
-        const type = item.isValue
-            ? elaboration.valueOf(item).type
-            : typeOfField(elaboration, item);
-        elaboration.hold(Meaning(type));
     }
     return elaboration.ofSequence(elaboration.heldFrom(held.first));
 }

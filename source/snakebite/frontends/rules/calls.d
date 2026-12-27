@@ -620,6 +620,7 @@ private bool readArguments(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
+    import snakebite.frontends.rules.entities: sequenceAt;
     import snakebite.frontends.rules.expressions: valueOperand;
     import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
     import snakebite.frontends.rules.order: canAssign;
@@ -653,69 +654,99 @@ private bool readArguments(Reading)(
         const argument = unmixed(reading, written);
         if (reading.isInvalid)
             return false;
-        const before = reading.mark;
-        const numBefore = elaboration.callArguments.length;
-        const canChange =
-            numBefore != firstCalled && canAssign(reading, argument);
-        foreach (i; firstCalled .. numBefore) {
-            const earlier = &elaboration.callArguments[i].value;
-            const isAffected = canChange || earlier.access != Access.direct;
-            if (earlier.isShared && isAffected)
-                keepBefore(reading, callee, firstCalled, i, argument);
-        }
-        const parameter =
-            parameterForLiteral(reading, callee, number, argument);
-        // `auto`: the call can get a copy.
-        auto value = parameter.isNull
-            ? reading.readFolded(
-                argument,
-                () => valueOperand(reading, argument),
-            )
-            : literalAsOneOf(reading, argument, [parameter.get]);
-        if (reading.isInvalid)
-            return false;
-        const canNeedAddress = value.isAddressUnknown
-            && takenBy(*elaboration, callee.meaning, number, value)
-                != Taken.value;
-        if (canNeedAddress)
-            reading.notImplemented(argument, "this argument of a call");
-        // An array can become a slice of itself, which is no copy.
-        const isInPrefix =
-            hasDestroyed && canThrowSince(reading, before, value);
-        const isCopied = value.isShared
-            && elaboration.kindOf(value.type).isAggregate
-            && hasLifetime(reading, value.type)
-            && takenBy(*elaboration, callee.meaning, number, value)
-                == Taken.value;
-        hasDestroyed = hasDestroyed
-            || isDestroyedByCall(reading, callee.meaning, number, value);
-        ++number;
-        // D copies it before it evaluates the next one.
-        if (isCopied) {
-            value = argumentOf(reading, value, argument);
-            addUnowned(reading, value, argument);
-        }
-        elaboration.addCallArgument(CallArgument(value, argument));
-        if (!isInPrefix)
-            continue;
-        const firstArgument = firstCalled + callee.hasReceiver;
-        foreach (i; firstArgument .. elaboration.callArguments.length)
-            elaboration.callArguments[i].isInPrefix = true;
-        // The last one has a variable that dmd never destroys.
-        foreach (i; firstArgument .. elaboration.callArguments.length - 1) {
-            const earlier = elaboration.callArguments[i];
-            const index = i - firstArgument;
-            if (isDestroyedByCall(
-                    reading, callee.meaning, index, earlier.value))
-                checkEnd(
-                    reading,
-                    StoredValue(earlier.value.type, /*place*/ 0, argument),
+        const sequence = sequenceAt(reading, argument);
+        const isItem = sequence.isSequence;
+        const numItems =
+            isItem ? elaboration.itemsOf(sequence).length : 1;
+        foreach (item; 0 .. numItems) {
+            const before = reading.mark;
+            const numBefore = elaboration.callArguments.length;
+            const canChange =
+                numBefore != firstCalled && canAssign(reading, argument);
+            foreach (i; firstCalled .. numBefore) {
+                const earlier = &elaboration.callArguments[i].value;
+                const isAffected = canChange || earlier.access != Access.direct;
+                if (earlier.isShared && isAffected)
+                    keepBefore(reading, callee, firstCalled, i, argument);
+            }
+            const parameter = isItem
+                ? Nullable!Type.init
+                : parameterForLiteral(reading, callee, number, argument);
+            // `auto`: the call can get a copy.
+            auto value = Value.init;
+            if (isItem) {
+                const items = elaboration.itemsOf(sequence);
+                value = itemOperand(reading, items[item], argument);
+            } else if (parameter.isNull)
+                value = reading.readFolded(
+                    argument,
+                    () => valueOperand(reading, argument),
                 );
+            else
+                value = literalAsOneOf(reading, argument, [parameter.get]);
+            if (reading.isInvalid)
+                return false;
+            const canNeedAddress = value.isAddressUnknown
+                && takenBy(*elaboration, callee.meaning, number, value)
+                    != Taken.value;
+            if (canNeedAddress)
+                reading.notImplemented(argument, "this argument of a call");
+            // An array can become a slice of itself, which is no copy.
+            const isInPrefix =
+                hasDestroyed && canThrowSince(reading, before, value);
+            const isCopied = value.isShared
+                && elaboration.kindOf(value.type).isAggregate
+                && hasLifetime(reading, value.type)
+                && takenBy(*elaboration, callee.meaning, number, value)
+                    == Taken.value;
+            hasDestroyed = hasDestroyed
+                || isDestroyedByCall(reading, callee.meaning, number, value);
+            ++number;
+            // D copies it before it evaluates the next one.
+            if (isCopied) {
+                value = argumentOf(reading, value, argument);
+                addUnowned(reading, value, argument);
+            }
+            elaboration.addCallArgument(CallArgument(value, argument));
+            if (!isInPrefix)
+                continue;
+            const firstArgument = firstCalled + callee.hasReceiver;
+            foreach (i; firstArgument .. elaboration.callArguments.length)
+                elaboration.callArguments[i].isInPrefix = true;
+            // The last one has a variable that dmd never destroys.
+            foreach (i; firstArgument .. elaboration.callArguments.length - 1) {
+                const earlier = elaboration.callArguments[i];
+                const index = i - firstArgument;
+                if (isDestroyedByCall(
+                        reading, callee.meaning, index, earlier.value))
+                    checkEnd(
+                        reading,
+                        StoredValue(earlier.value.type, /*place*/ 0, argument),
+                    );
+            }
+            if (!codeBefore.isNull)
+                codeBefore.get.moveToEnd(reading, node, firstCalled);
         }
-        if (!codeBefore.isNull)
-            codeBefore.get.moveToEnd(reading, node, firstCalled);
     }
     return true;
+}
+
+
+// The value of `item`, an item of the sequence at `node`, which is an operand.
+private Value itemOperand(Reading)(
+    ref Reading reading,
+    in Meaning item,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: itemValue;
+
+    // It is for this expression only, which is no literal.
+    reading.takeWanted;
+    // D refuses a type here.
+    if (item.isType)
+        return reading.invalid;
+    const value = itemValue(reading, item, node);
+    return value.isUsable ? value : reading.invalid;
 }
 
 
@@ -933,8 +964,6 @@ private Taken takenBy(Lookup)(
     in uint index,
     in Value argument,
 ) {
-    import std.range: dropExactly, walkLength;
-
     const isArray =
         elaboration.kindOf(argument.type) == TypeTable.Kind.staticArray;
     if (callee.isFunction) {
@@ -954,17 +983,21 @@ private Taken takenBy(Lookup)(
     bool canBePlace;
     bool canBeValue;
     foreach (each; elaboration.overloadsOf(symbol)) {
-        // `auto`: it loses the parameters before the one of the argument.
-        auto parameters = scope_.calledWith(each);
-        if (index >= parameters.save.walkLength)
-            continue;
-        const passedAs =
-            scope_.node(parameters.dropExactly(index).front).passedAs;
         const canHaveAddress =
             argument.hasAddress || argument.isAddressUnknown;
-        const isRef = passedAs.isRefFor(canHaveAddress);
-        canBePlace = canBePlace || isRef || isArray;
-        canBeValue = canBeValue || !isRef;
+        uint number;
+        foreach (parameter; scope_.calledWith(each)) {
+            // One parameter can stand for a sequence of them.
+            const isOther = scope_.template_(each).isVariadic
+                ? number++ > index
+                : number++ != index;
+            if (isOther)
+                continue;
+            const isRef =
+                scope_.node(parameter).passedAs.isRefFor(canHaveAddress);
+            canBePlace = canBePlace || isRef || isArray;
+            canBeValue = canBeValue || !isRef;
+        }
     }
     if (canBePlace && canBeValue)
         return Taken.unknown;
@@ -1029,6 +1062,25 @@ package Value callOfObject(Reading)(
     in Type[] types,
     in Value[] arguments,
 ) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const firstCalled = elaboration.callArguments.length;
+    const truncated = elaboration.startCallArguments;
+    foreach (argument; arguments)
+        elaboration.addCallArgument(CallArgument(argument, node));
+    return callOfObject(reading, node, member, types, firstCalled);
+}
+
+
+// As above, where the arguments are those that `Elaboration.callArguments` has
+// from `firstCalled` on.
+package Value callOfObject(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ObjectMember member,
+    in Type[] types,
+    in uint firstCalled,
+) {
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.names: objectMeaning;
 
@@ -1037,14 +1089,10 @@ package Value callOfObject(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const callee = Callee(objectMeaning(*elaboration, member));
-    const firstCalled = elaboration.callArguments.length;
-    const truncated = elaboration.startCallArguments;
     scope held = elaboration.startHolding;
     const firstHeld = held.first;
     foreach (type; types)
         elaboration.hold(Meaning(type));
-    foreach (argument; arguments)
-        elaboration.addCallArgument(CallArgument(argument, node));
     return callOf(reading, node, callee, firstHeld, firstCalled);
 }
 
@@ -1068,7 +1116,8 @@ private bool canTakeMore(Lookup)(
     const scope_ = elaboration.scopeOf(symbol.module_);
     return elaboration
         .overloadsOf(symbol)
-        .any!(each => scope_.template_(each).numCalledWith > numArguments);
+        .any!(each => scope_.template_(each).isVariadic
+            || scope_.template_(each).numCalledWith > numArguments);
 }
 
 

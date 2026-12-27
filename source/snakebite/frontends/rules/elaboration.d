@@ -696,6 +696,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return first;
     }
 
+    // Makes room for `numParameters` parameters of a function that has room for
+    // fewer of them. The first `numDone` ones are at `first`, and go to the new
+    // place.
+    package uint moveParameters(
+        in uint first,
+        in uint numDone,
+        in uint numParameters,
+    ) @safe nothrow pure {
+        const moved = addParameters(numParameters);
+        foreach (i; 0 .. numDone)
+            _parameters[moved + i] = _parameters[first + i];
+        return moved;
+    }
+
     package void setParameter(
         in uint place,
         in DeclaredFunction.Parameter parameter,
@@ -1704,6 +1718,11 @@ package struct Local {
     package size_t place;
     // Whether the frame has its address instead.
     package bool isRef;
+    // Whether it is a `ref` variable for another one of the same function, which
+    // is at the same place.
+    package bool isSecondName;
+    // Whether it is an `out` parameter.
+    package bool isOut;
     // Whether it is the variable of a `foreach` over numbers, which dmd takes
     // for one that it made.
     package bool isTemporary;

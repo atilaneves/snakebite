@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.vm: Function;
 import snakebite.frontends.rules.elaboration: Elaboration, Local, Scope;
 import snakebite.frontends.rules.meanings:
-    DefaultIndex, FunctionIndex, InstanceIndex, Meaning;
+    DefaultIndex, FunctionIndex, InstanceIndex, LocalIndex, Meaning;
 import snakebite.frontends.rules.nesting: Nesting;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
@@ -99,6 +99,8 @@ package(snakebite.frontends) struct DeclaredFunction {
         // (`ISX64REF` in `e2ir.d`).
         package(snakebite.frontends) bool isInCaller;
         package MemberSlot slot;
+        // What declares it, or none for `this` and for the type of a function.
+        package NodeIndex node;
         // Can be absent.
         package NodeIndex default_;
         // Of the default argument: see `Elaboration.defaultOf`.
@@ -130,6 +132,8 @@ package(snakebite.frontends) struct DeclaredFunction {
     // `Elaboration.parametersOf`.
     package uint firstParameter;
     package(snakebite.frontends) uint numParameters;
+    // Whether a parameter in the text stands for a sequence of them.
+    package bool hasSequence;
     // The part of the frame that holds the parameters, with the alignment of
     // the frame.
     package(snakebite.frontends) SlotLayout frame;
@@ -200,6 +204,7 @@ package Meaning functionMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
     import snakebite.frontends.syntax.identifiers: Identifiers;
     import snakebite.native.value: TypeFacts;
 
@@ -246,8 +251,9 @@ package Meaning functionMeaning(Lookup)(
     result.findings.nogc = declaredFinding(attributes.isNogc);
 
     result.hasThis = !template_.thisSlot.isNone;
-    result.firstParameter = elaboration
-        .addParameters(template_.numCalledWith + result.hasThis);
+    // Not `auto`, which is `const` here: a sequence needs more.
+    uint room = template_.numCalledWith + result.hasThis;
+    result.firstParameter = elaboration.addParameters(room);
     bool hasInoutParameter;
     // The text of the parameters can use `this`.
     const truncated = elaboration.startLocals;
@@ -267,52 +273,74 @@ package Meaning functionMeaning(Lookup)(
     foreach (node; scope_.calledWith(
         elaboration.instance(instance).template_,
     )) {
-        // `auto`: it gets its place.
-        auto parameter = parameterAt(elaboration, scope_, node);
-        if (parameter.isNull)
-            return Meaning.invalid;
-        const number = numDone++;
-        const place = result.firstParameter + result.numParameters++;
-        const passedAs = scope_.node(node).passedAs;
-        if (passedAs.isAuto && template_.form == Template.Form.function_) {
-            // The default says then whether it is a `ref`.
-            if (!scope_.isAbsent(parameter.get.default_))
-                scope_.notImplemented(node, defaultOfAutoRef);
-            return Meaning.invalid;
-        }
-        parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
-        // D reads the default argument here, and not at each call.
-        if (!scope_.isAbsent(parameter.get.default_)) {
-            const value = defaultValue(elaboration, scope_, parameter.get);
-            if (value.isNull)
-                return Meaning.invalid;
-            parameter.get.defaultValue = elaboration.addDefault(value.get);
-        }
-        const type = scope_.parts!ParameterParts(node).type;
-        const storage = scope_.storageOf(node);
-        if (storage.isOut && !canBeOut(elaboration, parameter.get.type))
-            return Meaning.invalid;
-        // dmd refuses a call of the function, and not the function.
-        if (storage.isOut && hasFixedField(elaboration, parameter.get.type))
-            scope_.notImplemented(
-                type,
-                "an `out` parameter with a field that is `const`",
+        const types = parameterTypesAt(
+            elaboration,
+            scope_,
+            scope_.parts!ParameterParts(node).type,
+        );
+        if (types.isSequence) {
+            result.hasSequence = true;
+            room += types.length - 1;
+            result.firstParameter = elaboration.moveParameters(
+                result.firstParameter,
+                result.numParameters,
+                room,
             );
-        const isRunnable = !storage.isLazy
-            && elaboration.isOfFunctions(parameter.get.type);
-        if (!isRunnable) {
-            checkIsData(elaboration, scope_, type, parameter.get.type);
-            result.notRunnable = type;
-        } else {
-            parameter.get.isInCaller = !parameter.get.isRef
-                && isPassedInMemory(elaboration, parameter.get.type);
-            const facts = factsOf(elaboration, scope_, parameter.get);
-            parameter.get.offset = result.frame.reserve(facts);
         }
-        hasInoutParameter = hasInoutParameter
-            || elaboration.hasInout(parameter.get.type);
-        elaboration.setParameter(place, parameter.get);
+        foreach (item; 0 .. types.length) {
+            // `auto`: it gets its place.
+            auto parameter =
+                parameterOf(scope_, node, types.at(elaboration, item));
+            if (parameter.isNull)
+                return Meaning.invalid;
+            const number = numDone++;
+            const place = result.firstParameter + result.numParameters++;
+            const passedAs = scope_.node(node).passedAs;
+            if (passedAs.isAuto && template_.form == Template.Form.function_) {
+                // The default says then whether it is a `ref`.
+                if (!scope_.isAbsent(parameter.get.default_))
+                    scope_.notImplemented(node, defaultOfAutoRef);
+                return Meaning.invalid;
+            }
+            parameter.get.isRef = passedAs.isRefFor((refs >> number & 1) != 0);
+            // D reads the default argument here, and not at each call.
+            if (!scope_.isAbsent(parameter.get.default_)) {
+                const value = defaultValue(elaboration, scope_, parameter.get);
+                if (value.isNull)
+                    return Meaning.invalid;
+                parameter.get.defaultValue = elaboration.addDefault(value.get);
+            }
+            const type = scope_.parts!ParameterParts(node).type;
+            const storage = scope_.storageOf(node);
+            if (storage.isOut && !canBeOut(elaboration, parameter.get.type))
+                return Meaning.invalid;
+            // dmd refuses a call of the function, and not the function.
+            if (storage.isOut && hasFixedField(elaboration, parameter.get.type))
+                scope_.notImplemented(
+                    type,
+                    "an `out` parameter with a field that is `const`",
+                );
+            const isRunnable = !storage.isLazy
+                && elaboration.isOfFunctions(parameter.get.type);
+            if (!isRunnable) {
+                checkIsData(elaboration, scope_, type, parameter.get.type);
+                result.notRunnable = type;
+            } else {
+                parameter.get.isInCaller = !parameter.get.isRef
+                    && isPassedInMemory(elaboration, parameter.get.type);
+                const facts = factsOf(elaboration, scope_, parameter.get);
+                parameter.get.offset = result.frame.reserve(facts);
+            }
+            hasInoutParameter = hasInoutParameter
+                || elaboration.hasInout(parameter.get.type);
+            elaboration.setParameter(place, parameter.get);
+        }
     }
+    if (result.hasSequence && attributes.isProperty)
+        scope_.notImplementedAt(
+            scope_.positionOf(template_.calledWith),
+            "a `@property` with a sequence as the type of a parameter",
+        );
 
     // Such a function has no object. D permits a `return` that has no effect.
     const needsObject =
@@ -456,14 +484,25 @@ private Nullable!(DeclaredFunction.Parameter) parameterAt(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
 
-    const parts = scope_.parts!ParameterParts(node);
-    const type = typeAt(elaboration, scope_, parts.type);
+    const type = scope_.parts!ParameterParts(node).type;
+    return parameterOf(scope_, node, typeAt(elaboration, scope_, type));
+}
+
+
+// As above, for a parameter of the type `type`.
+pragma(inline, true)
+private Nullable!(DeclaredFunction.Parameter) parameterOf(
+    in Scope scope_,
+    in NodeIndex node,
+    in Nullable!Type type,
+) @safe @nogc nothrow pure {
     if (type.isNull || type.get.isAny(BasicType.void_))
         return Nullable!(DeclaredFunction.Parameter).init;
     DeclaredFunction.Parameter parameter = {
         type: type.get,
         slot: scope_.node(node).memberSlot,
-        default_: parts.default_,
+        node: node,
+        default_: scope_.parts!ParameterParts(node).default_,
     };
     return parameter.nullable;
 }
@@ -857,6 +896,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.lifetimes: begin, leave, StoredValue;
     import snakebite.frontends.rules.jumps: endJumps;
+    import snakebite.frontends.rules.parametertypes: bindSequences;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.native.value: TypeFacts;
 
@@ -880,6 +920,13 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     reading.firstOwn = elaboration.locals.next;
     foreach (parameter; elaboration.parametersOf(function_))
         bindParameter(*elaboration, reading.source, parameter);
+    if (function_.hasSequence)
+        bindSequences(
+            *elaboration,
+            reading.source,
+            template_,
+            LocalIndex(reading.firstOwn.value + function_.hasThis),
+        );
 
     const start = reading.source.template_(template_).calledWith;
     scope(exit) {
@@ -958,10 +1005,8 @@ private auto scopeParameters(Reading)(
 ) {
     import snakebite.frontends.rules.layouts: hasPointers;
     import std.algorithm.iteration: filter, map;
-    import std.range: zip;
     import std.typecons: tuple;
 
-    const index = reading.elaboration.instance(function_.instance).template_;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     // `auto`: it is only to read.
@@ -969,11 +1014,10 @@ private auto scopeParameters(Reading)(
     // `this` has no node in the text.
     const numHidden = function_.hasThis;
     return elaboration.parametersOf(function_)[numHidden .. $]
-        .zip(source.calledWith(index))
         .map!(each => tuple!("parameter", "node", "storage")(
-            each[0],
-            each[1],
-            source.storageOf(each[1]),
+            each,
+            each.node,
+            source.storageOf(each.node),
         ))
         .filter!(each => (each.storage.isScope || each.storage.isIn)
             && hasPointers(*elaboration, each.parameter.type));
@@ -1093,16 +1137,12 @@ private void beginOut(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.statements: initialOf;
-    import std.range: lockstep;
 
-    const template_ =
-        reading.elaboration.instance(function_.instance).template_;
     // `this` has no node in the text.
     const parameters =
         reading.elaboration.parametersOf(function_)[function_.hasThis .. $];
-    foreach (parameter, node;
-            parameters.lockstep(reading.source.calledWith(template_))) {
-        if (!reading.source.storageOf(node).isOut)
+    foreach (parameter; parameters) {
+        if (!reading.source.storageOf(parameter.node).isOut)
             continue;
         reading.store(
             initialOf(reading, parameter.type),
@@ -1143,6 +1183,8 @@ private void bindParameter(Lookup)(
     auto local = Local(parameter.type, placeOf(parameter), parameter.isRef);
     const thisSlot = elaboration.templateOf(scope_.instance).thisSlot;
     local.isThis = parameter.isRef && parameter.slot == thisSlot;
+    local.isOut =
+        !parameter.node.isNone && scope_.storageOf(parameter.node).isOut;
     elaboration.addLocal(scope_, parameter.slot, local);
 }
 

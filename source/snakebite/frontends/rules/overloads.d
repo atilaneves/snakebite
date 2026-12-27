@@ -446,6 +446,11 @@ private Match asSpecialFunction(Lookup)(
     const index = elaboration.instance(function_).template_;
     const own = &from.template_(index);
     const taker = &to.template_(elaboration.instance(other).template_);
+    if (own.isVariadic || taker.isVariadic)
+        to.notImplementedAt(
+            to.positionOf(taker.calledWith),
+            "the order of two functions one of which takes a sequence",
+        );
     if (!own.thisSlot.isNone && !taker.thisSlot.isNone) {
         const ownThis = own.attributes.qualifiers;
         const otherThis = taker.attributes.qualifiers;
@@ -547,6 +552,7 @@ private Nullable!Matches matched(Lookup)(
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.compiletime: staticCondition;
+    import std.range.primitives: empty;
 
     const scope_ = elaboration.scopeOf(instance);
     const index = elaboration.instance(instance).template_;
@@ -556,7 +562,8 @@ private Nullable!Matches matched(Lookup)(
         return Matches.none.nullable;
 
     // How many parameters of the template the call cannot give a meaning.
-    const numGiven = infersArguments(elaboration, instance, arguments)
+    const infers = infersArguments(elaboration, instance, arguments);
+    const numGiven = infers
         ? numArguments
         : template_.numParameters;
 
@@ -576,7 +583,9 @@ private Nullable!Matches matched(Lookup)(
                 elaboration.meaningIn(scope_, use.slot) != Meaning.open;
             const rest = elaboration.heldFrom(arguments.first)
                 [min(place, numArguments) .. numArguments];
-            if (!isKnown)
+            // The arguments of the call can give an empty one its items.
+            const isOpen = infers && rest.empty;
+            if (!isKnown && !isOpen)
                 elaboration
                     .bind(scope_, use.slot, elaboration.ofSequence(rest));
             const isWorse = !arguments.numCalled.isNull
@@ -675,12 +684,17 @@ package bool hasAllArguments(Lookup)(
     if (templates.save.count != 1)
         return false;
     const index = templates.front;
-    const lacksArgument = scope_
-        .parametersOf(index)
-        .drop(numArguments)
-        .any!(node => scope_.isAbsent(
-            scope_.parts!TemplateParameterParts(node).default_,
-        ));
+    const template_ = &scope_.template_(index);
+    // dmd looks at the call of a variadic template also when each other
+    // parameter has an argument.
+    const lacksArgument = template_.isVariadic
+        ? template_.numParameters != 1
+        : scope_
+            .parametersOf(index)
+            .drop(numArguments)
+            .any!(node => scope_.isAbsent(
+                scope_.parts!TemplateParameterParts(node).default_,
+            ));
     return !lacksArgument && !scope_
         .calledWith(index)
         .any!(node => scope_.node(node).passedAs.isAuto);
@@ -711,7 +725,8 @@ private Nullable!Matches matchedCall(Lookup)(
     import snakebite.frontends.syntax.representation:
         ParameterParts, Qualifiers, Template, TemplateParameterParts;
     import snakebite.frontends.syntax.restored: setUntilEnd;
-    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.parametertypes:
+        bindSequences, ParameterTypes, parameterTypesAt;
 
     const scope_ = parameters.scope_;
     const template_ = scope_.template_(index);
@@ -744,11 +759,61 @@ private Nullable!Matches matchedCall(Lookup)(
                 "the choice of a variadic function",
             );
         uint numDone;
-        foreach (node; scope_.calledWith(index)) {
-            const number = numDone++;
+        uint numRead;
+        // `auto`: it loses the nodes that are done.
+        auto nodes = scope_.calledWith(index);
+        while (!nodes.empty) {
+            const node = nodes.front;
+            nodes.popFront;
+            ++numRead;
             const parts = scope_.parts!ParameterParts(node);
-            if (template_.isVariadic)
-                checkOneParameter(elaboration, scope_, parts.type);
+            const isOfSequence = template_.isVariadic
+                && isSequence(parameters, parts.type);
+            // dmd takes no such function for a call.
+            const isTyped =
+                template_.extraArguments != Template.ExtraArguments.none;
+            if (isOfSequence && isTyped)
+                return Matches.none.nullable;
+            const isOpen = isOfSequence
+                && parameters.areOpenIn(elaboration, parts.type);
+            const isKnownFromCall = isOfSequence && !isOpen
+                && parameters.areInFrom(firstDeduced, parts.type);
+            if (isKnownFromCall)
+                scope_.notImplemented(
+                    parts.type,
+                    "a sequence as the type of two parameters",
+                );
+            if (isOpen) {
+                const numRest = numNeeded(
+                    elaboration,
+                    parameters,
+                    firstDeduced,
+                    nodes.save,
+                );
+                if (numRest.isNull)
+                    return matchedBefore(
+                        elaboration,
+                        parameters,
+                        index,
+                        arguments,
+                        numGiven,
+                        numDone,
+                    );
+                if (numCalled < numDone + numRest.get)
+                    return Matches.none.nullable;
+                const end = numCalled - numRest.get;
+                deduceSequence(
+                    elaboration,
+                    parameters,
+                    node,
+                    arguments,
+                    numDone,
+                    end,
+                );
+                numDone = end;
+                isDeduced = true;
+                continue;
+            }
             if (hasOpen)
                 checkNoMixin(scope_, parts.type);
             // The argument goes to the type when the arguments of the template
@@ -759,79 +824,96 @@ private Nullable!Matches matchedCall(Lookup)(
             // deduced, dmd reads the types of one function with its instance.
             const isRead = isGiven && (isDeduced || hasOpen
                 || !parameters.areIn(parts.type));
-            if (isRead && typeAt(elaboration, scope_, parts.type).isNull)
+            const types = isRead
+                ? parameterTypesAt(elaboration, scope_, parts.type)
+                : ParameterTypes.unread;
+            if (types.isInvalid)
                 return matchedBefore(
                     elaboration,
                     parameters,
                     index,
                     arguments,
                     numGiven,
-                    number,
+                    numDone,
                 );
             if (!isGiven && !parameters.areSeenIn(firstDeduced, parts.type))
                 scope_.notImplemented(
                     parts.type,
                     "a type with a parameter that has no meaning yet",
                 );
-            if (number >= numCalled) {
-                if (scope_.isAbsent(parts.default_)) {
-                    // `T[] a...` can get no argument.
-                    const takesRest = template_.extraArguments
-                            == Template.ExtraArguments.typed
-                        && numDone == template_.numCalledWith;
-                    if (takesRest)
+            // A constant is no type of a parameter.
+            if (isOfSequence && !types.areTypes(elaboration))
+                return Matches.none.nullable;
+            foreach (item; 0 .. types.length) {
+                const number = numDone++;
+                if (number >= numCalled) {
+                    if (types.isSequence && !scope_.isAbsent(parts.default_))
                         scope_.notImplemented(
                             node,
-                            "a call of a variadic function with nothing for "
-                                ~ "the last parameter",
+                            "a default argument of a sequence of parameters",
                         );
-                    return Matches.none.nullable;
+                    if (scope_.isAbsent(parts.default_)) {
+                        // `T[] a...` can get no argument.
+                        const takesRest = template_.extraArguments
+                                == Template.ExtraArguments.typed
+                            && numRead == template_.numCalledWith;
+                        if (takesRest)
+                            scope_.notImplemented(
+                                node,
+                                "a call of a variadic function with nothing "
+                                    ~ "for the last parameter",
+                            );
+                        return Matches.none.nullable;
+                    }
+                    hasDefault = true;
+                    continue;
                 }
-                hasDefault = true;
-                continue;
-            }
-            const argument = arguments.calledAt(elaboration, number);
-            const passedAs = scope_.node(node).passedAs;
-            const isRef = passedAs.isRefFor(argument.hasAddress);
-            isDeduced |= passedAs.isAuto;
-            const isOut = scope_.storageOf(node).isOut;
-            enum fixed =
-                Qualifiers.const_ | Qualifiers.immutable_ | Qualifiers.inout_;
-            const isRefused = isRef && (!argument.hasAddress
-                || (isOut && (argument.type.qualifiers & fixed)));
-            if (isGiven && isRefused)
-                return typeAt(elaboration, scope_, parts.type).isNull
-                    ? Nullable!Matches.init
-                    : Matches.none.nullable;
-            if (isGiven)
-                continue;
-            const isRefOnly = isRef && !isOut;
-            if (!isRefOnly && isAlias(parameters, parts.type))
-                return Matches.none.nullable;
-            const hasKnown = parameters.areKnownIn(elaboration, parts.type);
-            const match = deducedArgument(
-                elaboration,
-                parameters,
-                parts.type,
-                argument.type,
-                isRef,
-            );
-            if (match == Match.none && hasKnown && !isRefused)
-                scope_.notImplemented(
+                const argument = arguments.calledAt(elaboration, number);
+                const passedAs = scope_.node(node).passedAs;
+                const isRef = passedAs.isRefFor(argument.hasAddress);
+                isDeduced |= passedAs.isAuto;
+                const isOut = scope_.storageOf(node).isOut;
+                enum fixed = Qualifiers.const_ | Qualifiers.immutable_
+                    | Qualifiers.inout_;
+                const isRefused = isRef && (!argument.hasAddress
+                    || (isOut && (argument.type.qualifiers & fixed)));
+                if (isGiven && isRefused)
+                    return parameterTypesAt(elaboration, scope_, parts.type)
+                        .isInvalid
+                        ? Nullable!Matches.init
+                        : Matches.none.nullable;
+                if (isGiven)
+                    continue;
+                const isRefOnly = isRef && !isOut;
+                if (!isRefOnly && isAlias(parameters, parts.type))
+                    return Matches.none.nullable;
+                const hasKnown = parameters.areKnownIn(elaboration, parts.type);
+                const match = deducedArgument(
+                    elaboration,
+                    parameters,
                     parts.type,
-                    "a parameter of a template that gets two types",
+                    argument.type,
+                    isRef,
                 );
-            // dmd can refuse the program for it, also when another one matches.
-            const isFixedOut = isOut && !isRefused && hasOthers
-                && (withoutQualifiers(scope_, parts.type).qualifiers & fixed);
-            if (isFixedOut)
-                scope_.notImplemented(node, choiceWithOut);
-            // dmd reads the type before it looks at the argument.
-            if (match == Match.none || isRefused)
-                return Matches.none.nullable;
-            result.ofPattern = min(result.ofPattern, match);
+                if (match == Match.none && hasKnown && !isRefused)
+                    scope_.notImplemented(
+                        parts.type,
+                        "a parameter of a template that gets two types",
+                    );
+                // dmd can refuse the program for it, also when another one
+                // matches.
+                const ofPattern = withoutQualifiers(scope_, parts.type);
+                const isFixedOut = isOut && !isRefused && hasOthers
+                    && (ofPattern.qualifiers & fixed);
+                if (isFixedOut)
+                    scope_.notImplemented(node, choiceWithOut);
+                // dmd reads the type before it looks at the argument.
+                if (match == Match.none || isRefused)
+                    return Matches.none.nullable;
+                result.ofPattern = min(result.ofPattern, match);
+            }
         }
-        if (numCalled > template_.numCalledWith && !isVariadic)
+        if (numCalled > numDone && !isVariadic)
             return Matches.none.nullable;
     }
     uint place;
@@ -868,6 +950,11 @@ private Nullable!Matches matchedCall(Lookup)(
             isDeduced = true;
             continue;
         }
+        if (use.kind == ParameterUse.Kind.sequence) {
+            // Nothing in the call gives it an item.
+            elaboration.bind(scope_, use.slot, elaboration.ofSequence(null));
+            continue;
+        }
         const default_ = scope_.parts!TemplateParameterParts(node).default_;
         // A default argument of the function can give it a meaning.
         if (hasDefault && scope_.isAbsent(default_))
@@ -892,69 +979,87 @@ private Nullable!Matches matchedCall(Lookup)(
         isDeduced ? elaboration.nesting : elaboration.nesting.inBlock,
     );
     uint numDone;
+    const firstLocal = elaboration.locals.next;
+    bool hasSequence;
     foreach (node; scope_.calledWith(index)) {
         const parts = scope_.parts!ParameterParts(node);
-        const type = typeAt(elaboration, scope_, parts.type);
-        if (type.isNull) {
-            // dmd reads the types when it knows what each parameter of the
-            // template means (`doHeaderInstantiation`). An error in one is an
-            // error of the call, also when another function matches. With no
-            // call, dmd reads them only for the function that it chooses.
-            if (hasOthers && arguments.numCalled.isNull)
-                scope_.notImplemented(
-                    node,
-                    "the choice of a function with a type that is not valid",
+        const types = parameterTypesAt(elaboration, scope_, parts.type);
+        hasSequence |= types.isSequence;
+        foreach (item; 0 .. types.length) {
+            const type = types.at(elaboration, item);
+            if (type.isNull) {
+                // dmd reads the types when it knows what each parameter of
+                // the template means (`doHeaderInstantiation`). An error in one
+                // is an error of the call, also when another function matches.
+                // With no call, dmd reads them only for the function that it
+                // chooses.
+                if (hasOthers && arguments.numCalled.isNull)
+                    scope_.notImplemented(
+                        node,
+                        "the choice of a function with an invalid type",
+                    );
+                return matchedBefore(
+                    elaboration,
+                    parameters,
+                    index,
+                    arguments,
+                    numGiven,
+                    arguments.numCalled.get(0),
                 );
-            return matchedBefore(
-                elaboration,
-                parameters,
-                index,
-                arguments,
-                numGiven,
-                arguments.numCalled.get(0),
-            );
-        }
-        const number = numDone++;
-        const passedAs = scope_.node(node).passedAs;
-        // dmd can refuse the program for it, also when another one matches.
-        const isUnknown = hasOthers && scope_.storageOf(node).isOut
-            && template_.form == Template.Form.functionTemplate
-            && !canBeOut(elaboration, type.get);
-        if (isUnknown)
-            scope_.notImplemented(node, choiceWithOut);
-        const isGiven = number < arguments.numCalled.get(0);
-        const isRef = passedAs.isRefFor(
-            isGiven && arguments.calledAt(elaboration, number).hasAddress,
-        );
-        // With one function, a conversion with no answer is an error of the
-        // call and not of the choice.
-        if (isGiven && hasOthers) {
-            const argument = arguments.calledAt(elaboration, number);
-            const from = argument.type;
-            const match =
-                matchOfCalled(elaboration, argument, type.get, isRef);
-            // The enum that dmd finds in an argument can match in each way.
-            if (match.isNull && (isRef || !argument.enum_.isNone))
-                scope_.notImplemented(node, dependsOnValue);
-            const known =
-                match.get(matchIfItFits(elaboration, from, type.get));
-            result.ofCall = min(result.ofCall, known);
-            result.isRefused |= known == Match.none;
-            result.dependsOnText |= known == Match.qualifies
-                && !argument.hasAddress && isText(elaboration, from)
-                && from.unqualified == type.get.unqualified;
-            if (!parameters.areInFrom(firstDeduced, parts.type)) {
-                const pattern = template_.form == Template.Form.functionTemplate
-                    ? matchOfPattern(elaboration, from, type.get)
-                    : known;
-                if (pattern == Match.none)
-                    return Matches.none.nullable;
-                result.ofPattern = min(result.ofPattern, pattern);
             }
+            const number = numDone++;
+            const passedAs = scope_.node(node).passedAs;
+            // dmd can refuse the program for it, also when another one matches.
+            const isUnknown = hasOthers && scope_.storageOf(node).isOut
+                && template_.form == Template.Form.functionTemplate
+                && !canBeOut(elaboration, type.get);
+            if (isUnknown)
+                scope_.notImplemented(node, choiceWithOut);
+            const isGiven = number < arguments.numCalled.get(0);
+            const isRef = passedAs.isRefFor(
+                isGiven && arguments.calledAt(elaboration, number).hasAddress,
+            );
+            // With one function, a conversion with no answer is an error of the
+            // call and not of the choice.
+            if (isGiven && hasOthers) {
+                const argument = arguments.calledAt(elaboration, number);
+                const from = argument.type;
+                const match =
+                    matchOfCalled(elaboration, argument, type.get, isRef);
+                // The enum that dmd finds in an argument can match in each way.
+                if (match.isNull && (isRef || !argument.enum_.isNone))
+                    scope_.notImplemented(node, dependsOnValue);
+                const known =
+                    match.get(matchIfItFits(elaboration, from, type.get));
+                result.ofCall = min(result.ofCall, known);
+                result.isRefused |= known == Match.none;
+                result.dependsOnText |= known == Match.qualifies
+                    && !argument.hasAddress && isText(elaboration, from)
+                    && from.unqualified == type.get.unqualified;
+                // dmd compares such a type only to see if the function matches.
+                if (types.isSequence) {
+                    const isOwn = isSequence(parameters, parts.type);
+                    if (known == Match.none && !isOwn)
+                        return Matches.none.nullable;
+                } else if (!parameters.areInFrom(firstDeduced, parts.type)) {
+                    const isTemplate =
+                        template_.form == Template.Form.functionTemplate;
+                    const pattern = isTemplate
+                        ? matchOfPattern(elaboration, from, type.get)
+                        : known;
+                    if (pattern == Match.none)
+                        return Matches.none.nullable;
+                    result.ofPattern = min(result.ofPattern, pattern);
+                }
+            }
+            // `auto`: it gets what the parameter is.
+            auto local = Local(type.get, /*place*/ 0, isRef);
+            local.isOut = scope_.storageOf(node).isOut;
+            elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
         }
-        const local = Local(type.get, /*place*/ 0, isRef);
-        elaboration.addLocal(scope_, scope_.node(node).memberSlot, local);
     }
+    if (hasSequence)
+        bindSequences(elaboration, scope_, index, firstLocal);
     // dmd compares two function templates without the default arguments of
     // their functions (`doHeaderInstantiation` in `templatesem.d`), so the call
     // then has too few arguments.
@@ -1077,7 +1182,7 @@ private Nullable!Matches matchedBefore(Lookup)(
     in uint numRead,
 ) {
     import snakebite.frontends.rules.calls: matchOf;
-    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const scope_ = parameters.scope_;
@@ -1090,29 +1195,31 @@ private Nullable!Matches matchedBefore(Lookup)(
     const numCompared = min(numRead, arguments.numCalled.get(0));
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
-        const number = numDone++;
-        if (number >= numCompared)
+        if (numDone >= numCompared)
             break;
-        const parts = scope_.parts!ParameterParts(node);
-        if (parameters.areInFrom(firstDeduced, parts.type))
+        const typeNode = scope_.parts!ParameterParts(node).type;
+        if (parameters.areInFrom(firstDeduced, typeNode)) {
+            numDone += numDeduced(elaboration, parameters, typeNode);
             continue;
-        const type = typeAt(elaboration, scope_, parts.type);
-        if (type.isNull)
-            break;
-        const argument = arguments.calledAt(elaboration, number);
-        const match = matchOf(
-            elaboration,
-            argument.type,
-            type.get,
-            scope_.node(node).passedAs.isRefFor(argument.hasAddress),
-        );
-        if (match.isNull)
-            scope_.notImplemented(
-                node,
-                dependsOnValue,
+        }
+        const types = parameterTypesAt(elaboration, scope_, typeNode);
+        foreach (item; 0 .. types.length) {
+            const number = numDone++;
+            const type = types.at(elaboration, item);
+            if (type.isNull || number >= numCompared)
+                return Nullable!Matches.init;
+            const argument = arguments.calledAt(elaboration, number);
+            const match = matchOf(
+                elaboration,
+                argument.type,
+                type.get,
+                scope_.node(node).passedAs.isRefFor(argument.hasAddress),
             );
-        if (match.get == Match.none)
-            return Matches.none.nullable;
+            if (match.isNull)
+                scope_.notImplemented(node, dependsOnValue);
+            if (match.get == Match.none)
+                return Matches.none.nullable;
+        }
     }
     return Nullable!Matches.init;
 }
@@ -1130,6 +1237,7 @@ private Match matchedDefaults(Lookup)(
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.deduction: deducedArgument, isAlias;
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
     import snakebite.frontends.syntax.representation: ParameterParts;
 
     const scope_ = parameters.scope_;
@@ -1137,10 +1245,13 @@ private Match matchedDefaults(Lookup)(
     auto result = Match.exact;
     uint numDone;
     foreach (node; scope_.calledWith(index)) {
-        if (numDone++ < arguments.numCalled.get(0))
-            continue;
         const parts = scope_.parts!ParameterParts(node);
-        if (!parameters.areOpenIn(elaboration, parts.type))
+        const isOpen = parameters.areOpenIn(elaboration, parts.type);
+        const number = numDone;
+        numDone += isOpen
+            ? 1
+            : parameterTypesAt(elaboration, scope_, parts.type).length;
+        if (number < arguments.numCalled.get(0) || !isOpen)
             continue;
         if (parameters.areKnownIn(elaboration, parts.type))
             scope_.notImplemented(
@@ -1178,21 +1289,104 @@ private Match matchedDefaults(Lookup)(
 }
 
 
-// Stops when the type at `node` of a parameter of a function is a sequence: D
-// then has a parameter for each item.
-private void checkOneParameter(Lookup)(
+// Whether the type at `node` of a parameter of a function is the parameter of
+// the template that takes a sequence: D then has a parameter for each item.
+private bool isSequence(in Parameters parameters, in NodeIndex node) @safe {
+    import snakebite.frontends.rules.deduction:
+        isLastSequence, withoutQualifiers;
+
+    const type = withoutQualifiers(parameters.scope_, node).node;
+    if (!isLastSequence(parameters, type))
+        return false;
+    if (type != node)
+        parameters.scope_.notImplemented(
+            node,
+            "a sequence with qualifiers as the type of a parameter",
+        );
+    return true;
+}
+
+
+// How many parameters the type at `node` of a parameter gives, which a call
+// deduces.
+private uint numDeduced(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
+    in Parameters parameters,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.deduction: withoutQualifiers;
+    const scope_ = parameters.scope_;
+    const item = scope_.node(node);
+    if (item.kind != Node.Kind.slot)
+        return 1;
+    const meaning = elaboration.meaningIn(scope_, item.slotUse.slot);
+    return meaning.isSequence
+        ? cast(uint) elaboration.itemsOf(meaning).length
+        : 1;
+}
 
-    const type = withoutQualifiers(scope_, node).node;
-    const item = scope_.node(type);
-    const isSequence = item.kind == Node.Kind.slot && item.slotUse.depth == 0
-        && elaboration.meaningIn(scope_, item.slotUse.slot).isSequence;
-    if (isSequence)
-        scope_.notImplemented(type, "a sequence as the type of a parameter");
+
+// How many arguments the parameters at `nodes`, which come after one that takes
+// a sequence, need: those up to the first one with a default argument. A call
+// deduces the slots from `firstDeduced` on. Null when a type is not valid.
+private Nullable!uint numNeeded(Nodes, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in MemberSlot firstDeduced,
+    Nodes nodes,
+) {
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const scope_ = parameters.scope_;
+    uint result;
+    foreach (node; nodes) {
+        const parts = scope_.parts!ParameterParts(node);
+        if (!scope_.isAbsent(parts.default_))
+            break;
+        if (parameters.areInFrom(firstDeduced, parts.type)) {
+            ++result;
+            continue;
+        }
+        const types = parameterTypesAt(elaboration, scope_, parts.type);
+        if (types.isInvalid)
+            return Nullable!uint.init;
+        result += types.length;
+    }
+    return result.nullable;
+}
+
+
+// The arguments of the call from `first` to `end` give the sequence that is the
+// type of the parameter at `node` its items.
+private void deduceSequence(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Parameters parameters,
+    in NodeIndex node,
+    in Arguments arguments,
+    in uint first,
+    in uint end,
+) {
+    import snakebite.frontends.rules.deduction: ofCopy;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+
+    const scope_ = parameters.scope_;
+    const passedAs = scope_.node(node).passedAs;
+    const isOut = scope_.storageOf(node).isOut;
+    const type = scope_.parts!ParameterParts(node).type;
+    scope held = elaboration.startHolding;
+    foreach (number; first .. end) {
+        const argument = arguments.calledAt(elaboration, number);
+        const isPlace = !isOut && passedAs.isRefFor(argument.hasAddress);
+        const own = isPlace
+            ? argument.type
+            : ofCopy(elaboration, argument.type, scope_.node(type).kind);
+        elaboration.hold(Meaning(own));
+    }
+    elaboration.bind(
+        scope_,
+        scope_.node(type).slotUse.slot,
+        elaboration.ofSequence(elaboration.heldFrom(held.first)),
+    );
 }
 
 
@@ -1211,22 +1405,33 @@ package AutoRefs autoRefsOf(Lookup)(
     in InstanceIndex chosen,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
+    import snakebite.frontends.syntax.representation: ParameterParts;
+    import std.algorithm.searching: any;
+
     const scope_ = elaboration.scopeOf(chosen);
-    const index = elaboration.instance(chosen).template_;
+    // `auto`: a range is no `const`.
+    auto nodes = scope_.calledWith(elaboration.instance(chosen).template_);
     AutoRefs result;
+    if (!nodes.save.any!(node => scope_.node(node).passedAs.isAuto))
+        return result;
     uint numDone;
-    foreach (node; scope_.calledWith(index)) {
-        const number = numDone++;
-        if (number == arguments.numCalled.get(0))
-            break;
-        if (!scope_.node(node).passedAs.isAuto)
-            continue;
-        result.hasAny = true;
-        if (!arguments.calledAt(elaboration, number).hasAddress)
-            continue;
-        if (number >= Arguments.maxNumAny)
-            scope_.notImplemented(node, "so many `auto ref` parameters");
-        result.refs |= 1UL << number;
+    foreach (node; nodes) {
+        const type = scope_.parts!ParameterParts(node).type;
+        const types = parameterTypesAt(elaboration, scope_, type);
+        foreach (item; 0 .. types.length) {
+            const number = numDone++;
+            if (number == arguments.numCalled.get(0))
+                return result;
+            if (!scope_.node(node).passedAs.isAuto)
+                continue;
+            result.hasAny = true;
+            if (!arguments.calledAt(elaboration, number).hasAddress)
+                continue;
+            if (number >= Arguments.maxNumAny)
+                scope_.notImplemented(node, "so many `auto ref` parameters");
+            result.refs |= 1UL << number;
+        }
     }
     return result;
 }

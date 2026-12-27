@@ -490,16 +490,12 @@ private struct Mangler(Lookup) {
         // `this` has no node in the text.
         const parameters =
             _elaboration.parametersOf(function_)[function_.hasThis .. $];
-        uint numDone;
         const isTyped =
             template_.extraArguments == Template.ExtraArguments.typed;
-        foreach (node; scope_.calledWith(
-            _elaboration.instance(function_.instance).template_,
-        )) {
-            const parameter = parameters[numDone++];
+        foreach (i, parameter; parameters) {
             // `auto`: it loses what D does not count.
-            auto storage = scope_.storageOf(node);
-            const isLast = numDone == template_.numCalledWith;
+            auto storage = scope_.storageOf(parameter.node);
+            const isLast = i + 1 == parameters.length;
             const isOnStack = isTyped && isLast
                 && _elaboration.kindOf(parameter.type)
                     == TypeTable.Kind.dynamicArray;

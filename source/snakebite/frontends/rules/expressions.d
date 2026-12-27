@@ -776,6 +776,12 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
         return castToSlice(reading, value, type.get, node);
+    const kind = reading.elaboration.kindOf(value.type);
+    const isArray = kind == TypeTable.Kind.dynamicArray
+        || kind == TypeTable.Kind.staticArray;
+    if (isArray && reading.elaboration.kindOf(type.get)
+            == TypeTable.Kind.pointer)
+        return elementsAsPointer(reading, value, type.get, node);
     const basic = type.get.basicOfValues;
     if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
@@ -821,6 +827,27 @@ private void addPointerCast(Reading)(
     if (canHaveAddress && !target.isAny(BasicType.void_)
             && !hasPointers(*elaboration, target))
         reading.addComparison(node, /*isOfText*/ true);
+}
+
+
+// The cast of `array`, a slice or a static array, to the pointer `type` at
+// `node`.
+private Value elementsAsPointer(Reading)(
+    ref Reading reading,
+    in Value array,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: pointerToElements;
+
+    if (array.isConstant)
+        reading.notImplemented(node, "a cast of a constant to a pointer");
+    if (!reading.elaboration.nextOf(type).isAny(BasicType.void_))
+        reading.findings.safe = Finding.broken;
+    const pointer = pointerToElements(reading, array, node);
+    addPointerCast(reading, pointer.type, type, node);
+    stopNext(reading, node, StoppedOperation.pointerCast);
+    return pointer.reinterpreted(type);
 }
 
 
