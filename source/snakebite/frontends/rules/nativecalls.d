@@ -510,7 +510,7 @@ imported!"snakebite.native.signature".Shape shapeOf(Lookup)(
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.native.signature: Shape;
 
-    const class_ = parameter.isRef
+    const class_ = parameter.hasAddress
         ? Shape.Class.integer
         : NativeType!Lookup(&elaboration, scope_.instance, parameter.type)
             .kind

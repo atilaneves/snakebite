@@ -3,14 +3,15 @@ module snakebite.backends.interpreter.scout;
 
 private:
 
-import snakebite.frontend.ast: AddAssignExp, AddExp, AssignExp, CallExp,
-    CastExp, ClassDeclaration, ClassReferenceExp, CmpExp, Declaration,
+import snakebite.frontend.ast: AddAssignExp, AddExp, AssertExp, AssignExp,
+    CallExp, CastExp, ClassDeclaration, ClassReferenceExp, CmpExp, Declaration,
     DeclarationExp, DelegateExp, DeleteExp, DotVarExp, EqualExp, Expression,
     ExpStatement, FuncDeclaration, FuncExp, GotoCaseStatement,
-    GotoDefaultStatement, GotoStatement, IndexExp, MinAssignExp, MinExp, NewExp,
-    nextOf, PostExp, SemanticTimeTransitiveVisitor, SliceExp, Statement,
-    StringExp, StructLiteralExp, SymOffExp, ThisExp, TryCatchStatement,
-    TryFinallyStatement, TypeidExp, VarDeclaration, VarExp, WithStatement;
+    GotoDefaultStatement, GotoStatement, IndexExp, LogicalExp, MinAssignExp,
+    MinExp, NewExp, nextOf, PostExp, SemanticTimeTransitiveVisitor, SliceExp,
+    Statement, StringExp, StructLiteralExp, SymOffExp, ThisExp, ThrowExp,
+    TryCatchStatement, TryFinallyStatement, TypeidExp, VarDeclaration, VarExp,
+    WithStatement;
 import snakebite.frontend.typefacts: baseType;
 import snakebite.language.control.transfer: ScopePaths;
 import snakebite.language.layout.lowered: LoweredExpressionTypes;
@@ -68,6 +69,11 @@ package extern(C++) final class BodyScout: SemanticTimeTransitiveVisitor {
     private Preparation _preparation;
     private PreparedFacts* _facts;
     package ScopePaths* scopePaths;
+    package FuncDeclaration function_;
+    // Whether the walk is inside an expression, and whether that expression
+    // declares a value with a destructor.
+    private bool _isInExpression;
+    private bool _hasDestructor;
 
     package extern(D) this(PreparedFacts* facts, Preparation preparation) {
         _facts = facts;
@@ -79,6 +85,10 @@ package extern(C++) final class BodyScout: SemanticTimeTransitiveVisitor {
     // or an aggregate declared there has its own body, which a call or a
     // reference walks when it is prepared.
     override void visit(DeclarationExp expression) {
+        fullExpression(expression, { walk(expression); });
+    }
+
+    private extern(D) void walk(DeclarationExp expression) {
         if (expression.type !is null)
             _facts.prepareType(expression.type);
         auto variable = expression.declaration.isVarDeclaration;
@@ -91,8 +101,31 @@ package extern(C++) final class BodyScout: SemanticTimeTransitiveVisitor {
         if (variable._init !is null)
             if (auto initializer = variable._init.isExpInitializer)
                 initializer.exp.accept(this);
-        if (variable.edtor !is null)
+        if (variable.edtor !is null) {
+            _hasDestructor = true;
             variable.edtor.accept(this);
+        }
+    }
+
+    // An expression that is not part of another one is a full expression.
+    // Execution asks what an exception in it destroys.
+    private extern(D) void fullExpression(
+        Expression expression,
+        scope void delegate() walk,
+    ) {
+        if (_isInExpression)
+            return walk();
+
+        _isInExpression = true;
+        _hasDestructor = false;
+        scope(exit) _isInExpression = false;
+        walk();
+        prepareEnds(expression);
+    }
+
+    private extern(D) void prepareEnds(Expression root) {
+        if (_hasDestructor)
+            _facts.prepareTemporaryEnds(function_, root);
     }
 
     // The transitive visitor walks the declaration of an `ExpStatement`
@@ -130,24 +163,45 @@ package extern(C++) final class BodyScout: SemanticTimeTransitiveVisitor {
 
     static foreach (Node; ExpressionNodes!()) {
         static if (!is(Node == DeclarationExp) && !is(Node == FuncExp)
-                && !is(Node == ClassReferenceExp))
-        override void visit(Node expression) {
-            super.visit(expression);
-            if (expression.type !is null)
-                _facts.prepareType(expression.type);
-            handle(expression);
-            static if (staticIndexOf!(Node, LoweredExpressionTypes) >= 0) {
-                if (expression.lowering !is null)
-                    expression.lowering.accept(this);
+                && !is(Node == ClassReferenceExp)) {
+            override void visit(Node expression) {
+                fullExpression(expression, { walk(expression); });
             }
-            static if (is(Node == NewExp)) {
-                if (expression.argprefix !is null)
-                    expression.argprefix.accept(this);
+
+            private extern(D) void walk(Node expression) {
+                super.visit(expression);
+                if (expression.type !is null)
+                    _facts.prepareType(expression.type);
+                handle(expression);
+                static if (staticIndexOf!(Node, LoweredExpressionTypes) >= 0) {
+                    if (expression.lowering !is null)
+                        expression.lowering.accept(this);
+                }
+                static if (is(Node == NewExp)) {
+                    if (expression.argprefix !is null)
+                        expression.argprefix.accept(this);
+                }
             }
         }
     }
 
     private extern(D) void handle(Expression) {
+    }
+
+    // The operands that are full expressions inside another one: see
+    // `FullExpressionEnd.endsWithin` of
+    // `snakebite.language.traversal.expressionend`.
+    private extern(D) void handle(LogicalExp expression) {
+        prepareEnds(expression.e2);
+    }
+
+    private extern(D) void handle(ThrowExp expression) {
+        prepareEnds(expression.e1);
+    }
+
+    private extern(D) void handle(AssertExp expression) {
+        if (expression.msg !is null)
+            prepareEnds(expression.msg);
     }
 
     // The name of a function in a call is the call's own `f`, so only a

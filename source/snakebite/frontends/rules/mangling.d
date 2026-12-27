@@ -480,7 +480,7 @@ private struct Mangler(Lookup) {
         const givesThis = isConstructor(*_elaboration, function_);
         const result = givesThis
             ? _elaboration.qualified(
-                _elaboration.parametersOf(function_)[0].type,
+                _elaboration.thisParameterOf(function_).type,
                 Qualifiers.none,
             )
             : function_.returnType;
@@ -546,8 +546,7 @@ private struct Mangler(Lookup) {
             output.put("Ni");
         // `scope` says nothing of a value that refers to nothing.
         const isScope = attributes.isScope && (!function_.hasThis
-            || hasPointers(_elaboration
-                .parametersOf(function_)[0].type));
+            || hasPointers(_elaboration.thisParameterOf(function_).type));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn

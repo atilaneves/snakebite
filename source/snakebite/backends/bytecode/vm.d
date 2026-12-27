@@ -589,6 +589,11 @@ public struct CallSite {
     @plain package bool hasContext;
     @plain package size_t cleanupStartIndex = size_t.max;
     @plain package size_t cleanupEndIndex = size_t.max;
+    // Whether an exception runs the cleanup of a temporary: see
+    // `snakebite.language.control.unwinding.endsTemporaries`.
+    @plain package bool cleansOnThrow;
+    // The number in the function of the full expression that has the temporary.
+    @plain package size_t expression;
     @setBy("bindInstructionReferences") package const(void)* cleanupStart;
     @setBy("bindInstructionReferences") package const(void)* cleanupEnd;
 
@@ -1231,8 +1236,9 @@ public struct Function {
 // themselves and they have no `Reloc`.
 // `known` is the target of one of the words, for a word that points at a
 // datum: only the caller knows the datum.
-package void recordRelocs(T)(
-    ref Reloc[] relocs, in size_t index, in T record,
+// `relocs` is an array or a buffer that a record can be appended to.
+package void recordRelocs(Relocs, T)(
+    ref Relocs relocs, in size_t index, in T record,
     in Target known = Target.init,
 ) {
     import snakebite.backends.bytecode.relocation: eachRelocated, Relocated;
@@ -1470,10 +1476,10 @@ package struct Activation {
             ? (cast(const(RootActivation)*) &this).start : null;
     }
 
-    void cleanup(FrameStack* frames) {
+    void cleanup(FrameStack* frames, in IsThrown isThrown = IsThrown.no) {
         // Most activations leave no temporary to destroy.
         if (frames.cleanupMark > cleanupMark)
-            cleanupSince(cleanupMark, &this, frames);
+            cleanupSince(cleanupMark, &this, frames, isThrown);
     }
 
     // Forgets the temporaries that `cleanup` would destroy.
@@ -1720,7 +1726,7 @@ private Activation* handleException(
                 if (halting)
                     active.discardCleanups(frames);
                 else
-                    active.cleanup(frames);
+                    active.cleanup(frames, IsThrown.yes);
             });
         } catch (Throwable chained) {
             throwable = chained;
@@ -1792,13 +1798,27 @@ private void unwindFinally(Throwable throwable, scope void delegate() cleanup) {
 }
 
 
+// Whether an exception ends an expression.
+private enum IsThrown : bool {
+    no,
+    yes,
+}
+
+
 private void cleanupSince(
     in size_t mark,
     Activation* active,
     FrameStack* frames,
+    in IsThrown isThrown = IsThrown.no,
 ) {
-    frames.finishCleanups(mark, (in size_t siteIndex) {
+    // Not `auto`: a destructor can throw too.
+    bool isUnwinding = isThrown == IsThrown.yes;
+    // `scope`: it lives as long as the frame.
+    scope destroy = (in size_t siteIndex) {
         auto site = &active.callSites[siteIndex];
+        if (isUnwinding && !site.cleansOnThrow)
+            return;
+        scope(failure) isUnwinding = true;
         assert(site.cleanupStart !is null, "temporary cleanup start missing");
         assert(site.cleanupEnd !is null, "temporary cleanup end missing");
         auto state = cast(DispatchState*) frames.backendEntry;
@@ -1806,7 +1826,17 @@ private void cleanupSince(
         dispatch(cast(const(Instruction)*) site.cleanupStart,
             active.frame, null, active.function_, frames, state.vm,
             cast(const(Instruction)*) site.cleanupEnd, true);
-    });
+    };
+    const sites = active.callSites;
+    if (isUnwinding)
+        frames.finishThrownCleanups(
+            mark,
+            (in size_t one, in size_t other) =>
+                sites[one].expression == sites[other].expression,
+            destroy,
+        );
+    else
+        frames.finishCleanups(mark, destroy);
 }
 
 
@@ -2080,12 +2110,10 @@ private const(Instruction)* runTlsAddress(Decoded)(
 
 // `assert(cond)`: when the `execution.width` bytes at
 // `execution.destination` are
-// nonzero, execution just continues. Otherwise this throws a real
-// `AssertError` - the same `Throwable` compiled D throws for a failing
-// assertion - built from `assertSites[execution.source]`, so a guest catch
-// or an
-// unhandled failure both see the genuine object, never a second exception
-// type standing in for it. Each `opCall` this throw unwinds through pops
+// nonzero, execution just continues. Otherwise druntime reports the failure
+// that `assertSites[execution.source]` describes, as it does for compiled D:
+// its `AssertError` is one object for each thread, so a second failure changes
+// the message of the first one. Each `opCall` this throw unwinds through pops
 // its own callee `Frame` via that struct's destructor (see
 // `snakebite.stack.frames`), so no explicit cleanup is needed here.
 package alias opAssert =
@@ -2097,12 +2125,13 @@ private const(Instruction)* runAssert(Decoded)(
     if (loadUnsigned(execution.destination, execution.width) != 0)
         return execution.next;
 
-    import core.exception: AssertError;
+    import core.exception: onAssertErrorMsg;
 
     const site = execution.assertSites[execution.source];
     if (site.halt !is null)
         site.halt();
-    throw new AssertError(site.message, site.file, site.line);
+    onAssertErrorMsg(site.file, site.line, site.message);
+    return execution.next;
 }
 
 
