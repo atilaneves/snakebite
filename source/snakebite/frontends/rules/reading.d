@@ -454,11 +454,35 @@ package struct Reading(Lookup, Writer) {
     }
 
     // What takes the new value `value` of the full expression destroys it, but
-    // an exception in the code up to here ends it.
+    // an exception in the code up to here ends it. dmd gives it a variable that
+    // starts after the values that its own code made.
     package void protectUntilHere(in Value value) {
-        static if (hasCode)
-            if (auto live = newOne(value))
-                live.endProtected = numInstructions;
+        import std.algorithm.mutation: bringToFront;
+        import std.algorithm.searching: countUntil;
+
+        static if (hasCode) {
+            // `auto`: it changes.
+            auto live = newOne(value);
+            if (live is null)
+                return;
+            live.endProtected = numInstructions;
+            const completion = live.firstProtected.get;
+            const number = live - elaboration.lives.items.ptr;
+            // `auto`: the values change their places.
+            auto lives = elaboration.lives.items[number .. $];
+            const numLater = lives[1 .. $].countUntil!(later =>
+                !later.firstProtected.isNull
+                    && later.firstProtected.get >= completion
+            );
+            const numBefore = numLater == -1 ? lives.length - 1 : numLater;
+            bringToFront(lives[0 .. 1], lives[1 .. 1 + numBefore]);
+        }
+    }
+
+    // An exception from the instruction `position` on ends the value with the
+    // number `number`.
+    package void protectFrom(in uint number, in size_t position) {
+        elaboration.lives[number].firstProtected = position;
     }
 
     // As `CodeWriter.exchange`. What the full expression has to destroy keeps

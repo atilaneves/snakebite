@@ -592,6 +592,8 @@ public struct CallSite {
     // Whether an exception runs the cleanup of a temporary: see
     // `snakebite.language.control.unwinding.endsTemporaries`.
     @plain package bool cleansOnThrow;
+    // The number in the function of the full expression that has the temporary.
+    @plain package size_t expression;
     @setBy("bindInstructionReferences") package const(void)* cleanupStart;
     @setBy("bindInstructionReferences") package const(void)* cleanupEnd;
 
@@ -1811,7 +1813,8 @@ private void cleanupSince(
 ) {
     // Not `auto`: a destructor can throw too.
     bool isUnwinding = isThrown == IsThrown.yes;
-    frames.finishCleanups(mark, (in size_t siteIndex) {
+    // `scope`: it lives as long as the frame.
+    scope destroy = (in size_t siteIndex) {
         auto site = &active.callSites[siteIndex];
         if (isUnwinding && !site.cleansOnThrow)
             return;
@@ -1823,7 +1826,17 @@ private void cleanupSince(
         dispatch(cast(const(Instruction)*) site.cleanupStart,
             active.frame, null, active.function_, frames, state.vm,
             cast(const(Instruction)*) site.cleanupEnd, true);
-    });
+    };
+    const sites = active.callSites;
+    if (isUnwinding)
+        frames.finishThrownCleanups(
+            mark,
+            (in size_t one, in size_t other) =>
+                sites[one].expression == sites[other].expression,
+            destroy,
+        );
+    else
+        frames.finishCleanups(mark, destroy);
 }
 
 

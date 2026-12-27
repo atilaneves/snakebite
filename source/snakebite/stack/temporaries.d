@@ -125,8 +125,8 @@ public struct TemporaryStack {
             if (!_entries[index]._consumed && _entries[index].address is address) {
                 if (_entries[index].armed)
                     return;
-                // A constructor's receiver starts before its arguments.
-                // `suspend` records that order; completion must preserve it.
+                // The receiver of a constructor can start before the
+                // arguments: see `suspend`.
                 if (!_entries[index]._started)
                     start(index);
                 _entries[index].armed = true;
@@ -309,10 +309,15 @@ public struct TemporaryStack {
         _orders[index].node = noEntry;
     }
 
+    // The arguments of a constructor come, for the receiver at `address`. A
+    // receiver that got its initial value before starts before the values that
+    // the arguments make. A receiver whose initial value is the call of the
+    // constructor starts after the call, as dmd adds it to the values to
+    // destroy (`Dsymbol_toElem` in `e2ir.d`).
     pragma(inline, true) public void suspend(void* address, in size_t first = 0) @nogc {
         if (_entries.length > first && _entries.back.address is address
                 && !(_entries.back._state & Entry.trackedFlag)) {
-            _entries.back._state = Entry.startedFlag;
+            _entries.back.armed = false;
             return;
         }
         suspendTracked(address, first);
@@ -321,12 +326,74 @@ public struct TemporaryStack {
     private void suspendTracked(void* address, in size_t first) @nogc {
         foreach_reverse (index; first .. _entries.length)
             if (!_entries[index]._consumed && _entries[index].address is address) {
-                start(index);
                 if (_entries[index].armed && _orders.length != 0)
                     remove(index);
                 _entries[index].armed = false;
                 return;
             }
+    }
+
+    // An exception ends full expressions, whose values are the entries from
+    // `mark_` on. `isSameExpression` says of two payloads whether they are of
+    // one expression. The rest is as `finish`.
+    public void finishThrown(
+        in size_t mark_,
+        scope bool delegate(in size_t, in size_t) isSameExpression,
+        scope void delegate(in size_t) destroy,
+    ) {
+        while (_entries.length > mark_) {
+            const payload = _entries.back.payload;
+            auto first = _entries.length - 1; // The loop moves it.
+            while (first > mark_
+                    && isSameExpression(_entries[first - 1].payload, payload))
+                --first;
+            selectAtThrow(first);
+            scope (failure) finishThrown(mark_, isSameExpression, destroy);
+            finish(first, destroy);
+        }
+    }
+
+    // An exception ends the full expression whose values are the entries from
+    // `mark_` on. `finish` then destroys as many as the expression made, but
+    // the ones that started first: `endedByThrow` of
+    // `snakebite.language.control.protection` has the rule. A value that
+    // started and that the expression did not make is one that waits for its
+    // constructor, and it has its initial value.
+    public void selectAtThrow(in size_t mark_) @nogc {
+        for (;;) {
+            const unmade = firstUnmade(mark_);
+            if (unmade == noEntry)
+                return;
+            if (_orders.length == 0)
+                trackOrder;
+            const made = latestArmed(mark_);
+            if (made == noEntry
+                    || _orders[made].order < _orders[unmade].order)
+                return;
+            remove(made);
+            _entries[made].armed = false;
+            _entries[made]._consumed = true;
+            _entries[unmade].armed = true;
+            add(unmade, noEntry);
+        }
+    }
+
+    // The entry from `mark_` on that started first of those that the
+    // expression did not make.
+    private size_t firstUnmade(in size_t mark_) const @nogc nothrow pure {
+        size_t result = noEntry;
+        foreach (index; mark_ .. _entries.length) {
+            const entry = &_entries[index];
+            if (!entry._started || entry._consumed || entry.armed)
+                continue;
+            // Without marked orders, entries start as they are registered.
+            if (_orders.length == 0)
+                return index;
+            if (result == noEntry
+                    || _orders[index].order < _orders[result].order)
+                result = index;
+        }
+        return result;
     }
 
     public void finish(T)(

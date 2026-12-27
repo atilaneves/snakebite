@@ -377,6 +377,8 @@ private void endTemporaries(Reading)(
 
     const numHandlers =
         reading.hasUnwinding ? reading.unwinding.numHandlers : 0;
+    static if (Reading.hasCode)
+        orderProtection(reading, first);
     foreach_reverse (i; first .. reading.numLives) {
         if (reading.isInvalid)
             return;
@@ -399,6 +401,38 @@ private void endTemporaries(Reading)(
     // throw (`toElemDtor` in `e2ir.d`): a check of an index does not count.
     if (!isBroken(reading, node, reading.throwingOfExpression))
         reading.unwinding.truncateHandlers(numHandlers);
+}
+
+
+// Whether dmd destroys the value for an exception: see `Live.endProtected`.
+private bool isEndedByThrow(in Live live) @safe @nogc nothrow pure {
+    return !live.firstProtected.isNull
+        && (live.state != Live.State.moved || !live.endProtected.isNull);
+}
+
+
+// Gives each value from the one with the number `first` on the instruction from
+// which on an exception ends it: see `endedByThrow`.
+private void orderProtection(Reading)(ref Reading reading, in uint first) {
+    import snakebite.language.control.protection: endedByThrow;
+    import std.algorithm.iteration: filter, map;
+    import std.algorithm.sorting: isSorted;
+    import std.array: array;
+    import std.range: iota;
+
+    // `auto`: a range is mutable.
+    auto ended = iota(first, reading.numLives)
+        .filter!(i => reading.live(i).isEndedByThrow);
+    auto completions = ended.map!(i => reading.live(i).firstProtected.get);
+    // Few expressions have a constructor with a value to destroy in it.
+    if (completions.save.isSorted)
+        return;
+    auto starts = completions.array;
+    starts.endedByThrow;
+    foreach (start; starts) {
+        reading.protectFrom(ended.front, start);
+        ended.popFront;
+    }
 }
 
 

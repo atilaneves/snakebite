@@ -135,7 +135,7 @@ public struct TemporaryLifetime {
             {
                 scope(failure)
                     if (opens)
-                        dropUnprotected;
+                        selectAtThrow;
                 action();
             },
             { endExpression; },
@@ -348,11 +348,15 @@ public struct TemporaryLifetime {
 
     // An exception ends the innermost full expression. Forgets the values that
     // it does not destroy.
-    private void dropUnprotected() {
+    private void selectAtThrow() {
         // `auto`: dmd takes the root as mutable.
         auto state = &_expressionStates[_expressionDepth - 1];
         const hasSome = _stack.mark > state.stackMark;
-        if (hasSome && !_endsTemporaries(state.root))
+        if (!hasSome)
+            return;
+        if (_endsTemporaries(state.root))
+            _stack.selectAtThrow(state.stackMark);
+        else
             _stack.finish(state.stackMark, (in size_t payload) {});
     }
 

@@ -2733,6 +2733,7 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
         const jump = _code.jump;
         foreach_reverse (temporary; _temporaries[firstTemporary .. $]) {
             _code.callSites[temporary.site].cleansOnThrow = cleansOnThrow;
+            _code.callSites[temporary.site].expression = marker;
             _code.callSites[temporary.site].cleanupStartIndex = _code.instructions.length;
             _emittingCleanup = true;
             compileEffect(temporary.destructor);
