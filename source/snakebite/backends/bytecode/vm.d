@@ -3780,8 +3780,11 @@ private enum checkedIndexElementSizes = [1UL, 2UL, 4UL, 8UL];
 // the roles below are built from.
 private immutable CheckedInstance[] checkedInstances =
     allCheckedInstances();
-// The hash uses a handler address, which is known only at load time.
-private immutable CheckedInstance[Instruction.Handler] checkedInstanceOf;
+
+// Twice as many places as there are instances, so that the table does not grow.
+private alias CheckedTable = HandlerTable!(CheckedInstance, 512);
+
+private immutable CheckedTable checkedTable;
 
 private CheckedInstance[] allCheckedInstances() {
     CheckedInstance[] all;
@@ -3807,16 +3810,16 @@ private CheckedInstance[] allCheckedInstances() {
 }
 
 shared static this() {
-    CheckedInstance[Instruction.Handler] byHandler;
+    CheckedTable table;
     foreach (instance; checkedInstances)
-        byHandler[instance.handler] = instance;
-    checkedInstanceOf = cast(immutable) byHandler;
+        table.add(instance);
+    checkedTable = cast(immutable) table;
 }
 
 // The bytes that `handler` writes to its destination when it is a checked
 // load, otherwise 0.
 package size_t checkedLoadWidth(in Instruction.Handler handler) {
-    const found = handler in checkedInstanceOf;
+    const found = checkedTable.find(handler);
     return found !is null && found.access == CheckedAccess.load
         ? found.elementSize : 0;
 }
@@ -4806,7 +4809,7 @@ package(snakebite) enum AddressOf : ubyte {
 // The frame slot of the index of `instruction`, or `size_t.max` when it is not
 // an access to an element with a check of its index.
 package size_t checkedIndexSlot(in Instruction instruction) @nogc nothrow {
-    return instruction.handler in checkedInstanceOf
+    return checkedTable.find(instruction.handler) !is null
         ? cast(uint) instruction.width
         : size_t.max;
 }
@@ -5696,9 +5699,10 @@ package void recordLocalReferences(Targets, Counting)(
                 : *target <= index;
             // A handler with no twin stays: that instruction does not count.
             if (counts) {
-                if (const twin = instruction.handler in _countingTwins.countedOf)
+                const twin = _countingTwins.countedOf.find(instruction.handler);
+                if (twin !is null)
                     counting ~= CountingSite(cast(uint) index,
-                        cast(Instruction.Handler) *twin);
+                        cast(Instruction.Handler) twin.other);
             }
         }
     }
@@ -5839,9 +5843,17 @@ private immutable SpecialisationTable specialisationTable;
 
 // An instruction that counts its event, by its handler; and back.
 private struct CountingTwins {
-    Instruction.Handler[Instruction.Handler] countedOf;
-    Instruction.Handler[Instruction.Handler] uncountedOf;
+    HandlerTable!(Twin, numTwinSlots) countedOf;
+    HandlerTable!(Twin, numTwinSlots) uncountedOf;
 }
+
+private struct Twin {
+    Instruction.Handler handler;
+    Instruction.Handler other;
+}
+
+// Enough for the twins of all the handlers, so that a table does not grow.
+private enum numTwinSlots = 4096;
 
 // What the module constructor fills, before it makes the tables immutable.
 private struct Tables {
@@ -6318,13 +6330,16 @@ package immutable(HandlerForms)* handlerForms() nothrow {
         if (entry.general !is null)
             addForms(*fresh, entry);
     static if (jitSupported)
-        foreach (original, counted; _countingTwins.countedOf)
-            if (const known = fresh.find(original)) {
+        foreach (twin; _countingTwins.countedOf.entries) {
+            if (twin.handler is null)
+                continue;
+            if (const known = fresh.find(twin.handler)) {
                 // Not `auto`, which is `const` here: it gets the handler.
                 HandlerForm form = *known;
-                form.handler = cast(Instruction.Handler) counted;
+                form.handler = cast(Instruction.Handler) twin.other;
                 fresh.add(form);
             }
+        }
     const frozen = cast(immutable(HandlerForms)*) fresh;
     if (cas(&_handlerForms, cast(immutable(HandlerForms)*) null, frozen))
         return frozen;
@@ -6410,7 +6425,7 @@ package bool widthHoldsIndexSlot(in Instruction.Handler handler) @nogc nothrow {
 package Facts factsOf(in Instruction.Handler handler) @nogc nothrow {
     if (const entry = specialisationTable.find(handler))
         return entry.facts;
-    if (const found = handler in checkedInstanceOf)
+    if (const found = checkedTable.find(handler))
         return factsOfChecked(*found);
     return Facts.init;
 }
@@ -6574,8 +6589,8 @@ static if (jitSupported) {
     private void addCounted(ref Tables tables, Instruction.Handler original,
         Instruction.Handler counted)
     {
-        tables.twins.countedOf[original] = counted;
-        tables.twins.uncountedOf[counted] = original;
+        tables.twins.countedOf.add(Twin(original, counted));
+        tables.twins.uncountedOf.add(Twin(counted, original));
     }
 
     // What a function is in: `compiling` while one thread makes its code, and
@@ -6725,9 +6740,9 @@ static if (jitSupported) {
         in Instruction.Handler handler,
     ) nothrow @nogc {
         if (handler !is null)
-            if (const original = handler in _countingTwins.uncountedOf)
-                if (!isCountedCall(*original))
-                    return *original;
+            if (const twin = _countingTwins.uncountedOf.find(handler))
+                if (!isCountedCall(twin.other))
+                    return twin.other;
         return handler;
     }
 
