@@ -88,6 +88,9 @@ package Meaning calledMeaning(Lookup)(
     // The call finds out if the arguments go to the one function.
     if (numExplicit == 0 && isOneFunction(elaboration, set))
         return plainFunction(elaboration, scope_, node, set, set.template_);
+    foreach (ref argument; called)
+        if (hasKnownLength(elaboration, scope_, argument))
+            checkSlice(elaboration, scope_, argument.node, symbol);
     const numCalled = cast(uint) called.length;
     scope held = elaboration.startHolding;
     // It comes after the arguments of the template, and says if the first
@@ -176,6 +179,21 @@ private void checkRef(Lookup)(
 }
 
 
+// Whether `argument` is a string or an array literal, so that D knows its
+// length.
+private bool hasKnownLength(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument argument,
+) {
+    const kind = scope_.node(argument.node).kind;
+    return (argument.value.isConstant || kind == Node.Kind.string_
+            || kind == Node.Kind.arrayLiteral)
+        && elaboration.kindOf(argument.value.type)
+            == TypeTable.Kind.dynamicArray;
+}
+
+
 // Stops when a function that `symbol` means can take the constant at `node`, a
 // static array, as a slice of elements that are `immutable`. D permits that for
 // a new value, and the answer to a request depends only on the types of the
@@ -207,8 +225,8 @@ private void checkImmutable(Lookup)(
 }
 
 
-// Stops when a function that `symbol` means can take the slice at `node` as a
-// static array: D does so when it knows the length of the slice, and the
+// Stops when a function that `symbol` means can take the array at `node` as a
+// static array: D does so when it knows the length of the array, and the
 // answer to a request depends only on the types of the arguments.
 private void checkSlice(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -224,7 +242,7 @@ private void checkSlice(Lookup)(
         return module_.node(inner).kind == Node.Kind.index;
     }
     if (anyParameter!isStaticArray(elaboration, symbol))
-        scope_.notImplemented(node, "a slice as a static array");
+        scope_.notImplemented(node, "an array as a static array");
 }
 
 

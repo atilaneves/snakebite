@@ -186,6 +186,7 @@ package Meaning functionMeaning(Lookup)(
     in InstanceIndex instance,
     in ulong refs,
 ) {
+    import snakebite.frontends.rules.aggregates: hasFixedField;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
@@ -271,6 +272,12 @@ package Meaning functionMeaning(Lookup)(
         const storage = scope_.storageOf(node);
         if (storage.isOut && !canBeOut(elaboration, parameter.get.type))
             return Meaning.invalid;
+        // dmd refuses a call of the function, and not the function.
+        if (storage.isOut && hasFixedField(elaboration, parameter.get.type))
+            scope_.notImplemented(
+                type,
+                "an `out` parameter with a field that is `const`",
+            );
         if (storage.isLazy || !elaboration.isOfFunctions(parameter.get.type))
             result.notRunnable = type;
         else {

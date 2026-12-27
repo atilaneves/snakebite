@@ -464,12 +464,18 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`&` before a sequence");
         if (reading.node(operandNode).kind == Node.Kind.index)
             reading.notImplemented(node, "the address of a part of a constant");
+        const isOfNull = operand.meaning.isValue && reading.elaboration
+            .valueOf(operand.meaning).type.isAny(BasicType.noreturn_);
+        if (isOfNull)
+            reading.notImplemented(node, "the address of what `null` is for");
         // Nothing else that is known at compile time has an address.
         return reading.invalid;
     }
     const value = operand.value;
     if (value.isAddressUnknown)
         reading.notImplemented(node, "the address of this expression");
+    if (value.type.isAny(BasicType.noreturn_))
+        reading.notImplemented(node, "the address of what `null` is for");
     if (!value.hasAddress)
         return reading.invalid;
     // The rules keep the value and not the variable.

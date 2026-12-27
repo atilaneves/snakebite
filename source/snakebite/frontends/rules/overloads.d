@@ -105,7 +105,8 @@ package InstanceIndex choose(Lookup)(
 ) {
     import snakebite.frontends.rules.elaboration: orderOfAnalysis;
     import snakebite.frontends.rules.plainfunctions:
-        checkNoTemplate, functionAsSpecial, isInProgress, isPlain, isRepeated;
+        canBeCovariant, checkNoTemplate, functionAsSpecial, isInProgress,
+        isMixed, isPlain, isRepeated;
 
     const set = elaboration.symbolOf(symbol);
     const module_ = elaboration.scopeOf(set.module_);
@@ -116,8 +117,11 @@ package InstanceIndex choose(Lookup)(
     bool isAmbiguous;
     // A template that can match, or none.
     TemplateIndex possible;
+    // A template that matches as `Match.refused`, or none.
+    TemplateIndex refused;
     // Whether the first function that is no template is a `@property`.
     Nullable!bool isProperty;
+    const isCall = !arguments.numCalled.isNull;
     const isOnly = set.isAlone
         || module_.template_(set.template_).nextOverload.isNone;
     const hasOthers = isOnly ? HasOthers.no : HasOthers.yes;
@@ -125,7 +129,7 @@ package InstanceIndex choose(Lookup)(
         const record = &module_.template_(template_);
         if (record.form == Template.Form.function_) {
             // A function that is no template takes no arguments of a template.
-            if (arguments.numCalled.isNull && !set.isAlone) {
+            if (!isCall && !set.isAlone) {
                 checkNoTemplate(elaboration, module_, symbol);
                 return InstanceIndex.init;
             }
@@ -160,6 +164,19 @@ package InstanceIndex choose(Lookup)(
             return InstanceIndex.init;
         if (match.get == Match.none)
             continue;
+        // dmd makes the instance of such a template. When that is no function,
+        // the call has no function, also when another one matches
+        // (`applyTemplate` in `functionResolve` in `templatesem.d`).
+        const isOther = isCall && !module_.template_(template_).isFunction;
+        if (isOther && isMixed(elaboration, set))
+            module_.notImplementedAt(
+                module_.positionOf(module_.template_(template_).parameters),
+                "a call of a function that shares its name with this template",
+            );
+        if (match.get == Match.refused) {
+            refused = template_;
+            continue;
+        }
         if (match.get == Match.possible) {
             if (possible.isNone || isPlain(module_, template_))
                 possible = template_;
@@ -204,6 +221,13 @@ package InstanceIndex choose(Lookup)(
                 continue;
             }
             if (newMatch == oldMatch) {
+                if (isFunction && canBeCovariant(
+                        elaboration, module_, set, template_, old))
+                    module_.notImplementedAt(
+                        module_.positionOf(
+                            module_.template_(template_).calledWith),
+                        "the choice between two functions that both match",
+                    );
                 isAmbiguous = true;
                 continue;
             }
@@ -221,16 +245,23 @@ package InstanceIndex choose(Lookup)(
         best = instance;
         bestMatch = match.get;
     }
-    // It is a worse match than an exact one. But dmd can prefer a function that
-    // is no template to a template that matches in the same way or better
+    // It is a worse match than an exact one. But when one of the two is a
+    // function template, dmd first compares how well the parameters of the
+    // templates match, and a function that is no template is exact there
     // (`functionResolve` in `templatesem.d`).
-    const canBeBest = !possible.isNone && (bestMatch != Match.exact
-        || (isPlain(module_, possible)
+    const isExact = bestMatch == Match.exact;
+    const canBeBest = !possible.isNone && (!isExact
+        || (module_.template_(possible).isFunction
             && !isPlain(module_, elaboration.instance(best).template_)));
     if (canBeBest)
         module_.notImplementedAt(
             module_.positionOf(module_.template_(possible).calledWith),
             "the choice of a function that depends on a conversion",
+        );
+    if (!refused.isNone && !best.isNone)
+        module_.notImplementedAt(
+            module_.positionOf(module_.template_(refused).calledWith),
+            "a choice of a function that dmd can refuse after it",
         );
     return isAmbiguous ? InstanceIndex.init : best;
 }
@@ -577,12 +608,22 @@ private Nullable!Match matchedCall(Lookup)(
                 type.get,
                 isRef,
             );
+            const isRefused = isRef && !match.isNull
+                && match.get == Match.none
+                && template_.form == Template.Form.functionTemplate
+                && matchOfCalled(
+                    elaboration,
+                    arguments.calledAt(elaboration, number),
+                    type.get,
+                    /*isRef*/ false,
+                ).get(Match.possible) != Match.none;
             if (match.isNull && isRef)
                 scope_.notImplemented(
                     node,
                     "the choice of a function that depends on a conversion",
                 );
-            const known = match.get(Match.possible);
+            const known =
+                isRefused ? Match.refused : match.get(Match.possible);
             if (known == Match.none)
                 return match;
             result = min(result, known);
