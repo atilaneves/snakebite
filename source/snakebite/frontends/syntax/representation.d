@@ -7,6 +7,10 @@ module snakebite.frontends.syntax.representation;
 private:
 
 
+// A function here with `pragma(inline, true)` and no other reason is a short
+// read: see `CONTEXT.md`.
+
+
 import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
@@ -529,6 +533,7 @@ package(snakebite.frontends) struct Node {
     }
 
     // Every walk over the nodes asks this for each node: see `answers`.
+    pragma(inline, true)
     package(snakebite.frontends) bool isParent() const
         @safe @nogc nothrow pure
     {
@@ -627,6 +632,7 @@ package(snakebite.frontends) struct Node {
         _small = operator;
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) NameIndex name() const @safe @nogc nothrow pure
     in (kind == Kind.name || kind == Kind.slot || kind == Kind.plainName
         || kind == Kind.lateName || kind == Kind.missing
@@ -635,6 +641,7 @@ package(snakebite.frontends) struct Node {
         return NameIndex(_operand);
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) SlotUse slotUse() const
         @safe @nogc nothrow pure
     in (kind == Kind.slot)
@@ -656,6 +663,7 @@ package(snakebite.frontends) struct Node {
         return cast(Qualifiers) _small;
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) TemplateIndex template_() const
         @safe @nogc nothrow pure
     in (kind == Kind.templateRecord || kind == Kind.functionLiteral)
@@ -803,6 +811,7 @@ package(snakebite.frontends) struct Node {
         other,
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) ConditionForm conditionForm() const
         @safe @nogc nothrow pure
     {
@@ -939,6 +948,7 @@ package(snakebite.frontends) struct Node {
     // It is above the bits of a slot.
     private enum ushort privateBit = SlotUse.numSlots;
 
+    pragma(inline, true)
     package(snakebite.frontends) MemberSlot memberSlot() const
         @safe @nogc nothrow pure
     in (hasMemberSlot)
@@ -2290,6 +2300,7 @@ package(snakebite.frontends) struct Representation {
         return name;
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) IdentifierNumber identifierOf(
         in NameIndex name,
     ) const @safe @nogc nothrow pure {
@@ -2369,6 +2380,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // What the text says of the parameter at `node` besides `Node.passedAs`.
+    pragma(inline, true)
     package(snakebite.frontends) ParameterStorage storageOf(
         in NodeIndex node,
     ) const @safe @nogc nothrow pure {
@@ -2512,6 +2524,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The open imports in the blocks of the functions of the module.
+    pragma(inline, true)
     package(snakebite.frontends) const(ImportIndex)[] functionImports() const
         @safe @nogc nothrow pure
     {
@@ -2738,6 +2751,7 @@ package(snakebite.frontends) struct Representation {
 
     // The node of the declarations in the block of the template, or none when
     // the template has no block, or when nothing demanded it.
+    pragma(inline, true)
     package(snakebite.frontends) NodeIndex bodyOf(in TemplateIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2871,6 +2885,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The byte that the text of the node at `index` starts at.
+    pragma(inline, true)
     package(snakebite.frontends) uint positionOf(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -3164,6 +3179,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The parameters of the template, which has the nodes of all of them.
+    pragma(inline, true)
     package(snakebite.frontends) Children parametersOf(in TemplateIndex index)
         const return @safe @nogc nothrow pure
     {
@@ -3172,6 +3188,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The parameters of the function that a call gives an argument.
+    pragma(inline, true)
     package(snakebite.frontends) Children calledWith(in TemplateIndex index)
         const return @safe @nogc nothrow pure
     {
@@ -3290,16 +3307,19 @@ package(snakebite.frontends) struct LeftChain {
     // How many nodes the range has left out at its front.
     private uint _numDone;
 
+    pragma(inline, true)
     public bool empty() const @safe @nogc nothrow pure {
         return operand.value - _numDone == _last.value;
     }
 
+    pragma(inline, true)
     public NodeIndex front() const
         @safe @nogc nothrow pure
     {
         return NodeIndex(operand.value - _numDone - 1);
     }
 
+    pragma(inline, true)
     public void popFront() @safe @nogc nothrow pure {
         ++_numDone;
     }

@@ -31,6 +31,14 @@ dmd frontend, the default, prints the errors of a program that is not
 valid D (ADR-0022).
 _Avoid_: new frontend, fast frontend, fused compiler
 
+**Short read**:
+A function of the fused frontend that only reads or writes a few fields and
+that the rules call for almost each node, type or value. A call costs more
+instructions than its work, so it has `pragma(inline, true)`. The pragma is
+necessary: without it, the compiler made calls of such functions again when a
+change gave them more callers.
+_Avoid_: accessor, getter
+
 **Barrier**:
 The boundary between guest and host code. A call that crosses the
 barrier in either direction is an FFI call.
