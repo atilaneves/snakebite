@@ -14,13 +14,16 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.failure.report: internalFailure;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.lifetimes: destroy, Live, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
+import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.representation: ScopeGuard;
+import snakebite.language.control.protection: CodeRange;
 import snakebite.native.value: TypeFacts;
-import std.algorithm.iteration: filter;
-import std.array: array;
+import std.sumtype: match, SumType;
 import std.typecons: Nullable;
 
 
@@ -74,6 +77,8 @@ package struct OpenGuard {
     // The statement that runs, and where its names have their meaning.
     package Scope source;
     package NodeIndex statement;
+    // When it runs. A `finally` is one that runs at each exit.
+    package ScopeGuard kind;
     // Whether D read the statement before the scope, as it does for a scope
     // guard but not for a `finally`.
     package bool isRead;
@@ -104,32 +109,38 @@ package struct OpenGuard {
 }
 
 
-// What an exception runs when it passes the instructions from `first` to `end`.
-private struct Handler {
-    private enum Kind : ubyte {
-        // The end of `value`, whose code is written later.
-        end,
-        // The code from `code` to `codeEnd`.
-        cleanup,
-        // The code from `code` on, which gets the exception at `exception`.
-        catch_,
-        // As above, in the postblit of a struct, which is a function of its own
-        // for dmd: what dmd says of the function around it does not count.
-        catchInPostblit,
-    }
-
-    private Kind kind;
-    private size_t first;
-    private size_t end;
+// What an exception runs is the end of a value, whose code comes later.
+private struct ValueEnd {
     private StoredValue value;
-    private size_t code;
-    private size_t codeEnd;
-    private size_t exception;
+}
 
-    private bool hasCode() const @safe @nogc nothrow pure {
-        // The first instruction is never the code of a handler.
-        return code != 0;
-    }
+
+// What an exception runs is this code, and then the exception goes on.
+private struct Cleanup {
+    private CodeRange code;
+}
+
+
+// What an exception runs is the code from the instruction `first` on, which
+// gets the exception in the frame at `exception`.
+private struct Catch {
+    private size_t first;
+    private size_t exception;
+    // Whether it is in the postblit of a struct, which is a function of its own
+    // for dmd: what dmd says of the function around it does not count.
+    private bool isInPostblit;
+}
+
+
+private alias Action = SumType!(ValueEnd, Cleanup, Catch);
+
+
+// An exception that passes the instructions in `code` runs an action.
+private struct Handler {
+    private CodeRange code;
+    // The number in `Unwinding._actions`. A way out of a scope makes two
+    // handlers of one, with the same action.
+    private uint action;
 }
 
 
@@ -137,121 +148,278 @@ private struct Handler {
 // an exception there does not end the value again.
 private struct Hole {
     private uint live;
-    private size_t first;
-    private size_t end;
+    private CodeRange code;
 }
 
 
-// The state of a reading for the exceptions. Most functions have none.
+// The state of a reading for the exceptions. Most functions have none. One
+// function after the other uses the storage of its columns.
 package struct Unwinding {
     // The guards that are open, the innermost last.
-    package OpenGuard[] guards;
+    private Column!OpenGuard _guards;
     // An exception runs the innermost first.
-    private Handler[] _handlers;
-    private Hole[] _holes;
+    private Column!Handler _handlers;
+    private Column!Action _actions;
+    private Column!Hole _holes;
     // How many of the holes have an end.
-    private size_t _numClosed;
+    private uint _numClosed;
     // Whether the function has a `catch` for dmd.
     package bool hasCatch;
     // Whether the position is in a statement that runs at each end of a scope:
     // D permits no `return` there.
     package bool isInCleanup;
-    // Whether the position is in the statement of a guard for a failure.
-    package bool isInFailure;
     // Where the result of the function waits for the guards, or null.
-    package Nullable!Result result;
+    private Nullable!Result _result;
 
-    package static struct Result {
-        package size_t place;
-        package size_t width;
+    private static struct Result {
+        private size_t place;
+        private size_t width;
+    }
+
+    // Makes this the state of another function.
+    package void clear() @safe @nogc nothrow pure {
+        _guards.truncate(0);
+        _handlers.truncate(0);
+        _actions.truncate(0);
+        _holes.truncate(0);
+        _numClosed = 0;
+        hasCatch = isInCleanup = false;
+        _result.nullify;
+    }
+
+    // Opens `guard` and returns its number.
+    package uint open(OpenGuard guard) @safe nothrow pure {
+        return _guards.put(guard);
+    }
+
+    package ref OpenGuard guard(in uint number) return
+        @safe @nogc nothrow pure
+    {
+        return _guards[number];
+    }
+
+    // The guards as they are now. A read of code that is taken back changes
+    // them. Few functions have a guard, so the code of this stays out of the
+    // callers, and that of `restoreGuards` too.
+    pragma(inline, false)
+    package OpenGuard[] savedGuards() @safe nothrow pure {
+        return _guards.length == 0 ? null : _guards.items.dup;
+    }
+
+    pragma(inline, false)
+    package void restoreGuards(OpenGuard[] saved) @safe @nogc nothrow pure {
+        _guards.truncate(saved.length);
+        _guards.items[] = saved[];
     }
 
     // A statement comes in the innermost scope.
     package void noteRest() @safe @nogc nothrow pure {
-        if (guards.length == 0 || guards[$ - 1].hasRest)
+        if (_guards.length == 0 || _guards.items[$ - 1].hasRest)
             return;
-        guards[$ - 1].hasRest = true;
+        _guards.items[$ - 1].hasRest = true;
         hasCatch = true;
     }
 
     // Takes back what is for the instructions from `position` on.
     package void discardSince(in size_t position) @safe @nogc nothrow pure {
-        while (_handlers.length != 0 && _handlers[$ - 1].first >= position)
-            _handlers = _handlers[0 .. $ - 1];
-        while (_holes.length != 0 && _holes[$ - 1].first >= position)
-            _holes = _holes[0 .. $ - 1];
-        if (_numClosed > _holes.length)
-            _numClosed = _holes.length;
+        import std.algorithm.comparison: min;
+
+        while (_handlers.length != 0
+                && _handlers.items[$ - 1].code.first >= position)
+            _handlers.takeLast;
+        while (_holes.length != 0
+                && _holes.items[$ - 1].code.first >= position)
+            _holes.takeLast;
+        _numClosed = min(_numClosed, _holes.length);
     }
 
-    package size_t numHandlers() const @safe @nogc nothrow pure {
+    package uint numHandlers() const @safe @nogc nothrow pure {
         return _handlers.length;
     }
 
+    // Takes back the handlers after the first `num`.
+    package void truncateHandlers(in uint num) @safe @nogc nothrow pure {
+        _handlers.truncate(num);
+    }
+
+    // A way out that ends the value `live` starts at `position`.
     private void startHole(in uint live, in size_t position)
         @safe nothrow pure
     {
-        _holes ~= Hole(live, position);
+        _holes.put(Hole(live, CodeRange(position, position)));
     }
 
     package void closeHoles(in size_t position) @safe @nogc nothrow pure {
-        foreach (ref hole; _holes[_numClosed .. $])
-            hole.end = position;
+        foreach (ref hole; _holes.items[_numClosed .. $])
+            hole.code.end = position;
         _numClosed = _holes.length;
-    }
-
-    // Adds `handler` for each part of its instructions that is in no hole of
-    // the value `live`. The holes of that value and of those after it go.
-    private void add(Handler handler, in uint live) @safe nothrow pure {
-        const end = handler.end;
-        foreach (hole; _holes) {
-            if (hole.live != live)
-                continue;
-            handler.end = hole.first;
-            addOne(handler);
-            handler.first = hole.end;
-        }
-        handler.end = end;
-        addOne(handler);
-        dropHoles(live);
     }
 
     // The value `live` and those after it are no more.
-    package void dropHoles(in uint live) @safe nothrow pure {
-        if (_holes.length == 0)
-            return;
-        _holes = _holes.filter!(hole => hole.live < live).array;
+    package void dropHoles(in uint live) @safe @nogc nothrow pure {
+        import std.algorithm.mutation: remove;
+
+        const numLeft = _holes.items.remove!(hole => hole.live >= live).length;
+        _holes.truncate(numLeft);
         _numClosed = _holes.length;
     }
 
-    private void addOne(in Handler handler) @safe nothrow pure {
-        if (handler.first < handler.end)
-            _handlers ~= handler;
+    // An exception in `code` runs `action`.
+    private void protect(in CodeRange code, Action action) nothrow {
+        if (!code.isEmpty)
+            _handlers.put(Handler(code, _actions.put(action)));
     }
 
-    // Takes back the handlers after the first `num`.
-    package void truncateHandlers(in size_t num) @safe @nogc nothrow pure {
-        _handlers = _handlers[0 .. num];
+    // As above, but not in the holes of the value `live`, whose end the action
+    // is. The holes go.
+    private void protectLive(
+        in uint live,
+        in CodeRange code,
+        Action action,
+    ) nothrow {
+        import snakebite.language.control.protection: eachOutside;
+        import std.algorithm.iteration: filter, map;
+
+        // Most functions have no way out before their end.
+        if (_holes.length == 0)
+            return protect(code, action);
+        const number = _actions.put(action);
+        code.eachOutside(
+            _holes.items
+                .filter!(hole => hole.live == live)
+                .map!(hole => hole.code),
+            (in CodeRange part) { _handlers.put(Handler(part, number)); },
+        );
+        dropHoles(live);
     }
 
     // `Reading.exchange` moved instructions. `moved` gives the new place of the
     // start of a range from the old one of its first instruction.
-    package void moveHandlers(Moved)(scope Moved moved) {
-        foreach (ref handler; _handlers) {
-            const numInstructions = handler.end - handler.first;
-            const toCode = handler.code - handler.first;
-            handler.first = moved(handler.first);
-            handler.end = handler.first + numInstructions;
-            // An expression has the code of a handler in the same part.
-            if (handler.hasCode)
-                handler.code = handler.first + toCode;
+    package void move(Moved)(scope Moved moved) {
+        CodeRange movedRange(in CodeRange code) {
+            const first = moved(code.first);
+            return CodeRange(first, first + code.length);
         }
+
+        foreach (ref handler; _handlers.items)
+            handler.code = movedRange(handler.code);
+        foreach (ref action; _actions.items)
+            action = action.match!(
+                (ValueEnd end) => Action(end),
+                (Cleanup cleanup) => Action(Cleanup(movedRange(cleanup.code))),
+                (Catch catch_) {
+                    catch_.first = moved(catch_.first);
+                    return Action(catch_);
+                },
+            );
+    }
+
+    // The scope of the guard `live`, the last value that the code has to end,
+    // ends. An exception in `code`, the code of the scope, runs `write`, which
+    // writes the statement. A caller of this function that has no other path to
+    // the statement jumps over it.
+    private void writeCleanup(Reading, Write)(
+        ref Reading reading,
+        in uint live,
+        in CodeRange code,
+        scope Write write,
+    ) {
+        const numBefore = numHandlers;
+        const first = reading.numInstructions;
+        protectLive(live, code, Action(Cleanup(CodeRange(first, first))));
+        const numWithCleanup = numHandlers;
+        const number = _actions.length - 1;
+        write();
+        if (reading.isInvalid || numBefore == numWithCleanup)
+            return;
+        writeEndsInside(reading, numWithCleanup);
+        const last = reading.numInstructions;
+        _actions[number] = Action(Cleanup(CodeRange(first, last)));
+        reading.endRange;
+    }
+
+    // Writes the code of each end of a value for the handlers from `first` on,
+    // as a part of a cleanup: the normal path jumps over it.
+    private void writeEndsInside(Reading)(ref Reading reading, in uint first) {
+        if (first == numHandlers)
+            return;
+        CodeWriter.PendingJumps over;
+        reading.addPending(over, reading.jump);
+        writeEnds(reading, first);
+        reading.resolveHere(over);
+    }
+
+    private void writeEnds(Reading)(ref Reading reading, in uint first) {
+        // What these calls do for the attributes of the function counted
+        // before.
+        const findings = reading.findings;
+        // No end of a value adds another handler.
+        foreach (handler; _handlers.items[first .. $])
+            _actions[handler.action] = _actions[handler.action].match!(
+                (ValueEnd end) => Action(written(reading, end)),
+                (other) => Action(other),
+            );
+        reading.findings = findings;
+    }
+
+    private static Cleanup written(Reading)(
+        ref Reading reading,
+        in ValueEnd end,
+    ) {
+        const first = reading.numInstructions;
+        destroy(reading, end.value);
+        const last = reading.numInstructions;
+        reading.endRange;
+        return Cleanup(CodeRange(first, last));
+    }
+
+    // The code of the function is complete. `runsCleanups` says if an exception
+    // runs the cleanups of the function.
+    package void finish(Reading)(ref Reading reading, in bool runsCleanups) {
+        if (!runsCleanups)
+            keepPostblits;
+        if (numHandlers == 0)
+            return;
+        writeEnds(reading, /*first*/ 0);
+        // `auto`: each handler gets it.
+        auto throwable = reading.elaboration.throwableInfo;
+        foreach (handler; _handlers.items)
+            _actions[handler.action].match!(
+                (in Cleanup cleanup) {
+                    reading.addCleanup(throwable, handler.code, cleanup.code);
+                },
+                (in Catch catch_) {
+                    reading.addCatch(
+                        throwable,
+                        handler.code,
+                        catch_.first,
+                        catch_.exception,
+                    );
+                },
+                (in ValueEnd) {
+                    internalFailure("the end of a value has no code");
+                },
+            );
+    }
+
+    // Takes back each handler but those that are in the postblit of a struct.
+    private void keepPostblits() {
+        import std.algorithm.mutation: remove;
+
+        bool isOther(in Handler handler) {
+            return _actions[handler.action].match!(
+                (in Catch catch_) => !catch_.isInPostblit,
+                (in _) => true,
+            );
+        }
+
+        _handlers.truncate(_handlers.items.remove!isOther.length);
     }
 }
 
 
-// Calls `read`, which reads the statement of `guard`, with the names as they were
-// where the guard is.
+// Calls `read`, which reads the statement of `guard`, with the names as they
+// were where the guard is.
 package Result withNamesOf(Reading, Result)(
     ref Reading reading,
     OpenGuard guard,
@@ -267,14 +435,27 @@ package Result withNamesOf(Reading, Result)(
 }
 
 
+// Whether a `return`, a `break` or a `continue` runs a guard of the kind
+// `kind`.
+private bool runsOnExit(in ScopeGuard kind) @safe @nogc nothrow pure {
+    final switch (kind) with (ScopeGuard) {
+        case exit, success:
+            return true;
+        case failure:
+            return false;
+    }
+}
+
+
 // Whether a `return` goes through the statement of a guard.
 package bool returnsThroughGuard(Reading)(ref Reading reading) {
     if (!reading.hasUnwinding)
         return false;
-    foreach (i; reading.firstLive .. reading.numLives)
-        if (reading.live(i).kind == Live.Kind.finally_
-                || reading.live(i).kind == Live.Kind.success)
+    foreach (i; reading.firstLive .. reading.numLives) {
+        const guard = reading.live(i).guard;
+        if (!guard.isNull && runsOnExit(reading.guard(guard.get).kind))
             return true;
+    }
     return false;
 }
 
@@ -304,17 +485,14 @@ private bool endValues(Reading)(
             continue;
         static if (Reading.hasCode)
             reading.unwinding.startHole(i, reading.numInstructions);
-        final switch (live.kind) with (Live.Kind) {
-            case value:
-                // The end of the scope says whether the destructor can throw.
+        if (live.guard.isNull) {
+            // The end of the scope says whether the destructor can throw.
+            if (!live.isResult)
                 reading.uncounted({ destroy(reading, live.value); });
-                break;
-            case result, failure:
-                break;
-            case finally_, success:
-                goThrough(reading, live.guard, exit);
-                endExit(reading);
-                return false;
+        } else if (runsOnExit(reading.guard(live.guard.get).kind)) {
+            goThrough(reading, live.guard.get, exit);
+            endExit(reading);
+            return false;
         }
     }
     return !reading.isInvalid;
@@ -333,11 +511,11 @@ package void endExit(Reading)(ref Reading reading) {
 // `exit`.
 private void goThrough(Reading)(
     ref Reading reading,
-    in size_t guard,
+    in uint guard,
     in Exit exit,
 ) {
     // `auto`: it gets the jump.
-    auto open = &reading.unwinding.guards[guard];
+    auto open = &reading.guard(guard);
     open.add(exit);
     reading.loadWord(open.selector, exit);
     reading.addPending(open.jumps, reading.jump);
@@ -360,17 +538,13 @@ package void leaveLoop(Reading)(ref Reading reading, in Exit exit) {
 // After the statement of the guard with the number `guard`: control goes on in
 // each way that goes through it. `falls` says whether it can also get here with
 // no way out of the scope.
-package void goOn(Reading)(
-    ref Reading reading,
-    in size_t guard,
-    in bool falls,
-) {
+package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
     import snakebite.backends.bytecode.vm: Comparison, CompareKind;
     import snakebite.frontends.rules.value: Value;
     import snakebite.frontends.syntax.representation: BasicType;
     import std.traits: EnumMembers;
 
-    const open = reading.unwinding.guards[guard];
+    const open = reading.guard(guard);
     // `auto`: each way takes one of them.
     auto numLeft = 0;
     foreach (exit; [EnumMembers!Exit])
@@ -405,7 +579,7 @@ package void goOn(Reading)(
 private void returnResult(Reading)(ref Reading reading) {
     if (!leave(reading, reading.firstLive, Exit.return_))
         return;
-    const result = reading.unwinding.result;
+    const result = reading.unwinding._result;
     if (result.isNull)
         reading.returnVoid;
     else
@@ -416,16 +590,13 @@ private void returnResult(Reading)(ref Reading reading) {
 
 // Where the result of the function, with the layout `facts`, waits until the
 // statements of the guards ran.
-package size_t placeOfResult(Reading)(
-    ref Reading reading,
-    in TypeFacts facts,
-) {
-    if (reading.unwinding.result.isNull)
-        reading.unwinding.result = Unwinding.Result(
-            reading.reserveTemporary(facts),
-            facts.size,
-        );
-    return reading.unwinding.result.get.place;
+package size_t placeOfResult(Reading)(ref Reading reading, in TypeFacts facts) {
+    const known = reading.unwinding._result;
+    if (!known.isNull)
+        return known.get.place;
+    const place = reading.reserveTemporary(facts);
+    reading.unwinding._result = Unwinding.Result(place, facts.size);
+    return place;
 }
 
 
@@ -438,14 +609,11 @@ package void endProtection(Reading)(
 ) {
     static if (Reading.hasCode) {
         const ended = reading.live(live);
-        const Handler handler = {
-            kind: Handler.Kind.end,
-            first: ended.firstProtected,
-            end: end,
-            value: ended.value,
-        };
-        if (handler.first < end)
-            reading.unwinding.add(handler, live);
+        reading.unwinding.protectLive(
+            live,
+            CodeRange(ended.firstProtected.get, end),
+            Action(ValueEnd(ended.value)),
+        );
     }
     reading.dropLives(live);
 }
@@ -466,35 +634,31 @@ package void protectTemporary(Reading)(
     in Live live,
     in size_t end,
 ) {
-    const Handler handler = {
-        kind: Handler.Kind.end,
-        first: live.firstProtected,
-        end: end,
-        value: live.value,
-    };
-    if (handler.first < end)
-        reading.unwinding.addOne(handler);
+    if (live.firstProtected.isNull)
+        return;
+    reading.unwinding.protect(
+        CodeRange(live.firstProtected.get, end),
+        Action(ValueEnd(live.value)),
+    );
 }
 
 
-// The scope of the guard `live`, the last value that the code has to end, ends.
-// An exception in its code runs `write`, which writes the statement. A caller
-// of this function that has no other path to the statement jumps over it.
+// The scope of the guard `live`, the last value that the code has to end, ends
+// at the instruction `end`: see `Unwinding.writeCleanup`.
 package void writeCleanup(Reading, Write)(
     ref Reading reading,
     in uint live,
     in size_t end,
     scope Write write,
 ) {
-    const numBefore = addGuarded(reading, live, end, Handler.Kind.cleanup);
-    const numHandlers = reading.unwinding.numHandlers;
-    write();
-    if (reading.isInvalid || numBefore == numHandlers)
-        return;
-    writeEnds(reading, numHandlers);
-    foreach (ref handler; reading.unwinding._handlers[numBefore .. numHandlers])
-        handler.codeEnd = reading.numInstructions;
-    reading.endRange;
+    static if (Reading.hasCode) {
+        const code = CodeRange(reading.live(live).firstProtected.get, end);
+        reading.dropLives(live);
+        reading.unwinding.writeCleanup(reading, live, code, write);
+    } else {
+        dropLast(reading, live);
+        write();
+    }
 }
 
 
@@ -506,11 +670,13 @@ package void writeCatch(Reading, Write)(
     in size_t end,
     scope Write write,
 ) {
-    const numBefore = addGuarded(reading, live, end, Handler.Kind.catch_);
     const exception = reading.reserveTemporary(TypeFacts.pointer);
-    static if (Reading.hasCode)
-        foreach (ref handler; reading.unwinding._handlers[numBefore .. $])
-            handler.exception = exception;
+    static if (Reading.hasCode) {
+        const code = CodeRange(reading.live(live).firstProtected.get, end);
+        const catch_ = Catch(reading.numInstructions, exception);
+        reading.unwinding.protectLive(live, code, Action(catch_));
+    }
+    dropLast(reading, live);
     if (write())
         reading.throwObject(exception);
 }
@@ -523,114 +689,12 @@ package void writePostblitCatch(Reading, Write)(
     in size_t first,
     scope Write write,
 ) {
-    const Handler handler = {
-        kind: Handler.Kind.catchInPostblit,
-        first: first,
-        end: reading.numInstructions,
-        code: reading.numInstructions,
-        exception: reading.reserveTemporary(TypeFacts.pointer),
-    };
-    reading.unwinding.addOne(handler);
+    const end = reading.numInstructions;
+    const exception = reading.reserveTemporary(TypeFacts.pointer);
+    reading.unwinding.protect(
+        CodeRange(first, end),
+        Action(Catch(end, exception, isInPostblit: true)),
+    );
     write();
-    reading.throwObject(handler.exception);
-}
-
-
-// Adds the handlers of the guard `live`, whose code starts here. Returns the
-// number of the handlers before them.
-private size_t addGuarded(Reading)(
-    ref Reading reading,
-    in uint live,
-    in size_t end,
-    in Handler.Kind kind,
-) {
-    const numBefore = reading.unwinding.numHandlers;
-    static if (Reading.hasCode) {
-        const Handler handler = {
-            kind: kind,
-            first: reading.live(live).firstProtected,
-            end: end,
-            code: reading.numInstructions,
-        };
-        reading.unwinding.add(handler, live);
-    }
-    dropLast(reading, live);
-    return numBefore;
-}
-
-
-// Writes the code of each end of a value for the handlers from `first` on. In a
-// cleanup, it is a part of that cleanup, so the normal path jumps over it.
-private void writeEnds(Reading)(ref Reading reading, in size_t first) {
-    if (first == reading.unwinding.numHandlers)
-        return;
-    CodeWriter.PendingJumps over;
-    reading.addPending(over, reading.jump);
-    writeEach(reading, first);
-    reading.resolveHere(over);
-}
-
-
-private void writeEach(Reading)(ref Reading reading, in size_t first) {
-    // What these calls do for the attributes of the function counted before.
-    const findings = reading.findings;
-    foreach (i; first .. reading.unwinding.numHandlers) {
-        // `auto`: it gets its code. No end of a value adds another handler.
-        auto handler = &reading.unwinding._handlers[i];
-        if (handler.hasCode)
-            continue;
-        if (i != first) {
-            const before = reading.unwinding._handlers[i - 1];
-            // A way out made two ranges of one.
-            const isSame =
-                before.kind == handler.kind && before.value == handler.value;
-            if (isSame) {
-                handler.code = before.code;
-                handler.codeEnd = before.codeEnd;
-                continue;
-            }
-        }
-        handler.code = reading.numInstructions;
-        destroy(reading, handler.value);
-        handler.codeEnd = reading.numInstructions;
-        reading.endRange;
-    }
-    reading.findings = findings;
-}
-
-
-// The code of the function is complete. `runsCleanups` says if an exception
-// runs the cleanups of the function.
-package void finish(Reading)(ref Reading reading, in bool runsCleanups) {
-    // `auto`: it loses handlers.
-    auto unwinding = reading.unwinding;
-    if (!runsCleanups)
-        unwinding._handlers = unwinding._handlers
-            .filter!(each => each.kind == Handler.Kind.catchInPostblit)
-            .array;
-    if (unwinding.numHandlers == 0)
-        return;
-    writeEach(reading, /*first*/ 0);
-    // `auto`: each handler gets it.
-    auto throwable = reading.elaboration.throwableInfo;
-    foreach (handler; unwinding._handlers) {
-        const isCatch = handler.kind == Handler.Kind.catch_
-            || handler.kind == Handler.Kind.catchInPostblit;
-        if (isCatch)
-            reading.addCatch(
-                throwable,
-                handler.first,
-                handler.end,
-                handler.code,
-                handler.exception,
-            );
-        else
-            reading.addCleanup(
-                throwable,
-                handler.first,
-                handler.end,
-                handler.code,
-                handler.codeEnd,
-            );
-    }
+    reading.throwObject(exception);
 }

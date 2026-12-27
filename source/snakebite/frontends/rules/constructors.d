@@ -52,7 +52,7 @@ package bool hasCatchForFields(Reading)(ref Reading reading) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const type = elaboration
-        .parametersOf(elaboration.functionAt(reading.function_))[0].type;
+        .thisParameterOf(elaboration.functionAt(reading.function_)).type;
     return elaboration.aggregateOf(type).indices.any!(
         index => isDestroyed(reading, elaboration.field(index).type),
     );

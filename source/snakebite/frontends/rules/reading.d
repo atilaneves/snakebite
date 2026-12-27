@@ -6,8 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions:
-    DeclaredFunction, Finding, Findings;
+import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.lifetimes: Live;
 import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
@@ -353,32 +352,47 @@ package struct Reading(Lookup, Writer) {
     }
 
     // What the function does for an exception.
-    package ref Unwinding unwinding() @safe nothrow pure {
+    package ref Unwinding unwinding() {
         if (_unwinding is null)
-            _unwinding = new Unwinding;
+            _unwinding = elaboration.newUnwinding;
         return *_unwinding;
+    }
+
+    // The guard with the number `number` of the function.
+    package ref OpenGuard guard(in uint number) {
+        return unwinding.guard(number);
+    }
+
+    // The code is complete.
+    package void endUnwinding() {
+        if (hasUnwinding)
+            elaboration.putBack(_unwinding);
+        _unwinding = null;
+    }
+
+    // The new value `value` that the full expression has to destroy, or null
+    // when it has no such value.
+    private Live* newOne(in Value value) {
+        foreach_reverse (i; firstTemporary .. numLives)
+            if (live(i).isNewOne(value))
+                return &elaboration.lives[i];
+        return null;
     }
 
     // The code that makes the new value `value` of the full expression ends
     // here.
     package void startProtection(in Value value) {
         static if (hasCode)
-            foreach_reverse (i; firstTemporary .. numLives)
-                if (live(i).isNewOne(value)) {
-                    elaboration.lives[i].firstProtected = numInstructions;
-                    return;
-                }
+            if (auto live = newOne(value))
+                live.firstProtected = numInstructions;
     }
 
     // What takes the new value `value` of the full expression destroys it, but
     // an exception in the code up to here ends it.
     package void protectUntilHere(in Value value) {
         static if (hasCode)
-            foreach_reverse (i; firstTemporary .. numLives)
-                if (live(i).isNewOne(value)) {
-                    elaboration.lives[i].endProtected = numInstructions;
-                    return;
-                }
+            if (auto live = newOne(value))
+                live.endProtected = numInstructions;
     }
 
     // As `CodeWriter.exchange`. What the full expression has to destroy keeps
@@ -410,13 +424,13 @@ package struct Reading(Lookup, Writer) {
                     ? end + numLate
                     : end - numEarly;
             }
-            foreach (ref live; elaboration.lives.items[firstTemporary .. $]) {
-                live.firstProtected = movedEnd(live.firstProtected);
-                live.endProtected = movedEnd(live.endProtected);
-            }
+            foreach (ref live; elaboration.lives.items[firstTemporary .. $])
+                foreach (place; [&live.firstProtected, &live.endProtected])
+                    if (!place.isNull)
+                        *place = movedEnd(place.get);
             enum oneInstruction = 1;
             if (hasUnwinding)
-                _unwinding.moveHandlers((in size_t instruction) =>
+                _unwinding.move((in size_t instruction) =>
                     movedEnd(instruction + oneInstruction) - oneInstruction
                 );
         }
@@ -425,12 +439,12 @@ package struct Reading(Lookup, Writer) {
     // The new value `value` of the full expression gets the state `state`.
     // False when the expression has no such value.
     package bool setState(in Value value, in Live.State state) {
-        foreach_reverse (i; firstTemporary .. numLives)
-            if (live(i).isNewOne(value)) {
-                elaboration.lives[i].state = state;
-                return true;
-            }
-        return false;
+        // `auto`: it gets the state.
+        auto live = newOne(value);
+        if (live is null)
+            return false;
+        live.state = state;
+        return true;
     }
 
     // The number of values to destroy that the code had at `mark`.
@@ -720,6 +734,14 @@ package struct Reading(Lookup, Writer) {
         return result;
     }
 
+    // Reads, with `read`, code that is taken back, but whose calls count as
+    // ones that can throw.
+    package void uncoded(Read)(scope Read read) {
+        const throwing = throwingIn(read);
+        if (throwing != Finding.kept)
+            addThrow(throwing);
+    }
+
     // Writes, with `write`, code whose calls dmd does not count here as ones
     // that can throw.
     package void uncounted(Write)(scope Write write) {
@@ -817,13 +839,13 @@ package struct Reading(Lookup, Writer) {
         auto outer = loop;
         // Not `auto`: most functions have none.
         OpenGuard[] guards;
-        if (hasUnwinding && _unwinding.guards.length != 0)
-            guards = _unwinding.guards.dup;
+        if (hasUnwinding)
+            guards = _unwinding.savedGuards;
         read();
         discardSince(start);
         loop = outer;
         if (hasUnwinding)
-            _unwinding.guards = guards;
+            _unwinding.restoreGuards(guards);
     }
 
     // Reads a part of an expression that dmd drops when it folds the

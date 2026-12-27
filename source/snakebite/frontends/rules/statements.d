@@ -12,85 +12,25 @@ import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: converted, expression;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
-    begin, beginExpression, construct, endExpression, hasLifetime, isDestroyed,
-    Live, StoredValue;
+    begin, beginExpression, construct, destroy, endExpression, hasLifetime,
+    isDestroyed, IsResult, Live, StoredValue;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Loop, Wanted;
 import snakebite.frontends.rules.returns:
     isReturnedInMemory, isReturnedVariable, returnStatement;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
-import snakebite.frontends.rules.unwinding: Exit, leaveLoop, OpenGuard;
+import snakebite.frontends.rules.unwinding:
+    dropLast, ElementNames, endProtection, Exit, goOn, leaveLoop, OpenGuard,
+    withNamesOf, writeCatch, writeCleanup;
 import snakebite.frontends.rules.value: Owner, Truth, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, DoParts, DotParts, ForParts, IfParts, Node,
     OperandParts, Operator, Qualifiers, ForeachParts, ScopeGuard, StaticIfParts,
     TryFinallyParts, VariableParts, WhileParts;
-import snakebite.language.control.protection: StatementExits;
+import snakebite.language.control.protection: Exits = StatementExits;
 import std.typecons: Nullable;
-
-
-// The ways that control can take out of a statement.
-package struct Exits {
-    // To the statement after it.
-    package bool falls;
-    package bool breaks;
-    package bool continues;
-    package bool returns;
-    // Out of the program.
-    package bool halts;
-    package bool throws;
-
-    private void add(in Exits other) @safe @nogc nothrow pure {
-        foreach (i, ref way; this.tupleof)
-            way |= other.tupleof[i];
-    }
-
-    // These are the exits of the body of a `finally` that has the exits
-    // `finally_` (`visitTryFinally` in `blockexit.d` of dmd).
-    private void endIn(Exits finally_) @safe @nogc nothrow pure {
-        enum onlyHalting = Exits(halts: true);
-
-        if (this == onlyHalting)
-            return;
-        if (finally_ == onlyHalting)
-            this = Exits.init;
-        falls = falls && finally_.falls;
-        finally_.falls = false;
-        add(finally_);
-    }
-
-    // What the shared rules for cleanups ask.
-    package StatementExits ofBody() const @safe @nogc nothrow pure {
-        return StatementExits(
-            falls: falls,
-            throws: throws,
-            halts: halts,
-            jumps: breaks || continues || returns,
-        );
-    }
-
-    // These are the exits of the statements up to now. Another one, with the
-    // exits `next`, comes after them.
-    private void follow(in Exits next) @safe @nogc nothrow pure {
-        if (!falls)
-            return;
-        falls = false;
-        add(next);
-    }
-
-    // The exits of a loop that tests its condition first, whose truth is
-    // `truth`. These are the exits of its body.
-    private Exits ofLoop(in Truth truth) const @safe @nogc nothrow pure {
-        return Exits(
-            falls: truth != Truth.alwaysTrue || breaks,
-            returns: returns,
-            halts: halts,
-            throws: throws,
-        );
-    }
-}
 
 
 // Where control goes after a statement.
@@ -154,51 +94,51 @@ package struct Flow {
         import snakebite.language.control.protection: isParameterProtected;
 
         while (reading.numLives != first && !reading.isInvalid)
-            endValue(reading, isParameterProtected(assumed.ofBody));
+            endValue(reading, isParameterProtected(assumed));
     }
 
     // Ends the last value or guard that the code has to end.
     private void endLast(Reading)(ref Reading reading) {
-        final switch (reading.live(reading.numLives - 1).kind)
-                with (Live.Kind) {
-            case value:
-                return endValue(reading, /*isProtected*/ true);
-            case result:
-                return endResult(reading);
-            case finally_:
-                return endFinally(reading);
+        const live = reading.live(reading.numLives - 1);
+        if (live.guard.isNull)
+            return live.isResult
+                ? endResult(reading)
+                : endValue(reading, /*isProtected*/ true);
+        final switch (reading.guard(live.guard.get).kind) with (ScopeGuard) {
+            case exit:
+                return endFinally(reading, live.guard.get);
             case success:
-                return endSuccess(reading);
+                return endSuccess(reading, live.guard.get);
             case failure:
-                return endFailure(reading);
+                return endFailure(reading, live.guard.get);
         }
     }
 
     // An exception from the scope destroys the value if `isProtected`.
     private void endValue(Reading)(ref Reading reading, in bool isProtected) {
-        import snakebite.frontends.rules.lifetimes: destroy;
-        import snakebite.frontends.rules.unwinding: dropLast, endProtection;
-
         const index = reading.numLives - 1;
         const live = reading.live(index);
         const end = reading.numInstructions;
-        if (possible.falls)
+        void write() {
             destroy(reading, live.value);
+        }
+        const start = reading.mark;
+        // D checks the destructor also when nothing gets to the end of the
+        // scope.
+        if (possible.falls)
+            write;
+        else
+            reading.uncoded(&write);
+        const canThrow = reading.hasThrowSince(start);
         if (isProtected)
             endProtection(reading, index, end);
         else
             dropLast(reading, index);
-        endWithDestructor(reading, live);
+        endWithDestructor(canThrow);
     }
 
-    // The destructor of `live` runs at the end of the scope.
-    private void endWithDestructor(Reading)(
-        ref Reading reading,
-        in Live live,
-    ) {
-        const canThrow = live.throwing != Finding.kept;
-        if (canThrow)
-            reading.addThrow(live.throwing);
+    // The destructor of a value runs at the end of the scope.
+    private void endWithDestructor(in bool canThrow) @safe @nogc nothrow pure {
         const exits = Exits(falls: true, throws: canThrow);
         possible.endIn(exits);
         assumed.endIn(exits);
@@ -206,20 +146,24 @@ package struct Flow {
 
     // Only an exception destroys the value.
     private void endResult(Reading)(ref Reading reading) {
-        import snakebite.frontends.rules.lifetimes: destroy;
-        import snakebite.frontends.rules.unwinding: dropLast;
-
         const index = reading.numLives - 1;
         const live = reading.live(index);
         const end = reading.numInstructions;
-        if (Reading.hasCode && live.firstProtected != end)
+        const start = reading.mark;
+        void write() {
+            destroy(reading, live.value);
+        }
+        const isProtected = Reading.hasCode && live.firstProtected.get != end;
+        if (isProtected)
             writeInCatch(reading, index, end, {
-                destroy(reading, live.value);
+                write;
                 return true;
             });
-        else
+        else {
             dropLast(reading, index);
-        endWithDestructor(reading, live);
+            reading.uncoded(&write);
+        }
+        endWithDestructor(reading.hasThrowSince(start));
     }
 
     // As `writeCatch`, for a scope whose end the normal path can get to.
@@ -229,8 +173,6 @@ package struct Flow {
         in size_t end,
         scope Write write,
     ) {
-        import snakebite.frontends.rules.unwinding: writeCatch;
-
         CodeWriter.PendingJumps over;
         if (possible.falls)
             reading.addPending(over, reading.jump);
@@ -238,11 +180,8 @@ package struct Flow {
         reading.resolveHere(over);
     }
 
-    private void endFinally(Reading)(ref Reading reading) {
-        import snakebite.frontends.rules.unwinding: writeCleanup;
-
+    private void endFinally(Reading)(ref Reading reading, in uint guard) {
         const index = reading.numLives - 1;
-        const guard = reading.live(index).guard;
         const end = reading.numInstructions;
         startGuard(reading, guard);
         Flow flow;
@@ -257,13 +196,9 @@ package struct Flow {
 
     // The statement of a `scope(success)` runs on each way out of the scope but
     // an exception.
-    private void endSuccess(Reading)(ref Reading reading) {
-        import snakebite.frontends.rules.unwinding: dropLast;
-
+    private void endSuccess(Reading)(ref Reading reading, in uint guard) {
         const index = reading.numLives - 1;
-        const guard = reading.live(index).guard;
-        const isReached =
-            possible.falls || reading.unwinding.guards[guard].hasExits;
+        const isReached = possible.falls || reading.guard(guard).hasExits;
         dropLast(reading, index);
         Flow flow;
         if (isReached) {
@@ -280,7 +215,7 @@ package struct Flow {
     // end of the scope and from the jumps to it.
     private void startGuard(Reading)(ref Reading reading, in uint guard) {
         // `auto`: its jumps get their target.
-        auto open = &reading.unwinding.guards[guard];
+        auto open = &reading.guard(guard);
         if (possible.falls && open.hasExits)
             reading.loadWord(open.selector, Exit.none);
         reading.resolveHere(open.jumps);
@@ -292,8 +227,6 @@ package struct Flow {
         in uint guard,
         in Flow flow,
     ) {
-        import snakebite.frontends.rules.unwinding: goOn;
-
         if (reading.isInvalid)
             return;
         if (flow.possible.falls)
@@ -302,20 +235,20 @@ package struct Flow {
         assumed.endIn(flow.assumed);
     }
 
-    private void endFailure(Reading)(ref Reading reading) {
-        import snakebite.frontends.rules.unwinding: dropLast;
-
+    private void endFailure(Reading)(ref Reading reading, in uint guard) {
         const index = reading.numLives - 1;
         const live = reading.live(index);
         const end = reading.numInstructions;
-        const hasRest = reading.unwinding.guards[live.guard].hasRest;
+        // `auto`: it changes.
+        auto open = &reading.guard(guard);
+        const hasRest = open.hasRest;
         // Nothing after this looks for a statement after the guard.
-        reading.unwinding.guards[live.guard].hasRest = true;
+        open.hasRest = true;
         Flow flow;
         void read() {
-            flow = failure(reading, live.guard);
+            flow = guarded(reading, guard);
         }
-        const isEmpty = Reading.hasCode && live.firstProtected == end;
+        const isEmpty = Reading.hasCode && live.firstProtected.get == end;
         if (isEmpty) {
             dropLast(reading, index);
             reading.readUnreachable(&read);
@@ -341,8 +274,7 @@ package struct Flow {
 private Flow cleanup(Reading)(ref Reading reading, in uint guard) {
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
-    const outerIsInCleanup =
-        reading.unwinding.isInCleanup.setUntilEnd(true);
+    const outerIsInCleanup = reading.unwinding.isInCleanup.setUntilEnd(true);
     // `auto`: it goes back into the reading.
     auto outer = reading.loop;
     reading.loop = Nullable!Loop.init;
@@ -352,22 +284,12 @@ private Flow cleanup(Reading)(ref Reading reading, in uint guard) {
 }
 
 
-// Reads the statement of the guard `guard`, one for a failure.
-private Flow failure(Reading)(ref Reading reading, in uint guard) {
-    import snakebite.frontends.syntax.restored: setUntilEnd;
-
-    const outerIsInFailure =
-        reading.unwinding.isInFailure.setUntilEnd(true);
-    return guarded(reading, guard);
-}
-
-
+// Reads the statement of the guard `guard`.
 private Flow guarded(Reading)(ref Reading reading, in uint guard) {
-    import snakebite.frontends.rules.unwinding: withNamesOf;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     // `auto`: the names in it change places with those of now.
-    auto open = reading.unwinding.guards[guard];
+    auto open = reading.guard(guard);
     const outerSource = reading.source.setUntilEnd(open.source);
     const before = reading.fieldsSet;
     const flow = withNamesOf(
@@ -527,8 +449,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Whether D permits a `return` here. dmd prints a message for one in a guard for
-// a failure, and goes on.
+// Whether D permits a `return` here. dmd prints a message for one in a guard
+// for a failure, and goes on.
 private bool canReturn(Reading)(ref Reading reading) {
     if (!reading.hasUnwinding)
         return true;
@@ -539,36 +461,25 @@ private bool canReturn(Reading)(ref Reading reading) {
 private Flow guardStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // The statement runs when the scope ends, but its names mean what they mean
     // here.
-    // `auto`: the kind decides more of it.
+    const kind = reading.node(node).guard;
+    // `auto`: the function keeps it.
     auto guard = OpenGuard(
         reading.source,
         reading.firstChild(node),
+        kind,
         isRead: true,
-        hasRest: true,
+        hasRest: kind != ScopeGuard.failure,
     );
-    Live.Kind kind;
-    final switch (reading.node(node).guard) with (ScopeGuard) {
-        case exit:
-            kind = Live.Kind.finally_;
-            break;
-        case success:
-            kind = Live.Kind.success;
-            break;
-        case failure:
-            kind = Live.Kind.failure;
-            guard.hasRest = false;
-            break;
-    }
-    const needsCatch = kind != Live.Kind.finally_;
+    const needsCatch = kind != ScopeGuard.exit;
     // D makes a `catch` for it, and a `finally` cannot have one.
     if (needsCatch && reading.unwinding.isInCleanup) {
         reading.invalid;
         return Flow.init;
     }
-    if (kind == Live.Kind.success)
+    if (kind == ScopeGuard.success)
         reading.unwinding.hasCatch = true;
     checkNoOuterNames(reading, guard.statement);
-    addGuard(reading, guard, kind);
+    addGuard(reading, guard);
     return Flow.of(falling);
 }
 
@@ -656,18 +567,12 @@ private bool declaresOutside(Reading)(
 }
 
 
-private void addGuard(Reading)(
-    ref Reading reading,
-    OpenGuard guard,
-    in Live.Kind kind,
-) {
-    if (kind != Live.Kind.failure)
+private void addGuard(Reading)(ref Reading reading, OpenGuard guard) {
+    if (guard.kind != ScopeGuard.failure)
         guard.selector = reading.temporary(BasicType.ulong_);
-    reading.unwinding.guards ~= guard;
     const Live live = {
-        kind: kind,
-        guard: cast(uint) reading.unwinding.guards.length - 1,
-        firstProtected: reading.numInstructions,
+        guard: Nullable!uint(reading.unwinding.open(guard)),
+        firstProtected: Nullable!size_t(reading.numInstructions),
     };
     reading.addLive(live);
 }
@@ -678,15 +583,16 @@ private Flow tryStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.node(parts.finally_).kind == Node.Kind.missing)
         reading.elaboration.stopAt(reading.source, parts.finally_);
     const first = reading.numLives;
-    // `auto`: a guard can get names.
+    // `auto`: the function keeps it.
     auto guard = OpenGuard(
         reading.source,
         parts.finally_,
+        ScopeGuard.exit,
         isRead: false,
         hasRest: true,
     );
     checkNoOuterNames(reading, guard.statement);
-    addGuard(reading, guard, Live.Kind.finally_);
+    addGuard(reading, guard);
     // `auto`: the `finally` changes it.
     auto flow = statement(reading, parts.body_);
     flow.endScope(reading, first);
@@ -901,14 +807,12 @@ private void keepNames(Reading)(
     in NodeIndex node,
     in uint firstLive,
 ) {
-    import snakebite.frontends.rules.unwinding: ElementNames;
-
     const parts = reading.parts!ForeachParts(node);
     foreach (i; firstLive .. reading.numLives) {
-        const live = reading.live(i);
-        if (!live.isGuard)
+        const guard = reading.live(i).guard;
+        if (guard.isNull)
             continue;
-        reading.unwinding.guards[live.guard].names ~= ElementNames.of(
+        reading.guard(guard.get).names ~= ElementNames.of(
             *reading.elaboration,
             reading.source,
             reading.node(node).memberSlot.value,
@@ -1196,7 +1100,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     // dmd destroys the result of the function in a `catch` that it makes.
     if (isResult && isDestroyed(reading, type))
         reading.unwinding.hasCatch = true;
-    begin(reading, variable, isResult ? Live.Kind.result : Live.Kind.value);
+    begin(reading, variable, isResult ? IsResult.yes : IsResult.no);
     if (isRenewed)
         reading.guardRenewed(startOfCode, place, reading.factsOf(type).size);
     // `auto`: it can get a value.
@@ -1455,7 +1359,9 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
         /*jumpWhen*/ false,
         toElse,
     ).truth;
-    endCondition(reading, parts.condition);
+    // The branches come after the end of the values of the condition, so only
+    // values that a call took can be left.
+    endExpression(reading, reading.firstTemporary, parts.condition);
     const canThrow = reading.hasThrowSince(start);
 
     const beforeBranches = reading.fieldsSet;
@@ -1485,11 +1391,17 @@ private Flow ifStatement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Ends the full expression at `node`, a condition whose branches are written.
-// The branches come after the end of its values, so only values that a call took
-// can be left.
-private void endCondition(Reading)(ref Reading reading, in NodeIndex node) {
-    endExpression(reading, reading.firstTemporary, node);
+// The exits of a loop that tests its condition first, whose truth is `truth`.
+// Its body has the exits `body_`.
+private Exits exitsOfLoop(in Exits body_, in Truth truth)
+    @safe @nogc nothrow pure
+{
+    return Exits(
+        falls: truth != Truth.alwaysTrue || body_.breaks,
+        returns: body_.returns,
+        halts: body_.halts,
+        throws: body_.throws,
+    );
 }
 
 
@@ -1574,7 +1486,7 @@ private Flow loopWithTest(Reading)(
             loop.breaks,
             ConditionOf.loop,
         ).truth;
-    endCondition(reading, condition);
+    endExpression(reading, reading.firstTemporary, condition);
     // `auto`: the parts of the loop add to it.
     auto result = flowSince(reading, beforeCondition);
 
@@ -1610,8 +1522,8 @@ private Flow loopWithTest(Reading)(
     if (truth == Truth.alwaysFalse)
         return result;
     const loopFlow = Flow(
-        flow.possible.ofLoop(truth),
-        flow.assumed.ofLoop(truth),
+        exitsOfLoop(flow.possible, truth),
+        exitsOfLoop(flow.assumed, truth),
     );
     result.follow(loopFlow);
     return result;
@@ -1645,7 +1557,7 @@ private Flow doStatement(Reading)(ref Reading reading, in NodeIndex node) {
             again,
             ConditionOf.loop,
         ).truth;
-        endCondition(reading, parts.condition);
+        endExpression(reading, reading.firstTemporary, parts.condition);
         canThrow = reading.hasThrowSince(beforeCondition);
     }
     const isTested = flow.possible.falls || flow.possible.continues;

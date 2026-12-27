@@ -41,20 +41,9 @@ package struct StoredValue {
 }
 
 
-// A value that the function has to destroy, or the statement of a scope guard
-// that it has to run at the end of the scope.
+// A value that the function has to destroy, or the statement of a guard that it
+// has to run at the end of the scope.
 package struct Live {
-    package enum Kind : ubyte {
-        value,
-        // The variable that is the result of the function: the caller destroys
-        // it, and the function only for an exception.
-        result,
-        // A `finally` or a `scope(exit)`.
-        finally_,
-        success,
-        failure,
-    }
-
     package enum State : ubyte {
         // It ends with the scope or with the full expression that has it.
         owned,
@@ -67,27 +56,17 @@ package struct Live {
 
     package StoredValue value;
     package State state;
-    package Kind kind;
-    // Whether dmd takes the end of a variable as code that can throw.
-    package Finding throwing;
-    // The number of the guard in `Unwinding.guards`.
-    package uint guard;
-
-    package bool isGuard() const @safe @nogc nothrow pure {
-        final switch (kind) with (Kind) {
-            case finally_, success, failure:
-                return true;
-            case value, result:
-                return false;
-        }
-    }
-
-    // An exception from this instruction on ends the value.
-    package size_t firstProtected = noInstruction;
+    // Whether this is the variable that is the result of the function: the
+    // caller destroys it, and the function only for an exception.
+    package bool isResult;
+    // The number of the guard in the function, or null for a value.
+    package Nullable!uint guard;
+    // An exception from this instruction on ends the value. Null while the code
+    // did not make the whole value.
+    package Nullable!size_t firstProtected;
     // An exception from this instruction on does not, for a value that is an
     // argument of a call.
-    package size_t endProtected = noInstruction;
-    package enum size_t noInstruction = size_t.max;
+    package Nullable!size_t endProtected;
     // The instruction that makes the value while it has no place.
     private Nullable!size_t _instruction;
 
@@ -395,7 +374,6 @@ private void endTemporaries(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.unwinding: protectTemporary;
-    import snakebite.language.control.protection: areTemporariesProtected;
 
     const numHandlers =
         reading.hasUnwinding ? reading.unwinding.numHandlers : 0;
@@ -405,19 +383,21 @@ private void endTemporaries(Reading)(
         const live = reading.live(i);
         const isTaken = live.state == Live.State.moved;
         static if (Reading.hasCode) {
-            const end = isTaken ? live.endProtected : reading.numInstructions;
-            if (end != Live.noInstruction)
-                protectTemporary(reading, live, end);
+            const end = isTaken
+                ? live.endProtected
+                : Nullable!size_t(reading.numInstructions);
+            if (!end.isNull)
+                protectTemporary(reading, live, end.get);
         }
         if (!isTaken)
             destroy(reading, live.value);
     }
     reading.dropLives(first);
-    if (!reading.hasUnwinding
-            || reading.unwinding.numHandlers == numHandlers)
+    if (!reading.hasUnwinding || reading.unwinding.numHandlers == numHandlers)
         return;
-    const canThrow = isBroken(reading, node, reading.throwingOfExpression);
-    if (!areTemporariesProtected(canThrow))
+    // dmd protects the values only when the expression has a call that can
+    // throw (`toElemDtor` in `e2ir.d`): a check of an index does not count.
+    if (!isBroken(reading, node, reading.throwingOfExpression))
         reading.unwinding.truncateHandlers(numHandlers);
 }
 
@@ -461,21 +441,21 @@ package Value resultAtEnd(Reading)(
 package void begin(Reading)(
     ref Reading reading,
     in StoredValue value,
-    in Live.Kind kind = Live.Kind.value,
+    in IsResult isResult = IsResult.no,
 ) {
     if (reading.isInvalid || !isDestroyed(reading, value.type))
         return;
-    // D checks the destructor here and gives the function its attributes, also
-    // when nothing gets to the end of the scope.
-    const throwing = reading.throwingIn({ destroy(reading, value); });
     const Live live = {
         value: value,
-        kind: kind,
-        throwing: throwing,
-        firstProtected: reading.numInstructions,
+        isResult: isResult,
+        firstProtected: Nullable!size_t(reading.numInstructions),
     };
     reading.addLive(live);
 }
+
+
+// Whether a variable is the result of the function: see `Live.isResult`.
+package alias IsResult = Flag!"IsResult";
 
 
 // After the bytes of a copy are in `copy`, runs what D runs for a copy: the

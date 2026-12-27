@@ -788,6 +788,7 @@ private void compileWith(Lookup, Writer)(
     auto reading = readingOf(elaboration, scope_, writer);
     reading.beginFrame(elaboration.functionAt(index).frame);
     const isValid = readBody(reading, index);
+    reading.endUnwinding;
 
     // `auto`: it gets what was found.
     auto function_ = &elaboration.functionAt(index);
@@ -930,7 +931,7 @@ private bool readBody(Reading)(ref Reading reading, in FunctionIndex index) {
     if (flow.possible.falls)
         reading.returnVoid;
     if (reading.hasUnwinding)
-        finishUnwinding(reading, exits.ofBody, throwing, ends);
+        finishUnwinding(reading, exits, throwing, ends);
     // The caller gets what the end of a parameter throws, whatever the body
     // does.
     if (ends.throwing != Finding.kept)
@@ -950,13 +951,15 @@ private struct ParameterEnds {
 
     // The code up to now has only the parameters to destroy.
     private static ParameterEnds of(Reading)(ref Reading reading) {
+        import snakebite.frontends.rules.lifetimes: throwingOfEnd;
         import std.algorithm.comparison: max;
 
         ParameterEnds result;
         // The first parameter is the last one there.
         foreach (i; reading.firstLive .. reading.numLives) {
             result.isAny = true;
-            result.throwingOfFirst = reading.live(i).throwing;
+            result.throwingOfFirst =
+                throwingOfEnd(reading, reading.live(i).value);
             result.throwing = max(result.throwing, result.throwingOfFirst);
         }
         return result;
@@ -987,7 +990,8 @@ private Finding throwingOfBody(Reading)(
 
 // dmd looks at the body again for each parameter that it destroys, after it
 // made the copies of the results. When the function is `nothrow` without them,
-// a copy that can throw is then an error. `throwing` is of the body, at `body_`.
+// a copy that can throw is then an error. `throwing` is of the body, at
+// `body_`.
 private void checkCopies(Reading)(
     ref Reading reading,
     in NodeIndex body_,
@@ -1023,29 +1027,28 @@ private enum uncertainCalls = "a value to destroy in a function that calls one"
 // `body_` and throws what `throwing` says.
 private void finishUnwinding(Reading)(
     ref Reading reading,
-    in imported!"snakebite.language.control.protection".StatementExits body_,
+    imported!"snakebite.language.control.protection".StatementExits body_,
     in Finding throwing,
     in ParameterEnds ends,
 ) {
     import snakebite.frontends.rules.constructors: hasCatchForFields;
-    import snakebite.frontends.rules.unwinding: finish;
     import snakebite.language.control.protection: FunctionFacts, runsCleanups;
 
     if (reading.isInvalid || reading.unwinding.numHandlers == 0)
         return;
+    // The exact answer replaces that of the flow.
+    body_.throws = throwing == Finding.broken;
     const facts = FunctionFacts(
         body_,
         hasCatch: reading.unwinding.hasCatch || hasCatchForFields(reading),
         canParameterEndThrow: ends.throwing == Finding.broken,
     );
-    const hasOther = body_.halts || facts.hasCatch
-        || facts.canParameterEndThrow;
+    const canRun = runsCleanups(facts);
     // What the body throws also decides how a parameter ends.
-    const isDecided = (throwing != Finding.unknown || (hasOther && !ends.isAny))
-        && (ends.throwing != Finding.unknown || hasOther);
-    if (!isDecided)
+    const isBodyOpen = throwing == Finding.unknown && (!canRun || ends.isAny);
+    if (isBodyOpen || (ends.throwing == Finding.unknown && !canRun))
         reading.notImplemented(reading.body_, uncertainCalls);
-    finish(reading, runsCleanups(facts));
+    reading.unwinding.finish(reading, canRun);
 }
 
 
@@ -1190,8 +1193,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     in Nullable!uint numArguments = Nullable!uint.init,
 ) {
     import snakebite.frontends.rules.calls: takesArgument;
-    import snakebite.frontends.rules.lifetimes:
-        begin, isDestroyed, StoredValue;
+    import snakebite.frontends.rules.lifetimes: begin, isDestroyed, StoredValue;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -1249,9 +1251,13 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
         const isOwned = !parameter.get.isRef
             && isDestroyed(reading, parameter.get.type);
         if (isOwned)
-            owned ~= StoredValue(parameter.get.type, /*place*/ 0, parameterNode);
+            owned ~=
+                StoredValue(parameter.get.type, /*place*/ 0, parameterNode);
     }
-    scope(exit) reading.dropLives(reading.firstLive);
+    scope(exit) {
+        reading.dropLives(reading.firstLive);
+        reading.endUnwinding;
+    }
     // The first parameter ends first.
     foreach_reverse (value; owned)
         begin(reading, value);

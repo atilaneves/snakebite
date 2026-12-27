@@ -1231,8 +1231,9 @@ public struct Function {
 // themselves and they have no `Reloc`.
 // `known` is the target of one of the words, for a word that points at a
 // datum: only the caller knows the datum.
-package void recordRelocs(T)(
-    ref Reloc[] relocs, in size_t index, in T record,
+// `relocs` is an array or a buffer that a record can be appended to.
+package void recordRelocs(Relocs, T)(
+    ref Relocs relocs, in size_t index, in T record,
     in Target known = Target.init,
 ) {
     import snakebite.backends.bytecode.relocation: eachRelocated, Relocated;

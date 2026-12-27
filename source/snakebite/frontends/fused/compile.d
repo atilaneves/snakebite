@@ -151,7 +151,7 @@ private struct Compilation {
     }
 
     package(snakebite.frontends) auto throwableInfo() {
-        return _plans.store.names.throwableInfo;
+        return _plans.throwableInfo;
     }
 
     package(snakebite.frontends) auto planOf(

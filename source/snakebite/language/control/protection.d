@@ -8,16 +8,86 @@ module snakebite.language.control.protection;
 private:
 
 
-// The ways in which dmd says that control leaves a statement (`blockExit`),
-// as far as they decide about cleanups.
+// The instructions from `first` to the one before `end`.
+public struct CodeRange {
+    public size_t first;
+    public size_t end;
+
+    public size_t length() const @safe @nogc nothrow pure {
+        return end - first;
+    }
+
+    public bool isEmpty() const @safe @nogc nothrow pure {
+        return first >= end;
+    }
+}
+
+
+// Calls `visit` with each part of `code` that is in none of `holes`, which are
+// in the order of their first instruction. A way out of a scope runs the
+// cleanup of the scope itself, so its code is a hole in what the cleanup
+// protects: an exception there does not run the cleanup again.
+public void eachOutside(Holes, Visit)(
+    in CodeRange code,
+    Holes holes,
+    scope Visit visit,
+) {
+    import std.algorithm.comparison: max;
+
+    void visitPart(in CodeRange part) {
+        if (!part.isEmpty)
+            visit(part);
+    }
+
+    // Not `auto`, which is `const` here: each hole moves it.
+    size_t first = code.first;
+    foreach (hole; holes) {
+        visitPart(CodeRange(first, hole.first));
+        first = max(first, hole.end);
+    }
+    visitPart(CodeRange(first, code.end));
+}
+
+
+// The ways in which dmd says that control leaves a statement (`blockExit`).
 public struct StatementExits {
     // To the statement after it.
     public bool falls;
-    public bool throws;
-    // With an operation that always ends the program, such as `assert(0)`.
+    public bool breaks;
+    public bool continues;
+    public bool returns;
+    // Out of the program, with an operation that always ends it, such as
+    // `assert(0)`.
     public bool halts;
-    // To another place in the function, or out of it with a `return`.
-    public bool jumps;
+    public bool throws;
+
+    public void add(in StatementExits other) @safe @nogc nothrow pure {
+        foreach (i, ref way; this.tupleof)
+            way |= other.tupleof[i];
+    }
+
+    // These are the exits of the body of a `finally` that has the exits
+    // `finally_` (`visitTryFinally` in `blockexit.d` of dmd).
+    public void endIn(StatementExits finally_) @safe @nogc nothrow pure {
+        enum onlyHalting = StatementExits(halts: true);
+
+        if (this == onlyHalting)
+            return;
+        if (finally_ == onlyHalting)
+            this = StatementExits.init;
+        falls = falls && finally_.falls;
+        finally_.falls = false;
+        add(finally_);
+    }
+
+    // These are the exits of the statements up to now. Another one, with the
+    // exits `next`, comes after them.
+    public void follow(in StatementExits next) @safe @nogc nothrow pure {
+        if (!falls)
+            return;
+        falls = false;
+        add(next);
+    }
 }
 
 
@@ -52,15 +122,4 @@ public bool isParameterProtected(in StatementExits before)
     enum onlyFalling = StatementExits(falls: true);
 
     return before != onlyFalling;
-}
-
-
-// Whether an exception in a full expression runs the destructors of the
-// temporaries that it made before. `canThrow` says if dmd finds a call in the
-// expression, or a destructor of a temporary, that can throw (`toElemDtor` in
-// `e2ir.d`): a check of an index that fails does not count.
-public bool areTemporariesProtected(in bool canThrow)
-    @safe @nogc nothrow pure
-{
-    return canThrow;
 }

@@ -613,10 +613,11 @@ private bool isDestroyedByCall(Reading)(
 }
 
 
-// Whether dmd takes `argument`, at `node`, whose code came since `before`, as one that can
-// throw. dmd gives a value with a destructor a variable, whose end can throw
-// too, but not a value that something takes, and not an argument that is itself
-// a literal or the result of a function (`addDtorHook` in `expressionsem.d`).
+// Whether dmd takes `argument`, at `node`, whose code came since `before`, as
+// one that can throw. dmd gives a value with a destructor a variable, whose end
+// can throw too, but not a value that something takes, and not an argument that
+// is itself a literal or the result of a function (`addDtorHook` in
+// `expressionsem.d`).
 private bool canThrowSince(Reading)(
     ref Reading reading,
     in Reading.Mark before,
@@ -1084,8 +1085,8 @@ private Value invoked(Reading)(
 }
 
 
-// The code gets a call of the function `index`, which is not `nothrow` as far as
-// the rules know.
+// The code gets a call of the function `index`, which is not `nothrow` as far
+// as the rules know.
 private void addThrowOf(Reading)(ref Reading reading, in FunctionIndex index) {
     import snakebite.frontends.rules.functions: isInferred;
 

@@ -153,6 +153,12 @@ public struct Linked(T) {
         return cast(T) _value;
     }
 
+    // As `word`, with the type `T`. Until the program is made ready to run it
+    // can be a name, so nothing may use it as a `T` before that.
+    public T unready() const @system pure nothrow @nogc {
+        return cast(T) _value;
+    }
+
     // The word that a compile writes where the program refers to this: the
     // address of the `T`, or of the name, which the compile records so that
     // the program is made ready to run (`snakebite.native.address.Target`).
