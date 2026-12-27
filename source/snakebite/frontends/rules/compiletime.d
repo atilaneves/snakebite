@@ -385,6 +385,7 @@ private enum conditionOfOther = "a condition that is not an integer";
 // Stops when `operand`, which is what the operand at `node` means, is a type.
 // dmd takes a type as a value of that type for some operators and some types,
 // and this frontend does not know for which.
+pragma(inline, true)
 package void checkOperand(
     in Scope scope_,
     in Meaning operand,

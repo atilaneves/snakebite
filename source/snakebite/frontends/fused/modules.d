@@ -192,23 +192,24 @@ package(snakebite.frontends) struct Modules {
         in ModuleIndex module_,
         in uint position,
     ) {
-        import std.algorithm.searching: count, countUntil;
+        import std.array: appender;
         import std.range: assumeSorted;
-        import std.string: representation;
+        import std.string: indexOf;
 
         // `auto`: it gets the lines.
         auto loaded = _modules[module_];
         if (loaded.source.isMixed(position))
             return loaded.source.lineOf(position);
         if (loaded._lineStarts.length == 0) {
-            const text = loaded.text.representation;
-            loaded._lineStarts = new uint[1 + text.count('\n')];
-            // The first line starts at the byte 0.
-            uint place;
-            foreach (ref start; loaded._lineStarts[1 .. $]) {
-                place += cast(uint) text[place .. $].countUntil('\n') + 1;
-                start = place;
+            // `auto`: it gets the lines.
+            auto lineStarts = appender!(uint[]);
+            // Not `size_t`, which `indexOf` does not return.
+            ptrdiff_t length;
+            for (uint start; length != -1; start += cast(uint) length + 1) {
+                lineStarts ~= start;
+                length = loaded.text[start .. $].indexOf('\n');
             }
+            loaded._lineStarts = lineStarts[];
         }
         const starts = loaded._lineStarts;
         return starts.length

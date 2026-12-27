@@ -107,12 +107,8 @@ package struct Lexer {
         while (true) {
             // Most of the bytes mean nothing here, so they have a loop of their
             // own, with no jump for the class.
-            // `auto`: it goes over the bytes.
-            auto position = _position;
-            while (classes[_text[position]] <= lastPlain)
-                ++position;
-            _position = position;
-            const c = _text[position];
+            skipTo!(Class.quote, '"', '\'', '`', '/', '{', '}', '\0', '\x1A');
+            const c = _text[_position];
             final switch (classes[c]) with (Class) {
                 case space:
                 case letter:
@@ -137,6 +133,33 @@ package struct Lexer {
                     continue;
             }
         }
+    }
+
+    // Moves to the first byte that is one of `stops`, or stays there. They are
+    // all the characters whose class is `firstClass` or one after it.
+    private void skipTo(Class firstClass, stops...)()
+        @safe @nogc nothrow pure
+    {
+        // The compiler makes a few instructions of the look at so many bytes,
+        // when the loop has no jump.
+        enum blockSize = 16;
+
+        // `auto`: it goes over the bytes.
+        auto position = size_t(_position);
+        while (_text.length - position >= blockSize) {
+            const char[blockSize] block =
+                _text[position .. position + blockSize];
+            ubyte numStops;
+            foreach (c; block)
+                static foreach (stop; stops)
+                    numStops += c == stop;
+            if (numStops != 0)
+                break;
+            position += blockSize;
+        }
+        while (classes[_text[position]] < firstClass)
+            ++position;
+        _position = cast(uint) position;
     }
 
     // Moves from the byte after a token that opens a group to the byte after
@@ -493,18 +516,27 @@ package struct Lexer {
         _position += markLength;
         // `auto`: each start and each end of a block or comment changes it.
         auto depth = size_t(1);
-        while (!isAtEnd) {
-            if (_text[_position] == kind && at(1) == '/') {
-                _position += markLength;
+        // `auto`: a character is a part of one mark only, so the next mark
+        // starts here or after it.
+        auto firstOfMark = _position;
+        while (true) {
+            // Each mark has a `/`, and few other places have one.
+            skipTo!(Class.slash, '/', '\0', '\x1A');
+            if (isAtEnd)
+                return false;
+            const isAfterKind = _position != firstOfMark
+                && _text[_position - 1] == kind;
+            ++_position;
+            if (isAfterKind) {
                 if (--depth == 0)
                     return true;
-            } else if (kind == '+' && _text[_position] == '/' && at(1) == '+') {
-                _position += markLength;
+            } else if (kind == '+' && _text[_position] == '+') {
+                ++_position;
                 ++depth;
             } else
-                ++_position;
+                continue;
+            firstOfMark = _position;
         }
-        return false;
     }
 
     private Token number() @safe @nogc nothrow pure {
@@ -800,8 +832,9 @@ package struct Lexer {
 }
 
 
-// What a character is for the lexer. `next` and `skipBlock` read the table one
-// time for each character. The order matters: see `lastPlain`.
+// What a character is for the lexer. `next` and `skipTo` read the table one
+// time for each character. The order matters: `skipTo` stops at a class and at
+// those after it.
 private enum Class : ubyte {
     // A character that starts no token but itself, or is of no token.
     other,
@@ -810,15 +843,10 @@ private enum Class : ubyte {
     letter,
     digit,
     quote,
-    slash,
     brace,
+    slash,
     end,
 }
-
-
-// The last class of a character that does not matter in a block that nothing
-// reads.
-private enum lastPlain = Class.digit;
 
 
 private immutable Class[256] classes = () {

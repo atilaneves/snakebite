@@ -606,8 +606,27 @@ package bool isInferred(Lookup)(
 }
 
 
-// As above, for the function that `instance` stands for.
+// As above, for the function that `instance` stands for. The function itself
+// says it most of the time, so there is no call for that.
+pragma(inline, true)
 private bool infersAttributes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    const template_ = &elaboration.templateOf(instance);
+    if (template_.block.isNone)
+        return false;
+    return template_.form != Template.Form.function_
+        || elaboration.scopeOf(instance).isAbsent(template_.type)
+        || infersInside(elaboration, instance);
+}
+
+
+// Whether D infers the attributes of a function with a body and a type because
+// of what `instance`, which stands for the function, is in.
+private bool infersInside(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex instance,
 ) {
@@ -615,13 +634,6 @@ private bool infersAttributes(Lookup)(
     import snakebite.frontends.rules.definitions: isInTemplate;
     import snakebite.frontends.syntax.representation: Template;
 
-    const template_ = &elaboration.templateOf(instance);
-    if (template_.block.isNone)
-        return false;
-    const scope_ = elaboration.scopeOf(instance);
-    if (template_.form != Template.Form.function_
-            || scope_.isAbsent(template_.type))
-        return true;
     const outer = outsideTexts(elaboration, instance);
     if (outer.isNone)
         return false;

@@ -487,6 +487,7 @@ package(snakebite.frontends) struct Node {
     }
 
     // Every walk over the nodes asks this for each node: see `answers`.
+    pragma(inline, true)
     package(snakebite.frontends) bool isParent() const
         @safe @nogc nothrow pure
     {
@@ -584,6 +585,10 @@ package(snakebite.frontends) struct Node {
         _small = operator;
     }
 
+    // The rules call this, and the other functions here that are always inline,
+    // for each expression. Each is a few reads, and a call costs more than that.
+    // The compiler alone does not see it when they get more callers.
+    pragma(inline, true)
     package(snakebite.frontends) NameIndex name() const @safe @nogc nothrow pure
     in (kind == Kind.name || kind == Kind.slot || kind == Kind.plainName
         || kind == Kind.lateName || kind == Kind.missing
@@ -592,6 +597,7 @@ package(snakebite.frontends) struct Node {
         return NameIndex(_operand);
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) SlotUse slotUse() const
         @safe @nogc nothrow pure
     in (kind == Kind.slot)
@@ -613,6 +619,7 @@ package(snakebite.frontends) struct Node {
         return cast(Qualifiers) _small;
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) TemplateIndex template_() const
         @safe @nogc nothrow pure
     in (kind == Kind.templateRecord || kind == Kind.functionLiteral)
@@ -758,6 +765,7 @@ package(snakebite.frontends) struct Node {
         other,
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) ConditionForm conditionForm() const
         @safe @nogc nothrow pure
     {
@@ -892,6 +900,7 @@ package(snakebite.frontends) struct Node {
     // It is above the bits of a slot.
     private enum ushort privateBit = SlotUse.numSlots;
 
+    pragma(inline, true)
     package(snakebite.frontends) MemberSlot memberSlot() const
         @safe @nogc nothrow pure
     in (hasMemberSlot)
@@ -933,6 +942,7 @@ package(snakebite.frontends) struct Node {
         return _operand != 0;
     }
 
+    pragma(inline, true)
     package NodeIndex end() const @safe @nogc nothrow pure
     in (isParent)
     {
@@ -2087,6 +2097,7 @@ package(snakebite.frontends) struct Representation {
         return name;
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) IdentifierNumber identifierOf(
         in NameIndex name,
     ) const @safe @nogc nothrow pure {
@@ -2166,6 +2177,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // What the text says of the parameter at `node` besides `Node.passedAs`.
+    pragma(inline, true)
     package(snakebite.frontends) ParameterStorage storageOf(
         in NodeIndex node,
     ) const @safe @nogc nothrow pure {
@@ -2486,6 +2498,7 @@ package(snakebite.frontends) struct Representation {
 
     // The node of the declarations in the block of the template, or none when
     // the template has no block, or when nothing demanded it.
+    pragma(inline, true)
     package(snakebite.frontends) NodeIndex bodyOf(in TemplateIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2520,6 +2533,7 @@ package(snakebite.frontends) struct Representation {
         return _blocks[_templates[index].block].textStart;
     }
 
+    pragma(inline, true)
     package(snakebite.frontends) Node node(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2694,6 +2708,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The first child of the node at `parent`, which has one.
+    pragma(inline, true)
     package(snakebite.frontends) static NodeIndex firstChild(
         in NodeIndex parent,
     ) @safe @nogc nothrow pure {
@@ -2802,6 +2817,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // Whether the source leaves out the part at `index`.
+    pragma(inline, true)
     package(snakebite.frontends) bool isAbsent(in NodeIndex index) const
         @safe @nogc nothrow pure
     {
@@ -2819,6 +2835,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The parameters of the template, which has the nodes of all of them.
+    pragma(inline, true)
     package(snakebite.frontends) Children parametersOf(in TemplateIndex index)
         const return @safe @nogc nothrow pure
     {
@@ -2827,6 +2844,7 @@ package(snakebite.frontends) struct Representation {
     }
 
     // The parameters of the function that a call gives an argument.
+    pragma(inline, true)
     package(snakebite.frontends) Children calledWith(in TemplateIndex index)
         const return @safe @nogc nothrow pure
     {
@@ -2883,6 +2901,7 @@ package(snakebite.frontends) struct Children {
         return Children(_syntax, _child, _end);
     }
 
+    pragma(inline, true)
     public NodeIndex front() const scope
         @safe @nogc nothrow pure
     {

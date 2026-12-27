@@ -143,6 +143,7 @@ package(snakebite.frontends) struct Scope {
     }
 
     // The identifier that the name at `index` is.
+    pragma(inline, true)
     package IdentifierNumber identifierAt(in NodeIndex index) const
         @safe @nogc nothrow pure
     {

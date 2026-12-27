@@ -37,6 +37,7 @@ package struct Entity {
         _value = value;
     }
 
+    pragma(inline, true)
     private this(in Meaning meaning) @safe @nogc nothrow pure {
         this.meaning = meaning;
     }
@@ -52,20 +53,33 @@ package struct Entity {
 
 
 // What the expression at `node` is. A variable is its value.
+pragma(inline, true)
 package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
+    // `auto`: a variable is replaced with its value.
+    auto entity = namedEntity(reading, node);
+    if (!entity.isValue && entity.meaning.isVariable)
+        entity = entityOfVariable(reading, entity.meaning, node);
+    return entity;
+}
+
+
+// The value of the variable that is not in the frame and that `meaning`, which
+// is that of the expression at `node`, stands for.
+// Most expressions are no such variable, so its code stays out of its caller.
+pragma(inline, false)
+private Entity entityOfVariable(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.variables: variableValue;
     import snakebite.frontends.rules.withs: isOfSubject;
 
-    // `auto`: a variable is replaced with its value.
-    auto entity = namedEntity(reading, node);
-    if (!entity.isValue && entity.meaning.isVariable) {
-        // `auto`: it gets what D says when nothing uses it.
-        auto value = variableValue(reading, entity.meaning.variable, node);
-        if (isOfSubject(reading, entity.meaning, node))
-            value.unused = Unused.ofComma;
-        entity = Entity(value);
-    }
-    return entity;
+    // `auto`: it gets what D says when nothing uses it.
+    auto value = variableValue(reading, meaning.variable, node);
+    if (isOfSubject(reading, meaning, node))
+        value.unused = Unused.ofComma;
+    return Entity(value);
 }
 
 

@@ -110,10 +110,15 @@ package struct Instances {
         return _items[index];
     }
 
+    // The rules call this, and the other functions here that are always inline,
+    // for each expression. Each is a few reads, and a call costs more than that.
+    // The compiler alone does not see it when they get more callers.
+    pragma(inline, true)
     package Origin originOf(in InstanceIndex index) const @nogc {
         return _items[index]._origin;
     }
 
+    pragma(inline, true)
     package void setOrigin(in InstanceIndex index, in Origin origin) @nogc {
         _items[index]._origin = origin;
     }
@@ -210,6 +215,7 @@ package struct Instances {
         return _slots[_items[index]._firstSlot + slot.value];
     }
 
+    pragma(inline, true)
     package void bind(
         in InstanceIndex index,
         in MemberSlot slot,
@@ -219,6 +225,7 @@ package struct Instances {
     }
 
     // Says what the instance stands for.
+    pragma(inline, true)
     package void finish(in InstanceIndex index, in Meaning result) @nogc {
         _items[index].result = result;
     }
@@ -248,9 +255,21 @@ package struct Instances {
             (in RequestIndex index) {
                 pragma(inline, true);
                 return _requests[index]._symbol == symbol
-                    && argumentsOf(index) == arguments;
+                    && areSame(argumentsOf(index), arguments);
             },
         );
+    }
+
+    // Whether `left` and `right` are equal. `==` calls a function of the C
+    // library for it, and most requests have one or two arguments.
+    pragma(inline, true)
+    private static bool areSame(in Meaning[] left, in Meaning[] right) @nogc {
+        if (left.length != right.length)
+            return false;
+        foreach (i, item; left)
+            if (item != right[i])
+                return false;
+        return true;
     }
 
     // Adds a request that `find` does not find.
@@ -292,6 +311,7 @@ package struct Instances {
 
     // The instance that the request is for, or none when the template is not
     // chosen yet.
+    pragma(inline, true)
     package InstanceIndex instanceOf(in RequestIndex index) const @nogc {
         return _requests[index]._instance;
     }

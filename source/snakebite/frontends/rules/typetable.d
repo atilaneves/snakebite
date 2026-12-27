@@ -243,6 +243,7 @@ package(snakebite.frontends) struct TypeTable {
     // The type of the elements, or of what a pointer points to: a qualifier
     // of a type is one of each type in it. For an enum, the type of its
     // values.
+    pragma(inline, true)
     package Type nextOf(in Type type) {
         const entry = _entries[type.index];
         return entry._kind == Kind.enum_
@@ -265,6 +266,7 @@ package(snakebite.frontends) struct TypeTable {
         return qualified(values, type.qualifiers);
     }
 
+    pragma(inline, true)
     package ulong lengthOf(in Type type) const @nogc
     in (kindOf(type) == Kind.staticArray)
     {
@@ -277,17 +279,23 @@ package(snakebite.frontends) struct TypeTable {
         return _entries[type.index]._key;
     }
 
+    pragma(inline, true)
     package DeclaredIndex declarationOf(in Type type) const @nogc
     in (isDeclared(kindOf(type)))
     {
         return _entries[type.index]._declaration;
     }
 
-    // `type` with `qualifiers` and those that it has.
+    // `type` with `qualifiers` and those that it has. Most types have them
+    // already, so there is no call for that.
+    pragma(inline, true)
     package Type qualified(in Type type, in Qualifiers qualifiers) {
         const all = combined(qualifiers, type.qualifiers);
-        if (all == type.qualifiers)
-            return type;
+        return all == type.qualifiers ? type : requalified(type, all);
+    }
+
+    // `type` with the qualifiers `all`, which are not those that it has.
+    private Type requalified(in Type type, in Qualifiers all) {
         // `auto`: what is in it gets the qualifiers.
         auto entry = _entries[type.index];
         final switch (entry._kind) with (Kind) {
@@ -472,9 +480,14 @@ package(snakebite.frontends) struct TypeTable {
 
     // Whether `inout` is in the type, or in what it is made of with `[]` or
     // `*`.
+    pragma(inline, true)
     package bool hasInout(in Type type) {
-        if (type.qualifiers & Qualifiers.inout_)
-            return true;
+        return (type.qualifiers & Qualifiers.inout_) != 0
+            || (!type.isBasic && hasInnerInout(type));
+    }
+
+    // Whether `inout` is in what `type` is made of with `[]` or `*`.
+    private bool hasInnerInout(in Type type) {
         final switch (kindOf(type)) with (Kind) {
             case basic, enum_, struct_, union_, functionLiteral, function_,
                     parameter, placeholder:
@@ -486,8 +499,11 @@ package(snakebite.frontends) struct TypeTable {
 
     // `type` with `actual` in the place of each `inout` in it.
     package Type withoutInout(in Type type, in Qualifiers actual) {
-        if (!hasInout(type))
-            return type;
+        return hasInout(type) ? withInoutAs(type, actual) : type;
+    }
+
+    // As above, for a type that has an `inout`.
+    private Type withInoutAs(in Type type, in Qualifiers actual) {
         const own = type.qualifiers & Qualifiers.inout_
             ? combined(
                 cast(Qualifiers) (type.qualifiers & ~Qualifiers.inout_),
