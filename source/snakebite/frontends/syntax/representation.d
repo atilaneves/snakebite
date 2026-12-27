@@ -1703,6 +1703,9 @@ package(snakebite.frontends) struct TemplateName {
         conditional,
         // A variable or a parameter of the function, in each instance.
         variable,
+        // A member of an enum with no name. In a block of a function, D lets it
+        // hide a name of a block around it.
+        enumMember,
         other,
     }
 

@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     Declaration, EnumConstantParts, ForeachUse, FunctionAttributes, Node,
-    StaticVariableParts, Template, TemplateParts, TypeKeyword;
+    StaticVariableParts, Template, TemplateName, TemplateParts, TypeKeyword;
 import snakebite.frontends.syntax.templates:
     addName, declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
 import snakebite.frontends.syntax.token: Keyword, Token;
@@ -479,7 +479,7 @@ private void loop(ref Parser parser) @safe {
         const outer = parser.enterConditional;
         blockOrDeclaration(parser);
         parser.endLoop(formPosition);
-    }    else
+    } else
         parser.unscopedStatements;
     parser.hideSlot(slot);
     if (hasIndex)
@@ -616,18 +616,19 @@ private void aliasAssign(ref Parser parser) @safe {
 
 
 // Gives the declaration at `node` the slot of its name, when it is in a
-// template.
+// template. `kindInFunction` is as for `declaredSlot`.
 private void setSlot(
     ref Parser parser,
     in NodeIndex node,
     in NameIndex name,
+    in TemplateName.Kind kindInFunction = TemplateName.Kind.other,
 ) @safe {
     if (!parser.isInTemplate || parser.isInvalid)
         return;
     const identifier = parser.identifierOf(name);
     if (parser.isInMembers && Identifiers.isOperator(identifier))
         parser.missing("an operator of a struct");
-    const slot = declaredSlot(parser, identifier);
+    const slot = declaredSlot(parser, identifier, kindInFunction);
     if (!parser.isInvalid)
         parser.setMemberSlot(node, slot);
 }
@@ -923,7 +924,7 @@ private void endOfMember(
 ) @safe {
     if (parser.isInvalid)
         return;
-    setSlot(parser, member, name);
+    setSlot(parser, member, name, TemplateName.Kind.enumMember);
     parser.close(member);
     if (parser.token != Token.Kind.braceClose)
         parser.expect(Token.Kind.comma);

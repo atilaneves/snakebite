@@ -1287,10 +1287,15 @@ private void stopUnlessInvalid(Lookup)(
     const inner = elaboration.scopeOf(instance);
     const first = memberAt(elaboration, inner, name.slot);
     const second = memberAt(elaboration, outer, other.slot);
-    const isAlternative = name.kind == TemplateName.Kind.conditional
-        || other.kind == TemplateName.Kind.conditional;
+    // An instance can be without one of them, or D can permit that it hides the
+    // other one.
+    static bool isAlternative(in TemplateName.Kind kind) {
+        with (TemplateName.Kind)
+            return kind == conditional || kind == enumMember;
+    }
+
     const isInvalid = elaboration.templateOf(instance).isFunction
-        ? !isAlternative
+        ? !isAlternative(name.kind) && !isAlternative(other.kind)
         : !first.isNone && !second.isNone
             && areInConflict(inner.node(first).kind, outer.node(second).kind);
     if (!isInvalid)
