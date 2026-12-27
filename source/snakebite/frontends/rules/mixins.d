@@ -83,8 +83,8 @@ package NodeIndex unmixed(Lookup)(
 }
 
 
-// As above, for the expression that `reading` reads: its code is not valid when
-// the result is none.
+// As above, for the expression that `reading` reads. When the mixin is not
+// valid, the code is not valid either, and the result is `node`.
 package NodeIndex unmixed(Reading)(ref Reading reading, in NodeIndex node) {
     pragma(inline, true);
 
@@ -143,9 +143,10 @@ private NodeIndex partOfMixin(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return node;
     const result = partOfMixin(*reading.elaboration, reading.source, node);
-    if (result.isNone)
-        reading.invalid;
-    return result;
+    if (!result.isNone)
+        return result;
+    reading.invalid;
+    return node;
 }
 
 
