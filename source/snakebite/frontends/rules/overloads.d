@@ -737,7 +737,8 @@ private Nullable!Matches matchedCall(Lookup)(
                     : Matches.none.nullable;
             if (isGiven)
                 continue;
-            if (!isRef && isAlias(parameters, parts.type))
+            const isRefOnly = isRef && !scope_.storageOf(node).isOut;
+            if (!isRefOnly && isAlias(parameters, parts.type))
                 return Matches.none.nullable;
             const hasKnown = parameters.areKnownIn(elaboration, parts.type);
             const match = deducedArgument(
