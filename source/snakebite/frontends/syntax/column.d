@@ -4,6 +4,9 @@ module snakebite.frontends.syntax.column;
 private:
 
 
+import std.array: minimallyInitializedArray;
+
+
 // An array that a parse or a compile only appends to. Its storage is reserved
 // one time from an estimate, so an append in the usual case is one store.
 // `Index` is the type of the place of an item.
@@ -11,11 +14,14 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
     // A copy would share the free storage with the original.
     @disable this(this);
 
+    // What is after the last item has no meaning: an item gets its value when
+    // the column gets the item. So new storage gets no initial values, which
+    // the other tables need (`initialItems`).
     private T[] _storage;
     private size_t _length;
 
     package(snakebite.frontends) this(in size_t capacity) @safe nothrow pure {
-        _storage = new T[capacity];
+        _storage = minimallyInitializedArray!(T[])(capacity);
     }
 
     package(snakebite.frontends) uint length() const @safe @nogc nothrow pure {
@@ -70,13 +76,24 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         return index;
     }
 
-    // Adds `numItems` items, which the caller then sets.
+    // Adds `numItems` items with their initial value.
     package(snakebite.frontends) void extend(in size_t numItems)
         @safe nothrow pure
     {
-        if (_length + numItems > _storage.length)
-            grow(_length + numItems);
-        _length += numItems;
+        foreach (ref item; addUnset(numItems))
+            item = T.init;
+    }
+
+    // Adds `numItems` items with no value, and returns them for the caller to
+    // set: a caller that sets each of them does not pay for initial values.
+    package(snakebite.frontends) T[] addUnset(in size_t numItems)
+        @safe nothrow pure
+    {
+        const first = _length;
+        if (first + numItems > _storage.length)
+            grow(first + numItems);
+        _length = first + numItems;
+        return _storage[first .. _length];
     }
 
     // Takes the last item out.
@@ -112,8 +129,9 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
         enum growthFactor = 2;
 
         // `auto`: the items go into it.
-        auto storage = new T[
-            max(firstCapacity, minCapacity, growthFactor * _storage.length)];
+        auto storage = minimallyInitializedArray!(T[])(
+            max(firstCapacity, minCapacity, growthFactor * _storage.length),
+        );
         storage[0 .. _length] = _storage[0 .. _length];
         _storage = storage;
     }

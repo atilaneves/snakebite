@@ -2765,8 +2765,8 @@ package(snakebite.frontends) struct Representation {
 
     // Adds `numNodes` nodes, which `setNode` then sets.
     package void addNodes(in size_t numNodes) @safe nothrow pure {
-        _positions.extend(numNodes);
-        _nodes.extend(numNodes);
+        _positions.addUnset(numNodes);
+        _nodes.addUnset(numNodes);
     }
 
     package void setNode(in NodeIndex index, in Node node)
