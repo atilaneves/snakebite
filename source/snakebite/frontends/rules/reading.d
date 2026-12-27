@@ -847,10 +847,19 @@ package struct Reading(Lookup, Writer) {
     // independent code that dmd makes for a program. A `__gshared` variable
     // needs none.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
+        return assignsOrCallsSince(mark)
+            || _numThreadAddresses != mark._numThreadAddresses;
+    }
+
+    // Whether the code since `mark` has an assignment or a call, also one that
+    // the source does not show. dmd writes no code for an unused expression
+    // that has none.
+    package bool assignsOrCallsSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numHidden != mark._numHidden
-            || _numThreadAddresses != mark._numThreadAddresses;
+            || _numHidden != mark._numHidden;
     }
 
     // As above, but false where dmd can know that the call has no effect or

@@ -110,9 +110,8 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const start = reading.mark;
             const operand = discarded(reading, parts.operand);
             if (type.get.isAny(BasicType.void_)) {
-                // dmd writes no code for it, so a null pointer in it does not
-                // end the program.
-                if (!reading.isInvalid && !reading.runsOnceSince(start))
+                // With no code, a null pointer does not end the program.
+                if (!reading.isInvalid && !reading.assignsOrCallsSince(start))
                     reading.discardSince(start);
                 stopAtTemplate(reading, parts.operand);
                 return Discarded(Value.init, Use.accepted);
