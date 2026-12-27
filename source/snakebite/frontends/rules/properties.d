@@ -28,6 +28,8 @@ package Meaning memberNamed(Lookup)(
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.modulenames: partOfPackage;
 
+    if (name == WellKnown.mangleof_ && isMangled(base))
+        return mangledText(elaboration, scope_, node, base);
     final switch (base.kind) with (Meaning.Kind) {
         case none:
             return Meaning.invalid;
@@ -86,6 +88,27 @@ package Meaning memberNamed(Lookup)(
                 "a member of a value that only the program knows",
             );
     }
+}
+
+
+// Whether `.mangleof` of `base` is a text that this frontend has.
+package bool isMangled(in Meaning base) @safe @nogc nothrow pure {
+    return base.isSymbol || base.isFunction || base.isType;
+}
+
+
+// The value of `a.mangleof` at `node`, where `base` is what `a` means.
+private Meaning mangledText(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning base,
+) {
+    import snakebite.frontends.rules.mangling: mangledMeaning;
+    import snakebite.frontends.rules.strings: textMeaning;
+
+    const text = mangledMeaning(elaboration, scope_, node, base);
+    return text is null ? Meaning.invalid : textMeaning(elaboration, text);
 }
 
 

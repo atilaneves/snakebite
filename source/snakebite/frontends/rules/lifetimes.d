@@ -326,7 +326,8 @@ package void endExpression(Reading)(
         if (reading.live(i).state == Live.State.unowned)
             stopAtUse(reading, node);
     const start = reading.position;
-    endScope(reading, first, /*isReached*/ true);
+    leave(reading, first);
+    reading.dropLives(first);
     // The code for this comes from the glue code of dmd, so dmd does not
     // destroy the values of an expression while it compiles.
     reading.skipWhileCompiling(start);
@@ -366,19 +367,6 @@ package Value resultAtEnd(Reading)(
 }
 
 
-// The scope ends whose first value to destroy has the number `first`.
-// `isReached` says whether control gets there.
-package void endScope(Reading)(
-    ref Reading reading,
-    in uint first,
-    in bool isReached,
-) {
-    if (isReached)
-        leave(reading, first);
-    reading.dropLives(first);
-}
-
-
 // Control leaves each scope whose values to destroy have the numbers from
 // `first` on: the code destroys them, the last one first. They stay for the
 // code after it.
@@ -395,8 +383,32 @@ package void leave(Reading)(ref Reading reading, in uint first) {
 
 // The function has the parameter or the variable `value` from here on.
 package void begin(Reading)(ref Reading reading, in StoredValue value) {
-    if (!reading.isInvalid && isDestroyed(reading, value.type))
-        reading.addLive(Live(value));
+    if (reading.isInvalid || !isDestroyed(reading, value.type))
+        return;
+    reading.addLive(Live(value));
+    // D checks the destructor here and gives the function its attributes, also
+    // when nothing gets to the end of the scope.
+    reading.readUnreachable({ destroy(reading, value); });
+}
+
+
+// D checks the destructor of `value`, the variable that is the result of the
+// function, and gives the function its attributes, but the caller destroys the
+// value. dmd counts what the destructor throws when control leaves the scope of
+// the variable. The rules know that at a `return`; another exit makes the
+// answer uncertain.
+package void addEndOfResult(Reading)(
+    ref Reading reading,
+    in StoredValue value,
+) {
+    if (reading.isInvalid || !isDestroyed(reading, value.type))
+        return;
+    const start = reading.mark;
+    destroy(reading, value);
+    const canThrow = reading.canThrowSince(start);
+    reading.discardSince(start);
+    if (canThrow)
+        reading.addThrow;
 }
 
 

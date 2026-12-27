@@ -317,15 +317,19 @@ package void storeTexts(Reading)(
     import snakebite.frontends.rules.value: Value;
     import std.algorithm.searching: all;
 
-    // An initial value has no text most of the time. A type that can refer to
-    // memory has the alignment of an address.
+    // An initial value has no text most of the time. `type` can refer to
+    // memory, so it has the alignment of an address.
     if ((cast(const(size_t)[]) image).all!(word => word == 0))
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const kind = elaboration.kindOf(type);
     void storePart(in Type part, in size_t start) {
+        if (part.isBasic)
+            return;
         const facts = reading.factsOf(part);
+        if (!facts.isDynamicArray && !facts.canHoldAddress)
+            return;
         storeTexts(
             reading,
             part,
@@ -347,11 +351,9 @@ package void storeTexts(Reading)(
         }
         case staticArray: {
             const element = elaboration.nextOf(type);
-            const facts = reading.factsOf(element);
-            if (!element.isBasic
-                    && (facts.isDynamicArray || facts.canHoldAddress))
-                foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
-                    storePart(element, i * facts.size);
+            const size = reading.factsOf(element).size;
+            foreach (i; 0 .. cast(size_t) elaboration.lengthOf(type))
+                storePart(element, i * size);
             return;
         }
         case struct_, union_:

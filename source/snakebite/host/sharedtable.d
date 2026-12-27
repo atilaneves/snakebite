@@ -256,17 +256,19 @@ public struct SharedTable(Key, Value) {
     }
 
     private static size_t hashOf(Key key) {
-        static if (is(Key == class) || is(Key : const(void)*)) {
-            // A pointer's low bits are alignment, and its high bits are
-            // the same for every allocation. Mix them so that the low
-            // bits of the hash differ between nearby addresses.
+        // The low bits select the place in the table, so they must differ
+        // between keys. Those of a pointer are its alignment, and druntime
+        // gives the same low 32 bits for all structs that end with the same
+        // integer.
+        static if (is(Key == class) || is(Key : const(void)*))
+            // `auto`: the mix changes it.
             auto bits = cast(size_t) cast(const(void)*) key;
-            bits ^= bits >> 32;
-            bits *= 0x9E37_79B9_7F4A_7C15UL;
-            return bits ^ (bits >> 29);
-        } else {
-            return object.hashOf(key);
-        }
+        else
+            // `auto`: the mix changes it.
+            auto bits = object.hashOf(key);
+        bits ^= bits >> 32;
+        bits *= 0x9E37_79B9_7F4A_7C15UL;
+        return bits ^ (bits >> 29);
     }
 
     private static bool same(const Key left, const Key right) {

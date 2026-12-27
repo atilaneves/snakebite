@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Scope;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.meanings: FieldIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
@@ -18,7 +19,8 @@ import snakebite.frontends.rules.value:
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, DotParts, IndexParts, Node, Operator, Qualifiers, SliceParts;
+    BasicType, DotParts, IndexParts, Node, Operator, Qualifiers, Safety,
+    SliceParts;
 import snakebite.language.call.druntimehook: DruntimeHook;
 import std.typecons: nullable, Nullable;
 
@@ -566,9 +568,12 @@ private bool isRuntime(Reading)(
     in Entity base,
     in IdentifierNumber name,
 ) {
-    if (base.isValue || base.meaning.isFunction)
+    if (base.isValue)
         return true;
-    if (isFunctionSymbol(*reading.elaboration, base.meaning))
+    // It says something of the function, which does not run.
+    if (name == Identifiers.WellKnown.mangleof_)
+        return base.meaning.isValue;
+    if (namesFunction(reading, base.meaning))
         return true;
     return base.meaning.isValue && !isOfType(name);
 }
@@ -671,25 +676,27 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "`&` before a sequence");
         if (operand.meaning.isField)
             return valueOf(reading, operand, operandNode);
-        // dmd gives `*null` an address.
-        const isBehindNull = operand.meaning.isValue
-            && reading.elaboration.valueOf(operand.meaning).type
-                .isAny(BasicType.noreturn_);
-        if (isBehindNull)
-            reading.notImplemented(node, "the address of this expression");
+        const isOfNull = operand.meaning.isValue && reading.elaboration
+            .valueOf(operand.meaning).type.isAny(BasicType.noreturn_);
+        if (isOfNull)
+            reading.notImplemented(node, "the address of what `null` is for");
         // Nothing else that is known at compile time has an address.
         return reading.invalid;
     }
     const value = operand.value;
     if (value.isAddressUnknown)
         reading.notImplemented(node, "the address of this expression");
+    if (value.type.isAny(BasicType.noreturn_))
+        reading.notImplemented(node, "the address of what `null` is for");
     if (!value.hasAddress)
         return reading.invalid;
     // The rules keep the value and not the variable.
     if (value.isConstant)
         reading.notImplemented(node, "the address of a constant variable");
     addAddressed(reading, operandNode);
-    reading.findings.isSafe = false;
+    // dmd permits the address of a field and of an element in `@safe` code.
+    if (isVariable(reading, operandNode))
+        reading.findings.safe = Finding.broken;
     const type = reading.elaboration.pointerTo(value.type);
     // `&*a` is `a`, which can be null.
     if (reading.node(operandNode).kind == Node.Kind.dereference) {
@@ -701,6 +708,8 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
             reading.factsOf(type).size,
         );
         pointer.points = value.owner;
+        if (isOfPointer(reading, operandNode))
+            pointer.addressable = Addressable.unknown;
         return pointer;
     }
     // dmd takes the address of the elements of an array while it compiles, and
@@ -709,6 +718,31 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         == TypeTable.Kind.staticArray;
     guardAddressOf(reading, value.path, node);
     return addressAs(reading, isArray ? value.withoutName : value, type);
+}
+
+
+// Whether the expression at `node` is `*a` and `a` is not itself an address
+// that the text takes. dmd replaces `&*a` with `a`, which can have an address
+// (`visitAddr` in `optimize.d`).
+private bool isOfPointer(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.node(node).kind != Node.Kind.dereference)
+        return false;
+    const pointer = reading.firstChild(node);
+    return reading.node(pointer).kind != Node.Kind.addressOf
+        || isOfPointer(reading, reading.firstChild(pointer));
+}
+
+
+// Whether the expression at `node` is the name of a variable or a parameter. In
+// D, `this` is not one.
+private bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.constructors: isThis;
+
+    const kind = reading.node(node).kind;
+    return (kind == Node.Kind.name || kind == Node.Kind.slot)
+        && !isThis(reading, node)
+        && meaningOf(*reading.elaboration, reading.source, node).isLocal;
 }
 
 
@@ -986,12 +1020,10 @@ private Value fieldValue(Reading)(
             cast(size_t) field.offset,
             node,
         );
-    // D does not permit each access to a pointer that has the storage of
-    // another field in `@safe` code, and at compile time only that to the field
-    // that was written last.
     const isUnion = elaboration.kindOf(value.type) == TypeTable.Kind.union_;
     if (isUnion) {
-        reading.findings.isSafe = false;
+        stopAtUnsafeField(reading, value.type, field.type, node);
+        // At compile time D permits only the field that was written last.
         stopNext(reading, node, StoppedOperation.unionField);
     }
     // While dmd compiles, it is the struct on the right of the assignment.
@@ -1016,6 +1048,38 @@ private Value fieldValue(Reading)(
         part.points = value.points;
     checkRunnable(reading, part, node);
     return part;
+}
+
+
+// Stops where dmd can refuse the access at `node`, to a field of the type
+// `field` of the union `type`, in `@safe` code. Each field of a union has the
+// storage of the others.
+private void stopAtUnsafeField(Reading)(
+    ref Reading reading,
+    in Type type,
+    in Type field,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+
+    // dmd refuses it only where the text says `@safe`: a function that has no
+    // such attribute gets it all the same.
+    if (reading.promises.safety == Safety.safe
+            && hasPointers(*reading.elaboration, field))
+        reading.notImplemented(node, "a pointer of a union in `@safe` code");
+    if (!reading.needsAttributes)
+        return;
+    const aggregate = reading.elaboration.aggregateOf(type);
+    foreach (i; 0 .. aggregate.numFields) {
+        const other = reading.elaboration
+            .field(FieldIndex(aggregate.first.value + i));
+        // A write to one of them can change a `const` value.
+        if (other.type.qualifiers != field.qualifiers)
+            reading.notImplemented(
+                node,
+                "a union whose fields have different qualifiers",
+            );
+    }
 }
 
 
@@ -1236,8 +1300,10 @@ private Entity property(Reading)(
             Value.ofConstant(reading.lengthOfText(value), BasicType.ulong_),
         );
     const isPointer = name == WellKnown.ptr_;
-    if (isPointer)
-        reading.findings.isSafe = false;
+    // Nothing is at the address when the array is empty.
+    if (isPointer
+            && (isSlice || elaboration.lengthOf(value.type) == 0))
+        reading.findings.safe = Finding.broken;
     if (isPointer && !isSlice) {
         if (!value.hasAddress || value.isConstant)
             reading.notImplemented(node, "`.ptr` of this static array");
@@ -1399,7 +1465,12 @@ private Value elementOf(Reading)(
             return Value.init;
     }
     const target = moved(reading, node, Operator.add, pointer, index);
-    return behind(reading, reading.settled(target), node);
+    // `auto`: it gets the owner.
+    auto result = behind(reading, reading.settled(target), node);
+    // dmd does not look through the index of a pointer (`visitIndex` in
+    // `escape.d`).
+    result.owner = Owner.other;
+    return result;
 }
 
 
@@ -1627,16 +1698,20 @@ private Value element(Reading)(
     checkConstant(reading, array, node);
     const type = reading.elaboration.nextOf(array.type);
     const place = elementPlace(reading, operands, node);
-    // `auto`: it is a variable only when the array is one.
+    // `auto`: it gets the owner. It is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
     checkRunnable(reading, result, node);
     result.path = isSlice
         ? Path(Path.Kind.element)
         : array.path.toElement(index.isConstant);
-    if (isSlice)
+    if (isSlice) {
+        result.owner = array.points;
         return result;
-    result.addressable = array.hasAddress ? Addressable.yes : Addressable.no;
+    }
+    result.addressable = array.addressable;
     result.owner = array.owner;
+    if (!type.isBasic)
+        result.points = array.points;
     // With an index that is no constant, a temporary has the address.
     const isInArray = array.access == Access.direct || index.isConstant;
     result.access = isInArray ? array.access : Access.behindPointer;
@@ -2331,7 +2406,9 @@ private void checkBounds(Reading)(
 }
 
 
-// A slice of all elements of the static array `array`.
+// A slice of all elements of the static array `array`, which the source does
+// not have to ask for. dmd permits it in `@safe` code also for a variable of
+// the function, without its option `-preview=dip1000`.
 package Value sliceOfArray(Reading)(
     ref Reading reading,
     in Value array,
@@ -2353,9 +2430,6 @@ package Value sliceOfArray(Reading)(
         elaboration.lengthOf(array.type),
     );
     reading.loadAddress(place + arrayPointerOffset, reading.placeOf(array));
-    // D finds out if such a slice can go to a function in `@safe` code.
-    if (array.owner != Owner.other)
-        reading.findings.isSafe = false;
     // `auto`: it gets the owner.
     auto slice = Value.ofPlace(place, type);
     // An array with no address is in a temporary of the function.

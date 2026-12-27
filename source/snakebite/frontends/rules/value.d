@@ -422,7 +422,8 @@ package(snakebite.frontends) struct Value {
     }
 
     // The constant of `type`, which is not a basic type, that has `bits` at
-    // compile time.
+    // compile time: those of a text, or those of the number for an enum of
+    // numbers.
     package static Value ofBits(in ulong bits, in Type type) {
         // `auto`: it gets the bits.
         auto value = ofInitial(type);

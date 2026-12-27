@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.aggregates:
-    Aggregate, declares, demandFields, hasCopyConstructor, hasFixedField,
+    Aggregate, declares, demandFields, hasCopyOrMoveConstructor, hasFixedField,
     readFields;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction;
@@ -124,7 +124,7 @@ package Aggregate.LayoutState measure(Lookup)(
     // The condition of a `static if` can say what the aggregate declares, and
     // it can need the layout itself.
     // `auto`: the fields change it.
-    auto isOfFunctions = !hasCopyConstructor(elaboration, type);
+    auto isOfFunctions = !hasCopyOrMoveConstructor(elaboration, type);
     // `auto`: the fields change it.
     auto hasDestructor =
         declares(elaboration, type, Identifiers.WellKnown.__dtor_);
@@ -287,6 +287,23 @@ package(snakebite.frontends) bool canHoldAddress(Lookup)(
 }
 
 
+// As above, for each type: `hasPointers` of dmd.
+package bool hasPointers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    const kind = elaboration.kindOf(type);
+    if (kind == TypeTable.Kind.staticArray)
+        return elaboration.lengthOf(type) != 0
+            && hasPointers(elaboration, elaboration.nextOf(type));
+    if (kind.isAggregate) {
+        demandFields(elaboration, type);
+        measure(elaboration, type);
+    }
+    return canHoldAddress(elaboration, type);
+}
+
+
 // Whether the rules for functions have values of `type`.
 package bool isOfFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -329,11 +346,13 @@ package string missingFor(Lookup)(
     const kind = elaboration.kindOf(inner);
     if (kind == TypeTable.Kind.enum_)
         return "a value of an `enum` type in a function";
+    if (kind == TypeTable.Kind.associativeArray)
+        return "a value of an associative array in a function";
     if (!kind.isAggregate || readFields(elaboration, inner)
             != Aggregate.State.known)
         return valueOfOtherType;
-    if (hasCopyConstructor(elaboration, inner))
-        return "a struct with a copy constructor";
+    if (hasCopyOrMoveConstructor(elaboration, inner))
+        return "a struct with a copy or a move constructor";
     foreach (index; elaboration.aggregateOf(inner).indices) {
         const field = elaboration.field(index).type;
         if (!isOfFunctions(elaboration, field))

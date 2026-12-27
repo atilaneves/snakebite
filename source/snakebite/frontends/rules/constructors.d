@@ -308,7 +308,7 @@ private Changed changedAt(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // Whether the expression at `node` is the `this` of the function itself.
-private bool isThis(Reading)(ref Reading reading, in NodeIndex node) {
+package bool isThis(Reading)(ref Reading reading, in NodeIndex node) {
     const item = reading.node(node);
     const slot = reading.elaboration
         .templateOf(reading.source.instance).thisSlot;

@@ -18,6 +18,7 @@ package Meaning propertyOfModule(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.mangling: mangledModuleName;
     import snakebite.frontends.rules.names: moduleMeaning;
     import snakebite.frontends.rules.properties: isTextOf;
     import snakebite.frontends.rules.strings: textMeaning;
@@ -41,40 +42,8 @@ package Meaning propertyOfModule(Lookup)(
         elaboration,
         isStringof
             ? "module " ~ lastNameOf(elaboration, scope_)
-            : mangledName(elaboration, scope_, node),
+            : mangledModuleName(elaboration, scope_),
     );
-}
-
-
-// The mangled name of the module of `scope_`, which the property at `node` asks
-// for: the length and the text of each part of the name.
-private string mangledName(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-) {
-    import std.algorithm.iteration: filter, map;
-    import std.algorithm.searching: count;
-    import std.array: join;
-    import std.conv: text;
-
-    // `auto`: a range.
-    auto parts = scope_.moduleName.map!(part => scope_.identifierAt(part));
-    if (parts.empty)
-        return text(scope_.nameOfFile.length, scope_.nameOfFile);
-    // A second one refers to the first one.
-    const isRepeated = !parts.save
-        .filter!(part => parts.save.count(part) > 1)
-        .empty;
-    if (isRepeated)
-        scope_.notImplemented(
-            node,
-            "the mangled name of a module with a part two times",
-        );
-    return parts
-        .map!(part => elaboration.spellingOf(part))
-        .map!(spelling => text(spelling.length, spelling))
-        .join;
 }
 
 

@@ -9,8 +9,10 @@ private:
 
 
 import snakebite.frontends.rules.arrays: noteReturnedArray;
+import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
-    construct, endExpression, isCopied, isDestroyed, leave, resultAtEnd;
+    addEndOfResult, construct, endExpression, isCopied, isDestroyed, leave,
+    resultAtEnd, StoredValue;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Owner, Value;
@@ -284,28 +286,31 @@ private void returnValue(Reading)(
     in NodeIndex node,
     in Value value,
 ) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+
     if (reading.isInvalid)
         return;
-    final switch (value.points) with (Owner) {
-        case function_:
-            reading.invalid;
-            return;
+    // A type with no pointer cannot hold an address.
+    const points = value.points != Owner.other
+        && hasPointers(*reading.elaboration, value.type)
+        ? value.points
+        : Owner.other;
+    final switch (points) with (Owner) {
+        case other:
+            break;
         case unknown:
             reading.notImplemented(
                 node,
-                "a function that returns the address of what a call gives",
+                "a result with the address of a parameter or a variable",
             );
         case caller:
-            if (reading.isWrittenSafe) {
-                reading.invalid;
-                return;
-            }
-            // D infers that the parameter is a `return` one, so the function
-            // can still be `@safe`.
             reading.findings.givesAddress = true;
+            if (!givesEachPlace(reading))
+                reading.findings.safe = Finding.unknown;
             break;
-        case other:
-            break;
+        case function_:
+            reading.invalid;
+            return;
     }
     if (isReturnedInMemory(reading, value.type))
         return returnInMemory(reading, node, value);
@@ -373,11 +378,46 @@ private void returnInMemory(Reading)(
         : value;
     if (!isThere)
         construct(reading, result, reading.returnPlace, node);
+    else
+        addEndOfResult(
+            reading,
+            StoredValue(value.type, reading.returnPlace, node),
+        );
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
     if (isStaticArray(reading, value.type))
         noteReturnedArray(reading, value, operandNode);
     reading.returnVoid;
+}
+
+
+// Whether a `@safe` function can return the address of each of its `ref`
+// parameters and of `this`: it has `return`, or D infers that.
+private bool givesEachPlace(Reading)(ref Reading reading) {
+    import snakebite.frontends.rules.functions: isInferred;
+    import std.algorithm.searching: all;
+
+    // A function literal.
+    if (reading.function_.isNone)
+        return false;
+    // `auto`: a question to it can change it.
+    auto elaboration = reading.elaboration;
+    const function_ = elaboration.functionAt(reading.function_);
+    const canInfer = isInferred(*elaboration, reading.function_);
+    bool canGive(in bool isReturn, in bool isReturnScope) {
+        return isReturn ? !isReturnScope : canInfer;
+    }
+    const template_ = elaboration.instance(function_.instance).template_;
+    const attributes = &reading.source.template_(template_).attributes;
+    if (function_.hasThis
+            && !canGive(attributes.isReturn, attributes.isReturnScope))
+        return false;
+    return reading.source.calledWith(template_).all!((node) {
+        const storage = reading.source.storageOf(node);
+        const passedAs = reading.source.node(node).passedAs;
+        return (!passedAs.isRef && !passedAs.isAuto)
+            || canGive(storage.isReturn, storage.isReturnScope);
+    });
 }
 
 
@@ -393,6 +433,9 @@ private void returnPlace(Reading)(
         return;
     if (value.isAddressUnknown)
         reading.notImplemented(node, "a `ref` to this expression");
+    // dmd converts the value first, and the result can have another address.
+    if (value.type != reading.findings.returnType.get)
+        reading.notImplemented(node, "a `ref` to a value of another type");
     if (!value.hasAddress || value.owner == Owner.function_) {
         reading.invalid;
         return;
@@ -402,11 +445,8 @@ private void returnPlace(Reading)(
             node,
             "a `ref` to what a call of another function returns",
         );
-    // D permits it in a function that is not `@safe`.
-    if (value.owner == Owner.caller)
-        reading.findings.isSafe = false;
-    if (value.type != reading.findings.returnType.get)
-        reading.notImplemented(node, "a `ref` to a value of another type");
+    if (value.owner == Owner.caller && !givesEachPlace(reading))
+        reading.findings.safe = Finding.unknown;
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);

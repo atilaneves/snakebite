@@ -221,7 +221,7 @@ package Match deducedArgument(Lookup)(
 // qualifiers around it.
 package struct Unqualified {
     package NodeIndex node;
-    private Qualifiers qualifiers;
+    package Qualifiers qualifiers;
 }
 
 
