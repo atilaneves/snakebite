@@ -897,8 +897,11 @@ private Value chosenArm(Reading)(
             parts.first,
             "a `?:` of an enum with values that are no integers",
         );
-    if (isUnified)
-        return castTo(reading, chosen, commonType(chosen.basic, other.basic));
+    if (isUnified) {
+        const common = commonType(chosen.basic, other.basic);
+        // A `const double` becomes a `double`.
+        return castTo(reading, chosen, common).reinterpreted(Type(common));
+    }
     if (!chosen.isInteger || !other.isInteger) {
         if (hasLifetime(reading, chosen.type)
                 || hasLifetime(reading, other.type))
@@ -968,7 +971,7 @@ private EnumTarget enumOfArm(in Value arm, in Value other, in BasicType type)
 
 // Whether dmd leaves the arm `arm` of a `?:` of the type `type` as it is, when
 // `other` is the other arm. It promotes no arm when both have one basic type.
-private bool isArmKept(in Value arm, in Value other, in BasicType type)
+package bool isArmKept(in Value arm, in Value other, in BasicType type)
     @safe @nogc nothrow pure
 {
     if (arm.basic != type)

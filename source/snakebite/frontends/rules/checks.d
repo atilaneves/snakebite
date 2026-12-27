@@ -14,7 +14,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation:
     Children, Condition, Declaration, Extent, Node, StaticIfParts, Template,
-    TemplateParts;
+    TemplateParts, UserAttribute;
 
 
 // The position after each byte of the text of a module.
@@ -142,15 +142,25 @@ private bool areAttributesValid(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.attributes: isValidAttribute;
+
+    foreach (attribute; scope_.userAttributes)
+        if (isRead(elaboration, scope_, attribute)
+                && !isValidAttribute(elaboration, scope_, attribute.node))
+            return false;
+    return true;
+}
+
+
+// Whether `attribute` is in the module, and in no template.
+private bool isRead(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in UserAttribute attribute,
+) {
     import snakebite.frontends.rules.names: isActive;
 
-    foreach (attribute; scope_.userAttributes) {
-        const isRead = !attribute.node.isNone && attribute.template_.isNone
-            && isActive(elaboration, scope_, attribute.condition);
-        if (isRead && !isValidAttribute(elaboration, scope_, attribute.node))
-            return false;
-    }
-    return true;
+    return !attribute.node.isNone && attribute.template_.isNone
+        && isActive(elaboration, scope_, attribute.condition);
 }
 
 
@@ -245,25 +255,38 @@ private bool areValid(Lookup)(
     const inOrder = elaboration.openBlock(elaboration.scopeOf(scope_.module_));
     const end = scope_.end;
     // `auto`: it goes to the end.
-    auto declarations = start.declarationsTo(end);
+    auto unchecked = Unchecked!(typeof(start.declarationsTo(end)))(
+        start.declarationsTo(end),
+        start.attributesTo(end),
+    );
     return areValid(
             elaboration,
             scope_,
             scope_.topLevelNodes(start, end),
-            declarations,
+            unchecked,
         )
-        && areValidBefore(elaboration, scope_, endOfText, declarations);
+        && areValidBefore(elaboration, scope_, endOfText, unchecked);
+}
+
+
+// The declarations of a part of a module, and the attributes of its source, that
+// are not checked yet.
+private struct Unchecked(Declarations) {
+    import snakebite.frontends.syntax.representation: Extent;
+
+    private Declarations _declarations;
+    private typeof(Extent.init.attributesTo(Extent.init)) _attributes;
 }
 
 
 // As above, for `nodes`, the ones of the module or of a branch of a `static
-// if`. `declarations` starts with the first declaration that is not checked,
-// and goes on up to the last mixin or `static if` of the nodes.
+// if`. `unchecked` starts with the first declaration that is not checked, and
+// goes on up to the last mixin or `static if` of the nodes.
 private bool areValid(Declarations, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     Children nodes,
-    ref Declarations declarations,
+    ref Unchecked!Declarations unchecked,
 ) {
     import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 
@@ -273,10 +296,10 @@ private bool areValid(Declarations, Lookup)(
         const position = scope_.positionOf(node);
         const place = scope_.source.placeInFile(position);
         elaboration.analysisPlace = AnalysisPlace(scope_.module_, place);
-        if (!areValidBefore(elaboration, scope_, position, declarations))
+        if (!areValidBefore(elaboration, scope_, position, unchecked))
             return false;
         const isValid = scope_.node(node).kind == Node.Kind.staticIf
-            ? isValidStaticIf(elaboration, scope_, node, declarations)
+            ? isValidStaticIf(elaboration, scope_, node, unchecked)
             : isValidMixin(elaboration, scope_, node);
         if (!isValid)
             return false;
@@ -286,26 +309,58 @@ private bool areValid(Declarations, Lookup)(
 
 
 // Checks the declarations of the module that are before the byte `position`
-// and that `declarations` still has, and takes them out.
+// and that `unchecked` still has, and takes them out.
 private bool areValidBefore(Declarations, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in uint position,
-    ref Declarations declarations,
+    ref Unchecked!Declarations unchecked,
 ) {
     import snakebite.frontends.rules.analysisorder: AnalysisPlace;
     import snakebite.frontends.rules.names: isActive;
 
-    for (; !declarations.empty; declarations.popFront) {
-        const declaration = scope_.declaration(declarations.front);
+    for (; !unchecked._declarations.empty; unchecked._declarations.popFront) {
+        const declaration = scope_.declaration(unchecked._declarations.front);
         if (declaration.start >= position)
             break;
+        if (!unchecked._attributes.empty && !areAttributesKnown(
+                elaboration, scope_, declaration.start, unchecked))
+            return false;
         const place = scope_.source.placeInFile(declaration.start);
         elaboration.analysisPlace = AnalysisPlace(scope_.module_, place);
         // D checks a local one with the template or the function.
         if (!declaration.isLocal
                 && isActive(elaboration, scope_, declaration.condition)
                 && !isValid(elaboration, scope_, declaration))
+            return false;
+    }
+    return unchecked._attributes.empty
+        || areAttributesKnown(elaboration, scope_, position, unchecked);
+}
+
+
+// As above, for the names in the attributes that are in no template.
+private bool areAttributesKnown(Declarations, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint position,
+    ref Unchecked!Declarations unchecked,
+) {
+    import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+    import snakebite.frontends.rules.attributes: isAttributeKnown;
+
+    for (; !unchecked._attributes.empty; unchecked._attributes.popFront) {
+        const attribute = scope_.attribute(unchecked._attributes.front);
+        if (!isRead(elaboration, scope_, attribute))
+            continue;
+        const start = scope_.positionOf(attribute.node);
+        if (start >= position)
+            break;
+        elaboration.analysisPlace = AnalysisPlace(
+            scope_.module_,
+            scope_.source.placeInFile(start),
+        );
+        if (!isAttributeKnown(elaboration, scope_, attribute.node))
             return false;
     }
     return true;
@@ -355,7 +410,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    ref Declarations declarations,
+    ref Unchecked!Declarations unchecked,
 ) {
     import snakebite.frontends.rules.compiletime: staticCondition;
     import std.algorithm.iteration: filter;
@@ -388,7 +443,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
             elaboration,
             scope_,
             scope_.children(branch),
-            declarations,
+            unchecked,
         );
 }
 

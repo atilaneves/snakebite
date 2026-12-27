@@ -23,6 +23,7 @@ package Meaning aliasedMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: isName, meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
+    import snakebite.frontends.rules.traits: isRefusedName;
 
     const node = unmixed(elaboration, scope_, written);
     if (node.isNone)
@@ -42,6 +43,8 @@ package Meaning aliasedMeaning(Lookup)(
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isRuntime)
         scope_.notImplemented(node, "an alias of this value");
+    if (isRefusedName(elaboration, scope_, meaning, node))
+        return Meaning.invalid;
     if (!meaning.isValue)
         return meaning;
     if (kind == Node.Kind.traits)

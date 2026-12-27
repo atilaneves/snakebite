@@ -54,6 +54,8 @@ package Meaning evaluated(Lookup)(
     // The code has no variables: those of a function are not there yet.
     reading.firstOwn = elaboration.locals.next;
 
+    // The expression is all that there is: it is as a statement.
+    reading.startStatement(node);
     // `auto`: it can get the type `wanted`.
     auto value = expression(reading, node);
     if (reading.isInvalid || !value.isUsable)

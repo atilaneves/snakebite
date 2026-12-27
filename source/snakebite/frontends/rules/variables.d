@@ -215,6 +215,15 @@ private bool demandInitial(Lookup)(
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
     const isValid = readInitial(elaboration, index);
+    const own = elaboration.scopeOf(variable);
+    // dmd reads the value of a variable that is not fixed after all the
+    // declarations.
+    if (!isValid && !variable.isFixed && variable.instance.isNone
+            && own.isWaiting)
+        own.notImplemented(
+            variable.node,
+            "a variable whose value can use a later mixin or `static if`",
+        );
     elaboration.variableAt(index).state = isValid ? State.valid : State.invalid;
     return isValid;
 }
@@ -345,12 +354,43 @@ package Meaning ofVariable(Lookup)(
     const variable = elaboration.variableAt(index);
     if (!variable.isFixed || variable.record.isExtern)
         return Meaning.invalid;
+    if (elaboration.isInAttribute)
+        checkIsTyped(elaboration, variable, scope_, node);
     if (!demandInitial(elaboration, index))
         return Meaning.invalid;
     const initial = elaboration.variableAt(index).initial;
     if (initial == Meaning.unset)
         scope_.notImplemented(node, "the value of this variable");
     return initial;
+}
+
+
+// Stops when dmd can read the type of `variable` at `node` before it gives the
+// variable the qualifiers that are before the type: `im` is an `int` in
+// `enum a = im; immutable int im = 1;`. After that it is an `immutable(int)`,
+// and an earlier use can ask for the variable first.
+package void checkIsTyped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.statements: qualifiersOfInferred;
+
+    const place = elaboration.analysisPlace;
+    if (place.module_ != variable.module_ || !variable.instance.isNone)
+        return;
+    const own = elaboration.scopeOf(variable);
+    const type = own.parts!StaticVariableParts(variable.node).type;
+    if (own.node(type).kind != Node.Kind.qualified
+            || !qualifiersOfInferred(own, type).isNull)
+        return;
+    const position = own.source.placeInFile(own.positionOf(variable.node));
+    if (position >= place.position)
+        scope_.notImplemented(
+            node,
+            "the type of a variable with a qualifier before its declaration",
+        );
 }
 
 
@@ -373,6 +413,8 @@ package Value variableValue(Reading)(
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);
     if (!isKnown)
         return storedVariable(reading, index, node);
+    if (elaboration.isInAttribute)
+        checkIsTyped(*elaboration, variable, reading.source, node);
     if (!demandInitial(*elaboration, index))
         return reading.invalid;
     const initial = elaboration.variableAt(index).initial;

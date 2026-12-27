@@ -252,6 +252,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private MixedNames _mixedNames;
     private DeclaredNodes _declaredNodes;
     private KnownAttributes _knownAttributes;
+    // The attributes of the source whose arguments the rules are reading, the
+    // innermost last.
+    private Column!(KnownAttributes.Key) _openAttributes;
+    // Whether a declaration has asked for attributes, which is before dmd
+    // demands their values.
+    package bool hasEarlyRequest;
     private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
@@ -800,6 +806,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The scope of `instance`, or of `module_` when there is no instance.
     package Scope scopeIn(in ModuleIndex module_, in InstanceIndex instance) {
         return instance.isNone ? scopeOf(module_) : scopeOf(instance);
+    }
+
+    // The rules read the arguments of the attribute `key` until the result
+    // goes.
+    package auto startAttribute(in KnownAttributes.Key key) return
+        @safe nothrow pure
+    {
+        // `auto`: the result moves out.
+        auto truncated = _openAttributes.truncatedAtEnd;
+        _openAttributes.put(key);
+        return truncated;
+    }
+
+    package bool isInAttribute() const @safe @nogc nothrow pure {
+        return _openAttributes.length != 0;
+    }
+
+    package bool isReading(in KnownAttributes.Key attribute) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind;
+
+        return _openAttributes.items.canFind(attribute);
     }
 
     // What the arguments of the attribute `key` mean, as a sequence, or

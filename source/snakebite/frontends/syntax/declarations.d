@@ -1291,8 +1291,15 @@ private void enumMember(ref Parser parser) @safe {
         parser.wholeAssignment;
     else
         parser.absent;
+    const hasAttributes = parser.numPassedAttributes != numPassed;
     readPassedAttributes(parser, numPassed);
     parser.close(member);
+    if (hasAttributes) {
+        // `auto`: it gets what the text says.
+        auto node = parser.node(member);
+        node.setUserAttributes;
+        parser.setNode(member, node);
+    }
     if (parser.token != Token.Kind.braceClose)
         parser.expect(Token.Kind.comma);
 }
