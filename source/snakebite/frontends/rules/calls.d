@@ -13,6 +13,7 @@ import snakebite.frontends.rules.lifetimes:
 import snakebite.frontends.rules.meanings:
     FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
+import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -57,12 +58,18 @@ package Value callValue(Reading)(
     const callee = calleeOf(reading, calleeNode);
     if (reading.isInvalid)
         return Value.init;
-    // An instance of a struct takes the place of the template.
+    // An instance of a template that is no function takes the place of the
+    // template, and the arguments of the template are not for the call.
     const isInstance = reading.node(calleeNode).kind == Node.Kind.instance
-        && isAggregateTemplate(*elaboration, callee.meaning);
+        && callee.meaning.isSymbol
+        && !isFunctionSymbol(*elaboration, callee.meaning);
     const named = isInstance
         ? meaningOf(*elaboration, reading.source, calleeNode)
         : callee.meaning;
+    // The function in the template can take the rest of the arguments of the
+    // template from the call.
+    if (isInstance && !named.isValid)
+        reading.notImplemented(node, callOfTemplate);
     if (named.isType && elaboration.kindOf(named.type).isAggregate) {
         const constructor = memberOf(
             *elaboration,
@@ -85,10 +92,18 @@ package Value callValue(Reading)(
         addUnowned(reading, literal, node);
         return literal;
     }
-    if (!readArguments(reading, node, calleeNode, firstCalled, callee, start))
+    // A function in a template in a struct has no `this` here.
+    if (isInstance && callee.hasReceiver)
+        reading.notImplemented(node, callOfTemplate);
+    const called = Callee(named, callee.hasReceiver);
+    const firstExplicit = isInstance ? elaboration.numHeld : firstHeld;
+    if (!readArguments(reading, node, calleeNode, firstCalled, called, start))
         return Value.init;
-    return callOf(reading, node, callee, firstHeld, firstCalled);
+    return callOf(reading, node, called, firstExplicit, firstCalled);
 }
+
+
+private enum callOfTemplate = "a call of this template";
 
 
 // The value of `S(a, b)` at `node`, where `S`, the struct `type`, has the
@@ -228,36 +243,24 @@ private Type typeOfConstructed(Reading)(
 }
 
 
-private bool isAggregateTemplate(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Meaning callee,
-) {
-    if (!callee.isSymbol)
-        return false;
-    const symbol = elaboration.symbolOf(callee);
-    return elaboration.scopeOf(symbol.module_)
-        .template_(symbol.template_).isAggregate;
-}
-
-
 // What the callee at `node` of a call means. Holds its arguments when it is a
 // template with arguments. The value that a member is called on becomes the
 // first argument.
 private Callee calleeOf(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.constructors: constructorOfThis;
-    import snakebite.frontends.rules.entities: entityOf, thisValue;
+    import snakebite.frontends.rules.entities: entityOf, isMember, thisValue;
     import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
 
     const kind = reading.node(node).kind;
-    if (kind == Node.Kind.dot)
+    if (isMember(reading.source, node))
         return calledMember(reading, node);
     if (kind == Node.Kind.instance) {
         const template_ = reading.firstChild(node);
         // `auto`: it gets the meaning with the arguments.
         auto callee = Callee.init;
-        if (reading.node(template_).kind == Node.Kind.dot) {
+        if (isMember(reading.source, template_)) {
             callee = calledMember(reading, template_);
             callee.meaning = holdArguments(
                 *reading.elaboration,
@@ -397,10 +400,9 @@ private Callee calledMember(Reading)(ref Reading reading, in NodeIndex node) {
     const receiver = receiverOf(reading, node);
     if (receiver.value.isNull)
         return ofThis(reading, receiver.callee, node);
-    reading.elaboration.addCallArgument(CallArgument(
-        receiver.value.get,
-        reading.firstChild(node),
-    ));
+    reading.elaboration.addCallArgument(
+        CallArgument(receiver.value.get, receiver.node),
+    );
     return Callee(receiver.callee, receiver.isMember);
 }
 
@@ -418,7 +420,7 @@ private bool readArguments(Reading)(
     in Callee callee,
     in Reading.Mark start,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: valueOperand;
     import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
     import snakebite.frontends.rules.order: canAssign;
     import snakebite.frontends.rules.typetable: isAggregate;
@@ -458,8 +460,10 @@ private bool readArguments(Reading)(
                 keepBefore(reading, callee, firstCalled, i, argument);
         }
         // `auto`: the call can get a copy.
-        auto value =
-            reading.readFolded(argument, () => anyOperand(reading, argument));
+        auto value = reading.readFolded(
+            argument,
+            () => valueOperand(reading, argument),
+        );
         if (reading.isInvalid)
             return false;
         if (value.isAddressUnknown)
@@ -742,9 +746,12 @@ package Value callWithoutParentheses(Reading)(
     }
     const numArguments =
         elaboration.callArguments.length - firstCalled - called.hasReceiver;
-    if (node == reading.target
-            && canTakeMore(*elaboration, callee, numArguments))
+    if (node == reading.target && !reading.assigned.isNone
+            && canTakeMore(*elaboration, callee, numArguments)
+            && takesAssigned(reading, node, called, firstCalled))
         reading.notImplemented(node, "an assignment that calls a function");
+    if (reading.isInvalid)
+        return Value.init;
     return callOf(reading, node, called, elaboration.numHeld, firstCalled);
 }
 
@@ -769,6 +776,60 @@ private bool canTakeMore(Lookup)(
     return elaboration
         .overloadsOf(symbol)
         .any!(each => scope_.template_(each).numCalledWith > numArguments);
+}
+
+
+// Whether a function that `callee` means takes the value of the assignment to
+// the expression at `node` as its last argument. `Elaboration.callArguments`
+// has the other ones from `firstCalled` on.
+private bool takesAssigned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Callee callee,
+    in uint firstCalled,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions: valueOperand;
+    import snakebite.frontends.rules.requests: calledMeaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // The assignment reads the value again: only its type counts here.
+    // `auto`: the rules change it.
+    auto checking = checkingOf(*elaboration, reading.source);
+    const value = valueOperand(checking, reading.assigned);
+    if (checking.isInvalid) {
+        reading.invalid;
+        return false;
+    }
+    const truncated = elaboration.startCallArguments;
+    elaboration.addCallArgument(CallArgument(value, reading.assigned));
+    const called = callee.meaning.isFunction
+        ? callee.meaning
+        : calledMeaning(
+            *elaboration,
+            reading.source,
+            node,
+            callee.meaning,
+            elaboration.numHeld,
+            firstCalled,
+            callee.hasReceiver,
+        );
+    if (!called.isFunction)
+        return called.isValid;
+    const function_ = elaboration.functionAt(called.function_);
+    const numGiven = elaboration.callArguments.length - firstCalled;
+    if (function_.numParameters < numGiven)
+        return false;
+    const actual = inoutOf(checking, node, function_, firstCalled);
+    foreach (i; 0 .. numGiven) {
+        const parameter = elaboration.parametersOf(function_)[i];
+        const type = withActual(*elaboration, parameter.type, actual);
+        const argument = elaboration.callArguments[firstCalled + i];
+        const isThis = function_.hasThis && i == 0;
+        passed(checking, argument, type, parameter.isRef, isThis);
+    }
+    return !checking.isInvalid;
 }
 
 
@@ -799,6 +860,8 @@ private Value callOf(Reading)(
         );
     if (!meaning.isSymbol)
         return reading.invalid;
+    if (!isFunctionSymbol(*elaboration, meaning))
+        reading.notImplemented(node, callOfTemplate);
     const called = calledMeaning(
         *elaboration,
         reading.source,
@@ -808,8 +871,6 @@ private Value callOf(Reading)(
         firstCalled,
         callee.hasReceiver,
     );
-    if (called.isValid && !called.isFunction)
-        reading.notImplemented(node, "a call of this template");
     if (!called.isValid)
         return reading.invalid;
     return invoked(
@@ -831,6 +892,7 @@ private Value invoked(Reading)(
     in uint firstCalled,
     in HasReceiver hasReceiver,
 ) {
+    import snakebite.frontends.rules.entities: isAmongMembers;
     import snakebite.frontends.rules.functions: isInferred;
 
     // `auto`: the rules change it.
@@ -844,7 +906,9 @@ private Value invoked(Reading)(
     if (function_.hasThis && !hasReceiver) {
         // The type of such a call needs no value in D. A default argument of a
         // static member is an error for D only when a call uses it.
-        if (elaboration.isInTypeof || isOfStaticDeclaration(reading))
+        const canBeValid = elaboration.isInTypeof
+            || isOfStaticDeclaration(reading) || isAmongMembers(reading);
+        if (canBeValid)
             reading.notImplemented(
                 node,
                 "a call of a member with no value",
@@ -1332,6 +1396,10 @@ package Nullable!Match matchOf(Lookup)(
     // `immutable`, also when it is an array that converts to a slice.
     const kind = elaboration.kindOf(from);
     const wanted = elaboration.kindOf(to);
+    // A member of an enum can go where its value can.
+    if (kind == TypeTable.Kind.enum_ && wanted != kind
+            && match == Match.none)
+        return matchOf(elaboration, elaboration.nextOf(from), to, isRef);
     const isSliced = kind == TypeTable.Kind.staticArray
         && wanted == TypeTable.Kind.dynamicArray;
     // A string literal has the type that its use needs.

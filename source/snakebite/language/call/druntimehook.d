@@ -37,6 +37,13 @@ public enum DruntimeHook {
 }
 
 
+// The names that druntime gives the types of string literals. The compiler
+// writes them in the name of a type that has one of these in it.
+public enum stringName = "string";
+public enum wstringName = "wstring";
+public enum dstringName = "dstring";
+
+
 // `_d_arraybounds_indexp(const(char)* file, uint line, size_t index,
 // size_t length)` - one call site whether the array is dynamic or
 // static, since the hook itself only ever runs on the failure path.

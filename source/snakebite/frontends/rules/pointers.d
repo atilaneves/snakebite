@@ -7,13 +7,14 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.expressions: castTo;
 import snakebite.frontends.rules.operators:
-    Operands, writeArithmetic, writeCombination;
+    Operands, operatorOnOther, typedOnly, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Operator;
+import std.typecons: nullable, Nullable;
 
 
 package bool isPointer(Reading)(ref Reading reading, in Value value) {
@@ -54,14 +55,42 @@ package Value pointerArithmetic(Reading)(
         ? (isLeft && operands.right.isInteger)
             || (isRight && operands.left.isInteger)
         : operator == Operator.subtract && isLeft && operands.right.isInteger;
+    if (!isMove && !canBeOperand(reading, operands))
+        return reading.invalid;
     if (!isMove)
-        reading.notImplemented(
-            node,
-            "an operator on a value that is not an integer",
-        );
+        reading.notImplemented(node, operatorOnOther);
     return isLeft
         ? moved(reading, node, operator, operands.left, operands.right)
         : moved(reading, node, operator, operands.right, operands.left);
+}
+
+
+// Whether D can have an arithmetic operator for the operands. It has none for
+// arrays with an address and no `[]`, and a struct has one only when it
+// declares it.
+private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+
+    bool isOperand(in Value value) {
+        const type = value.type;
+        final switch (reading.elaboration.kindOf(type)) with (TypeTable.Kind) {
+            case dynamicArray, staticArray:
+                return !value.hasAddress;
+            case associativeArray:
+                return false;
+            case struct_, union_:
+                // It stops at a member that is not a field.
+                demandFields(*reading.elaboration, type);
+                return false;
+            case basic, pointer, enum_, functionLiteral, placeholder:
+                return true;
+        }
+    }
+
+    // The other operand can be a struct that declares the operator.
+    const isLeft = isOperand(operands.left);
+    const isRight = isOperand(operands.right);
+    return isLeft && isRight;
 }
 
 
@@ -140,7 +169,7 @@ private Value difference(Reading)(
 ) {
     if (operands.left.type.unqualified != operands.right.type.unqualified
             || operands.areConstant)
-        reading.notImplemented(node, "a difference of these pointers");
+        reading.notImplemented(node, pointerDifference);
     writeArithmetic(
         reading,
         Operator.subtract,
@@ -152,7 +181,7 @@ private Value difference(Reading)(
     if (stride == 1)
         return reading.lastResult(type);
     if (stride == 0)
-        reading.notImplemented(node, "a difference of these pointers");
+        reading.notImplemented(node, pointerDifference);
     writeArithmetic(
         reading,
         Operator.divide,
@@ -166,6 +195,41 @@ private Value difference(Reading)(
 }
 
 
+private enum pointerDifference = "a difference of these pointers";
+
+
+// Whether D takes a value of `type`, which is neither an integer nor a pointer,
+// as a condition. Null when the rules do not know it.
+private Nullable!bool canBeCondition(Reading)(
+    ref Reading reading,
+    in Type type,
+) {
+    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return type.basic.isArithmetic
+                ? true.nullable
+                : Nullable!bool.init;
+        case enum_:
+            return canBeCondition(reading, elaboration.valuesOf(type));
+        case dynamicArray, associativeArray, pointer:
+            return true.nullable;
+        case staticArray:
+            return false.nullable;
+        case struct_, union_:
+            // It stops at a member that can say what the condition is.
+            demandFields(*elaboration, type);
+            return false.nullable;
+        case functionLiteral, placeholder:
+            return Nullable!bool.init;
+    }
+}
+
+
 // The value `value` as a condition: a pointer is true when it is not null, and
 // a slice when it is not all zero. An integer is itself.
 package Value asCondition(Reading)(
@@ -173,13 +237,33 @@ package Value asCondition(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
+    // Almost each condition is an integer.
+    return reading.isInvalid || value.isInteger
+        ? value
+        : otherAsCondition(reading, value, node);
+}
+
+
+// As `asCondition`, for a value that is no integer. It is seldom one, and its
+// code would only make that of each condition larger.
+pragma(inline, false)
+private Value otherAsCondition(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
-    if (reading.isInvalid || value.isInteger)
-        return value;
     if (isPointerOrNull(reading, value))
         return value.asWord;
+    static if (!Reading.hasCode) {
+        const canBe = canBeCondition(reading, value.type);
+        if (!canBe.isNull)
+            return canBe.get
+                ? typedOnly(reading, Type(BasicType.bool_))
+                : reading.invalid;
+    }
     const kind = reading.elaboration.kindOf(value.type);
     if (kind != TypeTable.Kind.dynamicArray)
         reading.notImplemented(node, "a condition of this type");

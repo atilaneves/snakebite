@@ -242,7 +242,7 @@ private Flow inSameScope(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.aggregates: checkInitial, hasDefault;
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.expressions: anyOperand;
@@ -303,9 +303,15 @@ private void declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             reading.invalid;
             return;
         }
+        checkInitial(*reading.elaboration, reading.source, node, type);
         value = initialOf(reading, type);
     }
 
+    // D permits it in `@safe` code only when each value of the memory is a
+    // value of the type.
+    if (item.kind == Node.Kind.uninitialized
+            && !isArithmeticOnly(*reading.elaboration, type))
+        reading.findings.isSafe = false;
     const isResult = isReturned && isResultType(reading, type, node);
     size_t place;
     if (isResult)
@@ -431,6 +437,21 @@ private void checkArraysIn(Reading)(
                 "an array literal in `{ a: b }` of values with a postblit",
             );
     }
+}
+
+
+// Whether `type` is a number, or an array of static size of numbers.
+private bool isArithmeticOnly(ref TypeTable types, in Type type)
+    @safe nothrow pure
+{
+    import snakebite.frontends.rules.typeconversions: isArithmetic;
+
+    // Not `auto`, which is `const` here: the loop goes to the elements.
+    Type element = type;
+    while (types.kindOf(element) == TypeTable.Kind.staticArray)
+        element = types.nextOf(element);
+    return element.isBasic && element.basic.isArithmetic
+        && element.basic != BasicType.bool_;
 }
 
 
@@ -669,6 +690,8 @@ private Flow loopWithTest(Reading)(
     in NodeIndex increment,
     in NodeIndex body_,
 ) {
+    import snakebite.frontends.rules.checking: stopAtTemplate;
+
     scope inLoop = reading.startLoop;
     Loop loop;
     const start = reading.numInstructions;
@@ -693,6 +716,7 @@ private Flow loopWithTest(Reading)(
         const beforeIncrement = reading.mark;
         beginExpression(reading);
         discarded(reading, increment);
+        stopAtTemplate(reading, increment);
         endExpression(reading, reading.firstTemporary, increment);
         if (reading.canThrowSince(beforeIncrement))
             flow.addThrow;

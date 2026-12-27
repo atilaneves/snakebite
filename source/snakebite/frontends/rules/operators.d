@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastOperand;
+    anyOperand, castRange, castTo, lastOperand, valueOperand;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.types:
@@ -60,10 +60,25 @@ package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
         && (isOrderSeen(reading, parts.left, parts.right)
             || isOrderSeen(reading, parts.right, parts.left));
     const start = isSeen ? reading.mark : Reading.Mark.init;
-    const left = anyOperand(reading, parts.left);
+    const left = operandOf(reading, reading.node(node).operator, parts.left);
     return isEquality && isComparedInMemory(reading, left, node)
         ? operandsInMemory(reading, left, node, isSeen, start)
         : operandsAfter(reading, left, node);
+}
+
+
+// Reads the operand at `node` of `operator`.
+private Value operandOf(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in NodeIndex node,
+) {
+    const refusesTypes = operator == Operator.equal
+        || operator == Operator.notEqual || operator.isShift
+        || operator == Operator.concatenate;
+    return refusesTypes
+        ? valueOperand(reading, node)
+        : anyOperand(reading, node);
 }
 
 
@@ -81,7 +96,9 @@ private Operands operandsAfter(Reading)(
     const division = canSwap ? Division.first : Division.inOrder;
     Operands operands;
     operands.left = heldBefore(reading, left, right, division);
-    operands.right = reading.settled(anyOperand(reading, right));
+    operands.right = reading.settled(
+        operandOf(reading, reading.node(node).operator, right),
+    );
     return operands;
 }
 
@@ -102,9 +119,10 @@ private Operands operandsInMemory(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const parts = reading.parts!OperandParts(node);
+    const operator = reading.node(node).operator;
     const kind = elaboration.kindOf(left.type);
     const isRightFirst = kind.isAggregate
-        && (reading.node(node).operator.isIdentity
+        && (operator.isIdentity
             || !needsParts(*elaboration, left.type));
     // `is` compares where two static arrays are, from left to right.
     const isOfAddresses = kind == TypeTable.Kind.staticArray
@@ -118,7 +136,8 @@ private Operands operandsInMemory(Reading)(
             ? heldBefore(reading, operands.left, parts.right)
             : placedBefore(reading, operands.left, parts.right);
     const middle = reading.position;
-    operands.right = reading.settled(anyOperand(reading, parts.right));
+    operands.right =
+        reading.settled(operandOf(reading, operator, parts.right));
     if (isLeftLate && !reading.isInvalid) {
         operands.right = placedBefore(reading, operands.right, parts.left);
         reading.exchange(reading.codeSince(start).first, middle);
@@ -264,6 +283,59 @@ private Value resultOf(Reading)(
 }
 
 
+// Whether both operands are numbers or characters and one of them is a
+// floating point number.
+private bool areFloating(in Operands operands) @safe @nogc nothrow pure {
+    import snakebite.frontends.rules.typeconversions:
+        isArithmetic, isFloating;
+
+    const left = operands.left.type;
+    const right = operands.right.type;
+    return left.isBasic && left.basic.isArithmetic && right.isBasic
+        && right.basic.isArithmetic
+        && (left.basic.isFloating || right.basic.isFloating);
+}
+
+
+// The result of `operator` on `operands`, one of which is a floating point
+// number, where only its type counts.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private Value floatingResult(Reading)(
+    ref Reading reading,
+    in Operator operator,
+    in Operands operands,
+)
+if (!Reading.hasCode) {
+    import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.commontypes: commonTypeOfNumbers;
+
+    final switch (operator.familyOf) with (Family) {
+        case Family.arithmetic: {
+            const type = commonTypeOfNumbers(
+                reading.elaboration.types,
+                operands.left.type,
+                operands.right.type,
+            );
+            return typedOnly(reading, type.get);
+        }
+        case Family.comparison:
+            return typedOnly(reading, Type(BasicType.bool_));
+        case Family.bitwise, Family.shift, Family.concatenation:
+            return reading.invalid;
+        case other:
+            internalFailure("this operator does not have two operands");
+    }
+}
+
+
+// A value of `type` of which only the type counts, because nothing runs it.
+package Value typedOnly(Reading)(ref Reading reading, in Type type)
+if (!Reading.hasCode) {
+    return Value.ofPlace(reading.temporary(type), type);
+}
+
+
 // The value of the operator at `node` on `operands`, one of which is not an
 // integer.
 private Value resultOfOthers(Reading)(
@@ -276,6 +348,9 @@ private Value resultOfOthers(Reading)(
     import snakebite.frontends.rules.pointers: pointerArithmetic;
 
     const operator = reading.node(node).operator;
+    static if (!Reading.hasCode)
+        if (areFloating(operands))
+            return floatingResult(reading, operator, operands);
     final switch (operator.familyOf) with (Family) {
         case Family.arithmetic:
             return pointerArithmetic(reading, node, operands);
@@ -295,15 +370,15 @@ private Value resultOfOthers(Reading)(
                 );
             reading.notImplemented(node, "a `~` of arrays");
         case Family.bitwise, Family.shift:
-            reading.notImplemented(
-                node,
-                "an operator on a value that is not an integer",
-            );
+            reading.notImplemented(node, operatorOnOther);
         case other:
             internalFailure("this operator does not have two operands");
             return Value.init;
     }
 }
+
+
+package enum operatorOnOther = "an operator on a value that is not an integer";
 
 
 // The addresses that `operands` are, as integers, for the comparison at `node`,
@@ -640,10 +715,26 @@ package imported!"snakebite.backends.bytecode.vm".Comparison comparisonOf(
 
 
 package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.typeconversions: isFloating;
     import snakebite.frontends.rules.constants: folded;
 
     const operator = reading.node(node).operator;
-    const operand = lastOperand(reading, reading.firstChild(node));
+    const operandNode = reading.firstChild(node);
+    static if (!Reading.hasCode) {
+        const unsettled = anyOperand(reading, operandNode);
+        if (reading.isInvalid)
+            return Value.init;
+        const isReal = unsettled.type.isBasic
+            && unsettled.type.basic.isFloating;
+        if (isReal)
+            return operator == Operator.complement
+                ? reading.invalid
+                : typedOnly(reading, unsettled.type);
+        if (!unsettled.isInteger)
+            reading.notImplemented(operandNode, operatorOnOther);
+        const operand = reading.settled(unsettled);
+    } else
+        const operand = lastOperand(reading, operandNode);
     if (reading.isInvalid)
         return Value.init;
     const type = operand.basic.promoted;

@@ -6,12 +6,9 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.meanings: InstanceIndex, Meaning, Symbol;
-import snakebite.frontends.rules.typeconversions: Match;
+import snakebite.frontends.rules.meanings: Meaning, Symbol;
 import snakebite.frontends.syntax.numbers: TemplateIndex;
 import snakebite.frontends.syntax.representation: Template;
-import std.algorithm.comparison: min;
-import std.typecons: Nullable;
 
 
 // Whether `symbol` stands for functions that are no templates. The choice of a
@@ -102,73 +99,6 @@ package bool isOneFunction(Lookup)(
     return template_.form == Template.Form.function_
         && template_.thisSlot.isNone
         && (set.isAlone || template_.nextOverload.isNone);
-}
-
-
-// How well the parameters of the function `own` go where `other` takes its
-// arguments: of two functions that match a call in the same way, D prefers the
-// one whose parameters the other one takes better.
-package Match functionAsSpecial(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex own,
-    in InstanceIndex other,
-) {
-    import snakebite.frontends.rules.calls: matchOf;
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.typeconversions:
-        canQualify, conversionOf;
-    import snakebite.frontends.syntax.representation: ParameterParts;
-
-    const from = elaboration.scopeOf(own);
-    const to = elaboration.scopeOf(other);
-    const ownTemplate = elaboration.templateOf(own);
-    const otherTemplate = elaboration.templateOf(other);
-    if (!ownTemplate.thisSlot.isNone && !otherTemplate.thisSlot.isNone) {
-        const isGiven =
-            isConstructor(from, elaboration.instance(own).template_);
-        // A constructor gives its `this`, and another function takes it.
-        const giver = isGiven ? otherTemplate : ownTemplate;
-        const taker = isGiven ? ownTemplate : otherTemplate;
-        // D does not take `inout` for another qualifier here.
-        if (!canQualify(giver.attributes.qualifiers,
-                taker.attributes.qualifiers))
-            return Match.none;
-    }
-    // `auto`: each parameter can make it worse.
-    auto result = Match.exact;
-    // `auto`: the loop takes the parameters from it.
-    auto given = from.calledWith(elaboration.instance(own).template_);
-    foreach (node; to.calledWith(elaboration.instance(other).template_)) {
-        const parts = to.parts!ParameterParts(node);
-        if (given.empty) {
-            if (to.isAbsent(parts.default_))
-                return Match.none;
-            continue;
-        }
-        const ownType = from.parts!ParameterParts(given.front).type;
-        const type = typeAt(elaboration, to, parts.type).get;
-        const givenType = typeAt(elaboration, from, ownType).get;
-        const isRef = to.node(node).passedAs.isRef;
-        // The argument of a parameter that takes a value has no address.
-        if (isRef && !from.node(given.front).passedAs.isRef)
-            return Match.none;
-        // D has no value here, so only the types count.
-        const isOfType = !isRef && !elaboration.hasInout(type);
-        const match = isOfType
-            ? Nullable!Match(conversionOf(elaboration, givenType, type))
-            : matchOf(elaboration, givenType, type, isRef);
-        given.popFront;
-        if (match.isNull)
-            to.notImplemented(
-                node,
-                "the order of two functions that depends on a conversion",
-            );
-        if (match.get == Match.none)
-            return Match.none;
-        result = min(result, match.get);
-    }
-    return given.empty ? result : Match.none;
 }
 
 

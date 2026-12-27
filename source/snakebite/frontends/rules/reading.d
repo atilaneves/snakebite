@@ -193,6 +193,8 @@ package struct Reading(Lookup, Writer) {
     // The expression that an assignment changes, or none. When it is a call
     // with no parentheses, D first looks for a function that takes the value.
     package NodeIndex target;
+    // The value that `target` gets, or none for an operator that changes it.
+    package NodeIndex assigned;
     // Where the value of the next expression goes. See `placeForNew`.
     package Wanted wanted;
     // The innermost loop, when the statement is in one.
@@ -403,6 +405,9 @@ package struct Reading(Lookup, Writer) {
     package TypeFacts factsOf(in Type type) {
         import snakebite.frontends.rules.layouts: factsOf;
 
+        // An expression that nothing runs can have a value of any type.
+        if (!hasCode && !type.isBasic && !elaboration.isOfFunctions(type))
+            return TypeFacts.init;
         return factsOf(*elaboration, source, type);
     }
 
@@ -491,10 +496,7 @@ package struct Reading(Lookup, Writer) {
         if (_numEffects != mark._numEffects)
             return true;
         if (_numPureCalls != mark._numPureCalls)
-            notImplemented(
-                _pureCall,
-                "a call that can have no side effect in this expression",
-            );
+            notImplemented(_pureCall, callWithNoEffect);
         return false;
     }
 
@@ -757,3 +759,7 @@ package struct Reading(Lookup, Writer) {
             : value.place;
     }
 }
+
+
+package enum callWithNoEffect =
+    "a call that can have no side effect in this expression";
