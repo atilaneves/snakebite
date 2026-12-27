@@ -136,7 +136,7 @@ private struct Skimmer {
         // visibility.
         private bool _hasAttributes;
         // Whether it has one that starts with `@`.
-        private bool _hasNamedAttributes;
+        private bool _hasAttributesWithAt;
 
         // That of the names that an import binds.
         private Visibility importVisibility() const @nogc nothrow pure {
@@ -234,7 +234,7 @@ private struct Skimmer {
                 return aliasDeclaration(own);
             case enum_:
                 // Only `__traits(getAttributes)` can ask for its attributes.
-                return enumDeclaration(own._hasNamedAttributes
+                return enumDeclaration(own._hasAttributesWithAt
                     ? grouped(own, functionStart)
                     : own);
             case mixin_:
@@ -264,7 +264,7 @@ private struct Skimmer {
         if (own._hasAttributes && !_isDiscarded && !isInvalid)
             own._group = addGroup(AttributeGroup(start, own._group));
         own._hasAttributes = false;
-        own._hasNamedAttributes = false;
+        own._hasAttributesWithAt = false;
         return own;
     }
 
@@ -274,31 +274,18 @@ private struct Skimmer {
             hasHiddenNames = true;
     }
 
-    // Moves after `@name`, `@name(...)`, `@name!(...)(...)`, `@(...)` or an
-    // attribute with one other token.
-    private void skipNamedAttribute() {
+    // Moves after the attribute at the position, which starts with `@`.
+    private void skipAttributeWithAt() {
         advance;
-        if (token != Token.Kind.parenOpen) {
-            const canHaveArguments = token.isName;
-            advance;
-            if (!canHaveArguments)
-                return;
-            if (accept(Token.Kind.bang)) {
-                if (token == Token.Kind.parenOpen)
-                    skipParentheses;
-                else
-                    advance;
-            }
-        }
-        skipOptionalParentheses;
+        skipAttribute;
     }
 
     // Accepts an attribute, which is not the start of a type.
     private bool acceptAttribute(ref Context context) {
         if (token == Token.Kind.at_) {
-            skipNamedAttribute;
+            skipAttributeWithAt;
             context._hasAttributes = true;
-            context._hasNamedAttributes = true;
+            context._hasAttributesWithAt = true;
             return true;
         }
         if (!token.isKeyword)
@@ -578,7 +565,7 @@ private struct Skimmer {
         advance;
         while (token != Token.Kind.braceClose || depth != 0) {
             if (isName && token == Token.Kind.at_) {
-                skipNamedAttribute;
+                skipAttributeWithAt;
                 continue;
             }
             with (Token.Kind) switch (token.kind) {

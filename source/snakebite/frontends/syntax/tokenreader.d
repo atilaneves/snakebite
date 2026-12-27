@@ -127,7 +127,8 @@ package struct TokenReader {
         const moduleName = _syntax.moduleName;
         // Not `const`: they change with each part.
         size_t numParts;
-        bool isAround = true;
+        // `auto`: each part can change it.
+        auto isAround = true;
         IdentifierNumber last;
         expect(Token.Kind.parenOpen);
         do {
@@ -210,6 +211,17 @@ package struct TokenReader {
         if (!_lexer.skipGroup)
             return failInLexer;
         advance;
+    }
+
+    // Moves after an attribute of the source, whose `@` is before the token.
+    package void skipAttribute() {
+        if (isInvalid)
+            return;
+        // The lexer moves the token too, so that it reads no token twice.
+        const isInText = _lexer.skipAttribute(_token);
+        _isAfterBareName = false;
+        if (!isInText || _token == Token.Kind.malformed)
+            failInLexer;
     }
 
     // Moves after an expression that no other one follows but with a comma.

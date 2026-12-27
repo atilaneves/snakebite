@@ -144,7 +144,7 @@ package void moduleDeclaration(
     }
     const outer = parser.outerAttributes;
     parser.ownVisibility.nullify;
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     const of = moduleMember(parser);
     const visibility = parser.ownVisibility.isNull
         ? parser.outerVisibility
@@ -431,7 +431,7 @@ package void declarationsUntilEnd(ref Parser parser) @safe {
 package void declaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.attributes: readPassedAttributes;
 
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     withoutPassed(parser);
     readPassedAttributes(parser, numPassed);
 }
@@ -978,7 +978,7 @@ private NodeIndex openWithAttributes(ref Parser parser, in Node.Kind kind)
     @safe
 {
     const node = parser.open(kind);
-    parser.syntax.setAttributes(node, parser.outerAttributes.lastUser);
+    parser.setAttributes(node, parser.outerAttributes.lastUserAttribute);
     return node;
 }
 
@@ -1077,8 +1077,8 @@ private void enumType(ref Parser parser) @safe {
 private void enumWithNoName(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    const numPassed = parser.pendingAttributes.length;
-    const first = parser.open(Node.Kind.enumConstant);
+    const numPassed = parser.numPassedAttributes;
+    const first = parser.open(Node.ofMemberOfEnum);
     parser.advance;
     const hasBase = parser.accept(Token.Kind.colon);
     if (hasBase) {
@@ -1113,15 +1113,15 @@ private void enumWithNoName(ref Parser parser) @safe {
     parser.expect(Token.Kind.braceClose);
     if (parser.templatePosition.isFunction && usesLaterName(parser, first))
         parser.missing("an enum member in the value of one before it");
-    if (parser.pendingAttributes.length != numPassed)
-        checkAttributes(parser, first, numPassed);
+    if (parser.numPassedAttributes != numPassed)
+        checkNamesInAttributes(parser, first, numPassed);
 }
 
 
 // Stops when an attribute of a member of the enum whose first one is at `first`
 // names a member of it: dmd refuses that in most cases, as a circular
 // reference. The parser went past `numPassed` attributes before the enum.
-private void checkAttributes(
+private void checkNamesInAttributes(
     ref Parser parser,
     in NodeIndex first,
     in uint numPassed,
@@ -1136,7 +1136,7 @@ private void checkAttributes(
                 return true;
         return false;
     }
-    if (hasPassedName(parser, numPassed, &isMember))
+    if (hasPassedName!isMember(parser, numPassed))
         parser.missing("an enum member in the attribute of one");
 }
 
@@ -1149,7 +1149,7 @@ private IdentifierNumber laterMember(
     in IdentifierNumber before,
     in IdentifierNumber base,
 ) @safe {
-    const member = parser.open(Node.Kind.enumConstant);
+    const member = parser.open(Node.ofMemberOfEnum);
     attributesOfMember(parser, member);
     const position = parser.token.start;
     const isTyped = startsWithType(parser);
@@ -1184,7 +1184,7 @@ private void attributesOfMember(ref Parser parser, in NodeIndex member) @safe {
         passUserAttribute(parser, own, Node.AttributeForm.ofEnumMember);
     }
     const all = own.within(parser.outerAttributes);
-    parser.syntax.setAttributes(member, all.lastUser);
+    parser.setAttributes(member, all.lastUserAttribute);
 }
 
 
@@ -1274,7 +1274,7 @@ private void enumMember(ref Parser parser) @safe {
         passOwnAttributes, readPassedAttributes;
 
     const member = parser.open(Node.Kind.enumMember);
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     if (startsUserAttribute(parser))
         passOwnAttributes(parser, Node.AttributeForm.ofEnumMember);
     if (!parser.token.isName)

@@ -77,7 +77,7 @@ package AttributesOf functionOrVariables(
     import snakebite.frontends.syntax.types: startsType;
     import snakebite.frontends.syntax.variables: variables;
 
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     const node = parser.open(Node.Kind.template_);
     const position = parser.token.start;
     FunctionHead head;
@@ -93,7 +93,7 @@ package AttributesOf functionOrVariables(
     const isNamed = hasAttributes && startsNamedDeclaration(parser);
     // A template can have such a declaration with no other attribute.
     const canStart = parser.token.isName || startsType(parser.token)
-        || (isNamed && isOnlyUser(head.attributes));
+        || (isNamed && hasOnlyUserAttributes(head.attributes));
     if (parser.isInTemplate && (isGroup || !canStart)) {
         missingInTemplate(parser, node);
         return AttributesOf.oneDeclaration;
@@ -248,11 +248,11 @@ package void applyToOthers(
 
 
 // Whether there is an attribute of the source, and no other one.
-package bool isOnlyUser(in FunctionAttributes attributes)
+package bool hasOnlyUserAttributes(in FunctionAttributes attributes)
     @safe @nogc nothrow pure
 {
-    return !attributes.lastUser.isNone
-        && attributes.withoutUser == FunctionAttributes.init;
+    return !attributes.lastUserAttribute.isNone
+        && attributes.withoutUserAttributes == FunctionAttributes.init;
 }
 
 
@@ -317,8 +317,6 @@ private bool isNotBeforeName(in Token.Kind kind) @safe @nogc nothrow pure {
 // Whether a function that `functionOrVariables` reads starts at the position. A
 // template can have other declarations, which only an instance demands.
 package bool startsFunction(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.attributes: skipAttribute;
-
     // `auto`: the loops move it.
     auto lexer = parser.lexerAfterToken;
     // Not `auto`, which is `const` here: it goes from token to token.
@@ -327,7 +325,7 @@ package bool startsFunction(ref Parser parser) @safe {
     while (true) {
         if (token == Token.Kind.at_) {
             token = lexer.next;
-            if (!skipAttribute(lexer, token))
+            if (!lexer.skipAttribute(token))
                 return false;
             continue;
         }
@@ -354,7 +352,7 @@ package bool startsFunction(ref Parser parser) @safe {
     while (token != Token.Kind.braceOpen) {
         if (token == Token.Kind.at_) {
             token = lexer.next;
-            if (!skipAttribute(lexer, token))
+            if (!lexer.skipAttribute(token))
                 return false;
             continue;
         }
@@ -568,9 +566,14 @@ package TemplateIndex functionAfterName(
     const place = isMember ? Place.afterMember : Place.after;
     // Not `auto`, which is `const` here: it gets the keywords after the name.
     SeenKeywords seen = head.seen;
+    const numPassed = parser.numPassedAttributes;
     readAttributes(parser, record.attributes, seen, place);
     // They can use the parameters of the template, unlike those before it.
-    if (isTemplate && record.attributes.lastUser != head.attributes.lastUser)
+    const isAfter = record.attributes.lastUserAttribute
+        != head.attributes.lastUserAttribute;
+    if (isAfter && isAttributeRefused(parser, head, numPassed))
+        parser.fail;
+    if (isTemplate && isAfter)
         parser.missing("an attribute after the parameters of a template");
     if (parser.outerAttributes.qualifiers != Qualifiers.none)
         parser.missing("a qualifier for more than one function");
@@ -602,6 +605,29 @@ package TemplateIndex functionAfterName(
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;
+}
+
+
+// Whether D refuses an attribute of the source after the parameters of the
+// function that `head` starts. The parser went past these attributes since there
+// were `numBefore` of them.
+private bool isAttributeRefused(
+    ref Parser parser,
+    in FunctionHead head,
+    in uint numBefore,
+) @safe {
+    import snakebite.frontends.syntax.attributes: hasPassedLiteral;
+
+    // dmd: "user-defined attributes cannot appear as postfixes".
+    if (!head.startRole.isNull) {
+        const role = head.startRole.get;
+        return role == StartRole.threadConstructor
+            || role == StartRole.sharedConstructor;
+    }
+    // dmd looks for the body to find a function with no type, and goes past no
+    // attribute such as `@8` (`skipAttributes` of `parse.d`).
+    return head.result == FunctionHead.Result.inferred
+        && hasPassedLiteral(parser, numBefore);
 }
 
 
@@ -827,7 +853,7 @@ private Attribute readAttribute(
     in Place place,
 ) @safe {
     if (parser.token == Token.Kind.at_)
-        return readNamedAttribute(parser, attributes);
+        return readAttributeWithAt(parser, attributes);
     if (!parser.token.isKeyword)
         return Attribute.none;
     if (place == Place.before) {
@@ -1113,7 +1139,7 @@ private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
 }
 
 
-private Attribute readNamedAttribute(
+private Attribute readAttributeWithAt(
     ref Parser parser,
     ref FunctionAttributes attributes,
 ) @safe {
@@ -1262,7 +1288,7 @@ private bool parameter(ref Parser parser) @safe {
     import snakebite.frontends.syntax.representation: TemplateName;
 
     PassedAs passedAs;
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     const parameter = parser.open(Node.Kind.parameter);
     ParameterStorage storage;
     typeOfParameter(parser, passedAs, storage, isInLiteral(parser));
@@ -1317,7 +1343,7 @@ private void typeOfParameter(
     Qualifiers qualifiers;
     while (readStorage(parser, passedAs, storage, seen)
         || readQualifier(parser, qualifiers)
-        || passOwnAttributes(parser, Node.AttributeForm.user)) {}
+        || passOwnAttributes(parser, Node.AttributeForm.ofParameter)) {}
     if (!canQualify(parser, qualifiers, storage.isIn))
         parser.fail;
     // An `in` parameter is a `const` one.
@@ -1354,7 +1380,7 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
     parser.advance;
     const known = parser.typeAttributes;
     // D gives them to a type of a function in this declaration too.
-    const around = parser.outerAttributes.withoutUser;
+    const around = parser.outerAttributes.withoutUserAttributes;
     if (known.isNull && around != FunctionAttributes.init)
         parser.missing("the type of a function in this declaration");
     const outer = known.get(FunctionAttributes.init);
@@ -1375,7 +1401,7 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
     SeenKeywords seen;
     readAttributes(parser, own, seen, Place.after);
     // dmd: "user-defined attributes cannot appear as postfixes".
-    if (!own.lastUser.isNone)
+    if (!own.lastUserAttribute.isNone)
         return parser.fail;
     const all = own.within(outer);
     const isOther = all.isRef || all.isAuto || all.isProperty || all.isLive
@@ -1414,11 +1440,11 @@ private void parameterOfType(ref Parser parser) @safe {
         parser.missing("a type of a variadic function");
     PassedAs passedAs;
     ParameterStorage storage;
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     const parameter =
         parser.open(Node.ofParameterType(Passing.byValue));
     typeOfParameter(parser, passedAs, storage, /*canBeName*/ false);
-    if (parser.pendingAttributes.length != numPassed)
+    if (parser.numPassedAttributes != numPassed)
         parser.missing("a type of a function whose parameter has an attribute");
     if (passedAs.isAuto)
         return parser.fail;
@@ -1624,7 +1650,7 @@ package void functionLiteral(ref Parser parser) @safe {
         FunctionAttributes attributes;
         SeenKeywords seen;
         readAttributes(parser, attributes, seen, Place.after);
-        if (!attributes.lastUser.isNone)
+        if (!attributes.lastUserAttribute.isNone)
             return parser.fail;
         if (qualifierOf(parser.token) != Qualifiers.none)
             parser.missing(functionQualifier);

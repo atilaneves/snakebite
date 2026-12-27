@@ -24,6 +24,8 @@ package struct NamedConstant {
     package ModuleIndex module_;
     package InstanceIndex instance;
     package NodeIndex declaration;
+    // Whether the constant is a member of an enum with no name.
+    package bool isMemberOfEnum;
 }
 
 
@@ -35,6 +37,14 @@ package bool areSameValues(Lookup)(
     in NodeIndex first,
     in NodeIndex second,
 ) {
+    // For D it is then an expression, and not the thing that it names.
+    const isExpression = scope_.node(first).isInParentheses
+        || scope_.node(second).isInParentheses;
+    if (isExpression)
+        scope_.notImplemented(
+            first,
+            "`__traits(isSame)` of an expression in parentheses",
+        );
     if (isSameName(scope_, first, second))
         return true;
     const firstNamed = namedConstantAt(elaboration, scope_, first);
@@ -104,7 +114,7 @@ package Nullable!NamedConstant namedConstantAt(Lookup)(
                 enumConstant, enumType, enumMember, successor, aggregate, field,
                 template_, templateParameter, aliasAssign, staticVariable,
                 staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin:
+                mixedPart, expansion, templateMixin, scopeGuard, tryFinally:
             return Nullable!NamedConstant.init;
     }
 }
@@ -199,7 +209,12 @@ private Nullable!NamedConstant namedByDeclaration(Lookup)(
             scope_.parts!AliasParts(node).value,
         );
     return kind == Node.Kind.enumConstant
-        ? NamedConstant(scope_.module_, scope_.instance, node).nullable
+        ? NamedConstant(
+            scope_.module_,
+            scope_.instance,
+            node,
+            scope_.node(node).isMemberOfEnum,
+        ).nullable
         : Nullable!NamedConstant.init;
 }
 

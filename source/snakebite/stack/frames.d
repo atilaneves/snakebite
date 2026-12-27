@@ -206,6 +206,15 @@ public struct FrameStack {
         _cleanups.finish(mark, destroy);
     }
 
+    // As above, for an exception: see `TemporaryStack.finishThrown`.
+    public void finishThrownCleanups(
+        in size_t mark,
+        scope bool delegate(in size_t, in size_t) isSameExpression,
+        scope void delegate(in size_t) destroy,
+    ) {
+        _cleanups.finishThrown(mark, isSameExpression, destroy);
+    }
+
     // One `push` reservation: `base` is where its bytes start, a real
     // address even for a zero-size reservation - an empty native frame
     // still has one, for a nested function's context to point at. Pops

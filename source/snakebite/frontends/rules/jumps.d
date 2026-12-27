@@ -6,10 +6,13 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
-import snakebite.frontends.rules.lifetimes: leave;
-import snakebite.frontends.rules.statements: Exits, Flow, statement;
+import snakebite.frontends.rules.statements: Flow, statement;
+import snakebite.frontends.rules.unwinding:
+    endExit, Exit, goesThroughGuard, leave;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
+import snakebite.language.control.protection: Exits = StatementExits;
+import std.typecons: Nullable;
 
 
 // A loop or a `switch` that the rules are reading.
@@ -137,46 +140,128 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
     const label = hasLabel
         ? reading.source.identifierOf(item.name)
         : IdentifierNumber.init;
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    // Not `auto`, which is `const` here: it goes to the ones outside.
-    uint index = elaboration.targets.length;
-    while (index != reading.firstTarget) {
-        const each = elaboration.targets[--index];
-        const isWanted = hasLabel
-            ? each.label == label
-            : isBreak || each.kind != Target.Kind.switch_;
+    const exit = isBreak ? Exit.break_ : Exit.continue_;
+    const target = targetOf(reading, exit, label);
+    if (target.isNull) {
+        if (hasLabel)
+            checkNoCleanup(reading, node);
+        reading.invalid;
+        return Flow.init;
+    }
+    if (hasLabel)
+        checkNoGuard(
+            reading,
+            node,
+            reading.elaboration.targets[target.get].firstLive,
+        );
+    leaveInWay(reading, exit, target.get);
+    if (isBreak && hasLabel)
+        leaveLabel(reading, label);
+    return Flow(Exits.init, Exits(
+        breaks: isBreak && !hasLabel,
+        continues: !isBreak,
+        jumps: hasLabel,
+    ));
+}
+
+
+// The number in `Elaboration.targets` of what a `break` or a `continue`, as
+// `exit` says, leaves here. `label` is its label, or none. Null when D permits
+// no such statement.
+private Nullable!uint targetOf(Reading)(
+    ref Reading reading,
+    in Exit exit,
+    in IdentifierNumber label,
+) {
+    const isBreak = exit == Exit.break_;
+    foreach_reverse (
+        index;
+        reading.firstTarget .. reading.elaboration.targets.length
+    ) {
+        const each = reading.elaboration.targets[index];
+        const isWanted = label.isNone
+            ? isBreak || each.kind != Target.Kind.switch_
+            : each.label == label;
         if (!isWanted)
             continue;
         // D has no `continue` of a `switch`.
         const hasTarget = each.kind != Target.Kind.staticLoop
             && (isBreak || each.kind != Target.Kind.switch_);
-        if (!hasTarget)
-            break;
-        leave(reading, each.firstLive);
-        const jump = reading.jump;
-        if (reading.isReached(index)) {
-            // `auto`: it gets the jump.
-            auto target = &elaboration.targets[index];
-            reading.addPending(
-                isBreak ? target.breaks : target.continues,
-                jump,
-            );
-            if (isBreak)
-                target.isBroken = true;
-            else
-                target.isContinued = true;
-        }
-        if (isBreak && hasLabel)
-            leaveLabel(reading, label);
-        return Flow(Exits.init, Exits(
-            breaks: isBreak && !hasLabel,
-            continues: !isBreak,
-            jumps: hasLabel,
-        ));
+        return hasTarget ? Nullable!uint(index) : Nullable!uint.init;
     }
-    reading.invalid;
-    return Flow.init;
+    return Nullable!uint.init;
+}
+
+
+// Control goes out of the innermost loop or `switch` in the way `exit`.
+package void leaveInnermost(Reading)(ref Reading reading, in Exit exit) {
+    const target = targetOf(reading, exit, /*label*/ IdentifierNumber.init);
+    leaveInWay(reading, exit, target.get);
+}
+
+
+// Control goes out of `target` in the way `exit`.
+private void leaveInWay(Reading)(
+    ref Reading reading,
+    in Exit exit,
+    in uint target,
+) {
+    const firstLive = reading.elaboration.targets[target].firstLive;
+    if (!leave(reading, firstLive, exit))
+        return;
+    const jump = reading.jump;
+    endExit(reading);
+    if (!reading.isReached(target))
+        return;
+    // `auto`: it gets the jump.
+    auto left = &reading.elaboration.targets[target];
+    const isBreak = exit == Exit.break_;
+    reading.addPending(isBreak ? left.breaks : left.continues, jump);
+    if (isBreak)
+        left.isBroken = true;
+    else
+        left.isContinued = true;
+}
+
+
+// Stops when a jump at `node` out of the scopes of the values from `first` on
+// goes through the statement of a guard.
+private void checkNoGuard(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in uint first,
+) {
+    if (goesThroughGuard(reading, first))
+        reading.notImplemented(
+            node,
+            "a jump to a label or a case out of a scope with a guard",
+        );
+}
+
+
+// Stops when the statement at `node`, which has no target in the statement of
+// a guard, is in one: dmd permits some of the jumps out of it.
+package void checkNoCleanup(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.hasUnwinding && reading.unwinding.isInCleanup)
+        reading.notImplemented(
+            node,
+            "a jump to a label or a case out of the statement of a guard",
+        );
+}
+
+
+// The code jumps from `node` to a place where it has only the values up to
+// `first` to end. `write` writes the jump.
+package void jumpOut(Reading, Write)(
+    ref Reading reading,
+    in NodeIndex node,
+    in uint first,
+    scope Write write,
+) {
+    checkNoGuard(reading, node, first);
+    leave(reading, first, Exit.none);
+    write();
+    endExit(reading);
 }
 
 
@@ -212,10 +297,13 @@ package Flow gotoStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (!label.isWritten && reading.isWritten)
             stopAtUnwritten(reading, node);
-        leave(reading, label.firstLive);
-        reading.jump(label.place);
+        checkNoGuards(reading, node);
+        jumpOut(reading, node, label.firstLive, {
+            reading.jump(label.place);
+        });
         return jumping;
     }
+    checkNoGuards(reading, node);
     // `auto`: it gets the jump.
     auto forward = Goto(
         name: name,
@@ -229,6 +317,17 @@ package Flow gotoStatement(Reading)(ref Reading reading, in NodeIndex node) {
         reading.addPending(forward.jump, jump);
     elaboration.gotos.put(forward);
     return jumping;
+}
+
+
+// Stops at a `goto` at `node` in a function that has a guard: D permits no jump
+// into the scope of one or out of its statement.
+private void checkNoGuards(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.hasUnwinding && reading.unwinding.hasGuards)
+        reading.notImplemented(
+            node,
+            "a `goto` in a function with a scope guard or a `finally`",
+        );
 }
 
 
@@ -276,6 +375,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (forward.isWritten && !reading.isWritten)
             stopAtUnwritten(reading, node);
+        checkNoGuards(reading, forward.node);
         if (forward.numLives != reading.numLives)
             reading.notImplemented(
                 forward.node,

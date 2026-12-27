@@ -53,6 +53,7 @@ package void throughClosure(
     auto moved = Moved(&code, variables, closureSlot);
     foreach (index, instruction; instructions) {
         targets[index] = code.instructions.length;
+        moved.storeCaught(index);
         // Not `auto`, which is `const` here: it gets other places.
         Instruction changed = instruction;
         moved.change(changed);
@@ -63,6 +64,13 @@ package void throughClosure(
     foreach (ref instruction; code.instructions)
         if (auto target = branchTargetField(instruction))
             *target = targets[*target];
+    foreach (ref handler; code.exceptionHandlers.data) {
+        handler._bodyStart = targets[handler._bodyStart];
+        handler._bodyEnd = targets[handler._bodyEnd];
+        handler._handler = targets[handler._handler];
+        if (handler._cleanupEnd != size_t.max)
+            handler._cleanupEnd = targets[handler._cleanupEnd];
+    }
     foreach (ref reloc; code.relocs)
         if (reloc.place.section == Place.Section.instruction)
             reloc.place.index = places[reloc.place.index];
@@ -81,6 +89,19 @@ private struct Moved {
     private enum indexOperand = EnumMembers!Field.length;
     private enum calleeOperand = indexOperand + 1;
     private enum numOperands = calleeOperand + 1;
+
+    // Writes the exception that a handler at `index` has in the frame to its
+    // variable, when that is a moved one: the VM knows no other place for it.
+    private void storeCaught(in size_t index) {
+        foreach (ref handler; _code.exceptionHandlers.data) {
+            const offset = handler._catchOffset;
+            if (handler._handler != index || offset == size_t.max)
+                continue;
+            const place = storage(offset);
+            if (place != offset)
+                _code.instructions ~= copyOfWord(place, offset);
+        }
+    }
 
     private void change(ref Instruction instruction) {
         if (instruction.isOfFrame) {

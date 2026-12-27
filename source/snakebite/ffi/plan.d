@@ -42,6 +42,11 @@ public struct PlanCache {
         return _store;
     }
 
+    // The class information of `Throwable`: see `Names.throwableInfo`.
+    public Linked!TypeInfo_Class throwableInfo() {
+        return _store.names.throwableInfo;
+    }
+
     import snakebite.frontend.ast: FuncDeclaration, Type, TypeFunction;
 
     // Owns the plans that this prepares, the resolver they bind symbols

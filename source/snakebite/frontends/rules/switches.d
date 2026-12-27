@@ -6,8 +6,8 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.jumps:
-    endTarget, jumping, startTarget, Target;
-import snakebite.frontends.rules.lifetimes: beginExpression, leave;
+    checkNoCleanup, endTarget, jumping, jumpOut, startTarget, Target;
+import snakebite.frontends.rules.lifetimes: beginExpression;
 import snakebite.frontends.rules.statements: ending, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -316,6 +316,7 @@ package Flow caseStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     if (elaboration.switches.length == reading.firstSwitch) {
+        checkNoCleanup(reading, node);
         reading.invalid;
         return Flow.init;
     }
@@ -442,11 +443,11 @@ private void addRange(Reading)(
 
 // `goto case;`, `goto case value;` or `goto default;`.
 package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
-
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const isDefault = reading.node(node).kind == Node.Kind.gotoDefault;
     if (elaboration.switches.length == reading.firstSwitch) {
+        checkNoCleanup(reading, node);
         reading.invalid;
         return Flow.init;
     }
@@ -456,8 +457,10 @@ package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         return Flow.init;
     }
     const isReached = reading.isReached(elaboration.switches[index].target);
-    leave(reading, elaboration.switches[index].firstLive);
-    const jump = reading.jump;
+    size_t jump;
+    jumpOut(reading, node, elaboration.switches[index].firstLive, {
+        jump = reading.jump;
+    });
     // `auto`: it gets the jump.
     auto switch_ = &elaboration.switches[index];
     if (isDefault) {

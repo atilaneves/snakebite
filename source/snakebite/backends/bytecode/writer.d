@@ -11,7 +11,7 @@ private:
 
 import snakebite.backends.bytecode.closures: copyOfWord, isOfFrame;
 import snakebite.backends.bytecode.emitted: CompileBuffer, EmittedCode,
-    FinishedCode, pointerFacts, writesReturnPlace;
+    FinishedCode, PendingExceptionHandler, pointerFacts, writesReturnPlace;
 import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.program: Program;
 import snakebite.backends.bytecode.relocation: Place, Reloc;
@@ -19,6 +19,8 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.ffi.callplan: CallPlan;
+import snakebite.ffi.names: Linked;
+import snakebite.language.control.protection: CodeRange;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
 import snakebite.language.operators.integral: CompoundRule, ShiftPlan;
@@ -1749,6 +1751,13 @@ package(snakebite) struct CodeWriter {
         private uint _numInstructions;
         private uint _numRelocs;
 
+        // How many instructions are before it.
+        package(snakebite) size_t numInstructions() const
+            @safe @nogc nothrow pure
+        {
+            return _numInstructions;
+        }
+
         private Position opBinary(string op)(in Position other) const
         if (op == "+" || op == "-")
         {
@@ -1817,8 +1826,8 @@ package(snakebite) struct CodeWriter {
             code.instructions.data[middle._numInstructions .. $],
         );
         bringToFront(
-            code.relocs[first._numRelocs .. middle._numRelocs],
-            code.relocs[middle._numRelocs .. $],
+            code.relocs.data[first._numRelocs .. middle._numRelocs],
+            code.relocs.data[middle._numRelocs .. $],
         );
         bringToFront(earlyGuards, lateGuards);
         if (_callsEnd > first._numInstructions)
@@ -1880,7 +1889,7 @@ package(snakebite) struct CodeWriter {
                 internalFailure("a jump leaves the code that moves");
             *target = *target - from + to;
         }
-        foreach (ref reloc; code.relocs
+        foreach (ref reloc; code.relocs.data
                 [part.first._numRelocs .. part.end._numRelocs])
             if (reloc.place.section == Place.Section.instruction)
                 reloc.place.index = reloc.place.index - from + to;
@@ -1913,6 +1922,88 @@ package(snakebite) struct CodeWriter {
             instructions.lowerBound(part.first._numInstructions).length;
         const end = instructions.lowerBound(part.end._numInstructions).length;
         return _guards.data[first .. end];
+    }
+
+    // The code of an exception.
+
+    // Throws the object whose reference is in the frame at `place`.
+    package(snakebite) void throwObject(in size_t place) {
+        emit(&opThrow, place, unused, unused);
+    }
+
+    // Ends the code of a cleanup. A path that comes here with no exception
+    // goes on.
+    package(snakebite) void endRange() {
+        emit(&opRangeEnd, unused, unused, unused);
+    }
+
+    // An exception that the class `type` or a class under it has, and that
+    // passes the instructions in `code`, runs the instructions in `cleanup`,
+    // which has the `endRange` after it, and then goes on. The first handler
+    // that has the instruction is the innermost one.
+    package(snakebite) void addCleanup(
+        ThrownClass type,
+        in CodeRange code,
+        in CodeRange cleanup,
+    ) {
+        addHandler(PendingExceptionHandler(
+            type,
+            code.first,
+            code.end,
+            cleanup.first,
+            /*catchOffset*/ size_t.max,
+            cleanup.end,
+        ));
+    }
+
+    // As above, for a handler that ends the exception. The code from `handler`
+    // on gets the reference to it in the frame at `exception`.
+    package(snakebite) void addCatch(
+        ThrownClass type,
+        in CodeRange code,
+        in size_t handler,
+        in size_t exception,
+    ) {
+        addHandler(PendingExceptionHandler(
+            type,
+            code.first,
+            code.end,
+            handler,
+            exception,
+        ));
+    }
+
+    private void addHandler(PendingExceptionHandler handler) {
+        this.code.exceptionHandlers ~= handler;
+    }
+
+    package alias ThrownClass = Linked!TypeInfo_Class;
+
+    // Puts the handlers of the exceptions for the complete function in
+    // `handlers`, which has a place for each. `targetOf` says what the word of
+    // a class information points at.
+    package ExceptionHandler[] putHandlers(TargetOf)(
+        ExceptionHandler[] handlers,
+        scope TargetOf targetOf,
+    ) {
+        foreach (index, pending; code.exceptionHandlers.data) {
+            handlers[index] = ExceptionHandler(
+                pending._type.unready,
+                pending._catchOffset,
+                pending._bodyStart,
+                pending._bodyEnd,
+                pending._handler,
+                pending._cleanupEnd,
+            );
+            const target = targetOf(pending._type);
+            if (recordsAddress(target))
+                recordRelocs(code.relocs, index, handlers[index], target);
+        }
+        return handlers;
+    }
+
+    package size_t numHandlers() const @safe @nogc nothrow pure {
+        return code.exceptionHandlers.data.length;
     }
 
     // How much code there is, to take back what comes after it.
@@ -1950,7 +2041,7 @@ package(snakebite) struct CodeWriter {
         _lastTarget = mark._lastTarget;
         _returnSlot = mark._returnSlot;
         code.callSites.truncate(mark._numCallSites);
-        code.relocs = code.relocs[0 .. mark.position._numRelocs];
+        code.relocs.truncate(mark.position._numRelocs);
         // One from before the mark can be for the next instruction.
         _guards.truncate(mark._numGuards);
     }
@@ -2005,7 +2096,7 @@ package(snakebite) struct CodeWriter {
             resultPlace,
         );
         result.hostCall = shape.hostCall;
-        result.relocs = code.relocs;
+        result.relocs = code.relocs.data;
         if (_program.recordsAddresses)
             recordRelocs(result.relocs, 0, result);
         result.windowSlot = _windowSlot;
@@ -2015,11 +2106,11 @@ package(snakebite) struct CodeWriter {
     }
 
     // Completes a function that no other function copies and that has no
-    // exception handler, and makes it ready to run
-    // on `runner`. The rules wrote each instruction with its final operands,
-    // so no pass moves or removes one. `returnFacts` is of the value that it
-    // returns, or `init`. The function keeps arrays of `arrays`. Returns the
-    // guards of the function, for a run while the program compiles.
+    // exception handler, and makes it ready to run on `runner`. The rules
+    // wrote each instruction with its final operands, so no pass moves or
+    // removes one. `returnFacts` is of the value that it returns, or `init`.
+    // The function keeps arrays of `arrays`. Returns the guards of the
+    // function, for a run while the program compiles.
     package(snakebite) Guard[] completeInto(
         Function* function_,
         in TypeFacts returnFacts,
@@ -2051,6 +2142,11 @@ package(snakebite) struct CodeWriter {
         shape.closureSize = _closureSize;
         shape.closureAlignment = code.frameAlignment;
         shape.closureSlots = _closureSlots;
+        shape.exceptionHandlers = putHandlers(
+            arrays.exceptionHandlers.take(numHandlers),
+            (in ThrownClass type) =>
+                Target(Target.Kind.hostSymbol, type.word),
+        );
         code.instructions.data = arrays.instructions.keep(code.instructions);
         code.constants.data = arrays.constants.keep(code.constants);
         code.callSites.data = arrays.callSites.keep(code.callSites);
@@ -2130,6 +2226,7 @@ package(snakebite) struct FunctionArrays {
     private Arrays!CountingSite countingSites;
     private Arrays!size_t offsets;
     private Arrays!Guard guards;
+    private Arrays!ExceptionHandler exceptionHandlers;
 }
 
 

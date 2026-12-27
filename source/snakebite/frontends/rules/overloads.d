@@ -260,8 +260,17 @@ package InstanceIndex choose(Lookup)(
         // program, also when another template matches.
         if (match.isNull)
             return InstanceIndex.init;
-        if (match.get.isNone)
+        if (match.get.isNone) {
+            const canHaveFunction = isCall && hasOthers
+                && record.form == Template.Form.block;
+            if (canHaveFunction && hasFunction(elaboration, instance))
+                module_.notImplementedAt(
+                    module_.positionOf(record.parameters),
+                    "a call that gives the arguments of a template to the"
+                        ~ " function in it",
+                );
             continue;
+        }
         // dmd makes the instance of such a template. When that is no function,
         // the call has no function, also when another one matches
         // (`applyTemplate` in `functionResolve` in `templatesem.d`).
@@ -332,6 +341,14 @@ package InstanceIndex choose(Lookup)(
                     module_.positionOf(record.calledWith),
                     twoMatches,
                 );
+            if (order == 0 && isCall)
+                order = orderOfConstructors(
+                    elaboration,
+                    module_,
+                    template_,
+                    old,
+                    arguments,
+                );
         }
         if (order <= 0) {
             // dmd keeps the ambiguity of two functions before a worse one.
@@ -356,6 +373,31 @@ package InstanceIndex choose(Lookup)(
     return isAmbiguous || bestMatch.isRefused
         ? InstanceIndex.init
         : best;
+}
+
+
+// Whether the block of the template of `instance` has a function, and no
+// template, with the name of the template. dmd then takes the arguments of the
+// template from the ones of a call (`onemember` of `TemplateDeclaration`).
+private bool hasFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.rules.declarations: memberAt, templateOf;
+    import snakebite.frontends.syntax.parser: Validity;
+
+    const own = elaboration.instance(instance);
+    if (elaboration.readBody(own.module_, own.template_) != Validity.valid)
+        return false;
+    const slot = elaboration.templateOf(instance).eponymousSlot;
+    if (slot.isNone)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    const member = memberAt(elaboration, scope_, slot);
+    return !member.isNone
+        && scope_.node(member).kind == Node.Kind.template_
+        && scope_.template_(templateOf(scope_, member)).form
+            == Template.Form.function_;
 }
 
 
@@ -424,6 +466,27 @@ private int orderOfFunctions(Lookup)(
 ) {
     return asSpecialFunction(elaboration, function_, other, arguments)
         - asSpecialFunction(elaboration, other, function_, arguments);
+}
+
+
+// Says which of `own` and `other`, which match the call as well, D prefers when
+// they are constructors, in the way of `orderOfFunctions`: the one that has the
+// qualifiers of the value to make.
+private int orderOfConstructors(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in TemplateIndex own,
+    in TemplateIndex other,
+    in Arguments arguments,
+) {
+    import snakebite.frontends.rules.constructors: isConstructor;
+
+    if (!isConstructor(scope_, own) || !arguments.hasReceiver)
+        return 0;
+    const made = arguments.receiver(elaboration).runtimeType.qualifiers;
+    const isOwn = scope_.template_(own).attributes.qualifiers == made;
+    const isOther = scope_.template_(other).attributes.qualifiers == made;
+    return isOwn - isOther;
 }
 
 
@@ -1041,6 +1104,7 @@ private Match matchedThis(Lookup)(
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.constructors: isConstructor;
     import snakebite.frontends.rules.functions: declareThis, typeOfThis;
+    import snakebite.frontends.syntax.representation: Qualifiers;
 
     const template_ = &scope_.template_(index);
     const type = typeOfThis(elaboration, scope_.instance);
@@ -1051,6 +1115,13 @@ private Match matchedThis(Lookup)(
     // A constructor gives the value its type, and another function takes a
     // value.
     const isGiven = isConstructor(scope_, index);
+    // An `inout` constructor makes a value with any other qualifiers.
+    const makesEach = isGiven
+        && (template_.attributes.qualifiers & Qualifiers.inout_)
+        && (template_.attributes.qualifiers & Qualifiers.shared_)
+            == (receiver.qualifiers & Qualifiers.shared_);
+    if (makesEach)
+        return Match.exact;
     const from = isGiven ? type : receiver;
     const to = isGiven ? receiver : type;
     const match = matchOf(elaboration, from, to, /*isRef*/ true);
@@ -1416,7 +1487,8 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     continueTo, goto_, gotoDefault, gotoCase, switch_,
                     finalSwitch, case_, caseRange, default_, label, foreach_,
                     successor, staticVariable, lateName, mixedPart, expansion,
-                    templateMixin, typeid_, fileName, lineNumber, new_:
+                    templateMixin, scopeGuard, tryFinally, typeid_, fileName,
+                    lineNumber, new_:
                 return false;
         }
     return true;

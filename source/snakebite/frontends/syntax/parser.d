@@ -10,11 +10,11 @@ import snakebite.frontends.syntax.functions: bitField;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
-    NodeIndex, TemplateIndex;
+    AttributeIndex, BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot,
+    NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, Extent, FunctionAttributes, IsSyntaxKnown, Node, Operator,
-    Qualifiers, Representation, Template, TemplateName, Visibility;
+    Qualifiers, Representation, ScopeGuard, Template, TemplateName, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templatescope: TemplateScope;
 import snakebite.frontends.syntax.textliterals: Finding;
@@ -151,7 +151,7 @@ package(snakebite.frontends) struct Parser {
 
     // The attributes of the source that the parser went past and has to read
     // after the declaration that has them.
-    package Column!PendingAttribute pendingAttributes;
+    private Column!PendingAttribute _passedAttributes;
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
@@ -385,6 +385,36 @@ package(snakebite.frontends) struct Parser {
     // The nodes. A parent gets its end when its children are there.
 
     // The index that the next node gets.
+    package uint numPassedAttributes() const @nogc nothrow pure {
+        return _passedAttributes.length;
+    }
+
+    // Keeps an attribute that the parser went past.
+    package void addPassed(in PendingAttribute attribute) nothrow pure {
+        _passedAttributes.put(attribute);
+    }
+
+    package PendingAttribute passedAttribute(in uint index) const
+        @nogc nothrow pure
+    {
+        return _passedAttributes[index];
+    }
+
+    // The attributes from the number `numBefore` on are nodes now.
+    package void dropPassedAttributes(in uint numBefore) @nogc nothrow pure {
+        _passedAttributes.truncate(numBefore);
+    }
+
+    // The attribute `index` is the node at `node`, which is at the position.
+    package void placeAttribute(in AttributeIndex index, in NodeIndex node) {
+        // `auto`: it gets its place.
+        auto attribute = _syntax.attribute(index);
+        attribute.node = node;
+        attribute.template_ = templatePosition.template_;
+        attribute.condition = moduleCondition;
+        _syntax.setAttribute(index, attribute);
+    }
+
     package NodeIndex nextNode() const {
         return _nodes.next;
     }
@@ -740,6 +770,11 @@ package(snakebite.frontends) struct Parser {
             case if_: return ifStatement;
             case while_: return whileStatement;
             case with_: return withStatement;
+            case try_: return tryStatement;
+            case scope_:
+                if (peek == Token.Kind.parenOpen)
+                    return scopeGuardStatement(place);
+                break;
             case do_: return doStatement;
             case for_: return forStatement;
             case return_: return returnStatement;
@@ -926,7 +961,7 @@ package(snakebite.frontends) struct Parser {
         import snakebite.frontends.syntax.functions: isKnownAttribute;
 
         const node = openFor(place);
-        const numPassed = pendingAttributes.length;
+        const numPassed = numPassedAttributes;
         FunctionAttributes own;
         while (token == Token.Kind.at_) {
             if (isKnownAttribute(peek))
@@ -1113,14 +1148,14 @@ package(snakebite.frontends) struct Parser {
         if (!isAuto && isQualifiedName(Token.Kind.parenOpen))
             return Declared.function_;
         const hasNoType = isAuto || isQualified;
-        const hasAttributes = !outerAttributes.lastUser.isNone;
+        const hasAttributes = !outerAttributes.lastUserAttribute.isNone;
         // `auto`: it goes after the qualifier.
         auto qualifier = token;
         if (isQualified)
             advance;
         do {
             const variable = _nodes.add(Node.ofKind(Node.Kind.variable), start);
-            _syntax.setAttributes(variable, outerAttributes.lastUser);
+            _syntax.setAttributes(variable, outerAttributes.lastUserAttribute);
             if (isAuto)
                 absent;
             else if (isQualified) {
@@ -1388,6 +1423,63 @@ package(snakebite.frontends) struct Parser {
         expect(Token.Kind.parenClose);
         scopedStatement;
         _nodes.close(with_);
+    }
+
+    // `scope(exit) a;`
+    private void scopeGuardStatement(in Place place) {
+        const outer = openFor(place);
+        const start = token.start;
+        advance;
+        expect(Token.Kind.parenOpen);
+        const guard = guardNamed(_syntax.textOf(token));
+        if (guard.isNull)
+            return fail;
+        advance;
+        expect(Token.Kind.parenClose);
+        const node = _nodes.add(Node.ofGuard(guard.get), start);
+        scopedStatement;
+        _nodes.close(node);
+        closeFor(outer);
+    }
+
+    private static Nullable!ScopeGuard guardNamed(in char[] name)
+        @safe @nogc nothrow pure
+    {
+        import std.conv: text;
+        import std.traits: EnumMembers;
+
+        enum nameOf(ScopeGuard guard) = guard.text;
+        static foreach (guard; EnumMembers!ScopeGuard)
+            if (name == nameOf!guard)
+                return Nullable!ScopeGuard(guard);
+        return Nullable!ScopeGuard.init;
+    }
+
+    private void tryStatement() {
+        const try_ = open(Node.Kind.tryFinally);
+        advance;
+        scopedStatement;
+        if (token == Keyword.catch_) {
+            addMissing("`catch`", token.start, IsSyntaxKnown.no);
+            skipHandlers;
+        } else if (accept(Keyword.finally_))
+            scopedStatement;
+        else
+            return fail;
+        _nodes.close(try_);
+    }
+
+    // Goes over the `catch` and the `finally` parts of a `try`, which nothing
+    // reads.
+    private void skipHandlers() {
+        while (token == Keyword.catch_ || token == Keyword.finally_) {
+            advance;
+            if (token == Token.Kind.parenOpen)
+                skipGroup;
+            if (token != Token.Kind.braceOpen)
+                missingAtToken("a `catch` with no `{`");
+            skipBlock;
+        }
     }
 
     private void doStatement() {
@@ -1918,6 +2010,9 @@ package(snakebite.frontends) struct Parser {
             case parenClose, comma, semicolon, bracketClose, assign, equal,
                 notEqual, colon, andAnd, orOr:
                 return true;
+            // The text of a mixin ends there.
+            case end:
+                return true;
             // See `PossibleType._canBeProduct`.
             case bracketOpen:
                 return true;
@@ -2324,7 +2419,8 @@ package(snakebite.frontends) struct Parser {
     private void parentheses() {
         const position = token.start;
         // `(T*).init`.
-        const possible = PossibleType(_nodes.next, /*isInParentheses*/ true);
+        const first = _nodes.next;
+        const possible = PossibleType(first, /*isInParentheses*/ true);
         const outer = _possibleType.setUntilEnd(possible);
         advance;
         const isComma = nested!expression;
@@ -2344,6 +2440,7 @@ package(snakebite.frontends) struct Parser {
                 position,
                 "a comma expression in parentheses",
             );
+        _nodes.noteParentheses(first);
     }
 
     private void arrayLiteral() {

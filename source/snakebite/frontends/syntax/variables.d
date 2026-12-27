@@ -75,7 +75,7 @@ private void variable(
 
     const variable =
         parser.add(Node.ofKind(Node.Kind.staticVariable), start);
-    parser.syntax.setAttributes(variable, attributes.lastUser);
+    parser.setAttributes(variable, attributes.lastUserAttribute);
     const isQualified = attributes.qualifiers != Qualifiers.none;
     const outer = isQualified
         ? parser.open(Node.ofQualified(attributes.qualifiers))

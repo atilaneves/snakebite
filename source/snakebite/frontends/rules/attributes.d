@@ -24,26 +24,26 @@ package bool isValidAttribute(Lookup)(
     scope held = elaboration.startHolding;
     if (scope_.node(node).attributeForm == Node.AttributeForm.message)
         return isMessage(elaboration, scope_, scope_.firstChild(node));
-    if (!holdArguments(elaboration, scope_, node))
+    if (!holdAttributeArguments(elaboration, scope_, node))
         return false;
     checkHeld(elaboration, scope_, node, held.first);
     return true;
 }
 
 
-// Stops when the declaration at `node`, whose last attribute is `last`, has one
+// Stops when `function_`, whose names mean what they mean in `scope_`, has one
 // of the attributes of `core.attribute`: dmd gives some of them a meaning.
 package void checkAttributes(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
-    in AttributeIndex last,
+    in imported!"snakebite.frontends.syntax.representation".Template function_,
 ) {
+    const last = function_.attributes.lastUserAttribute;
     if (last.isNone)
         return;
     scope held = elaboration.startHolding;
     if (holdUpTo(elaboration, scope_, last))
-        checkHeld(elaboration, scope_, node, held.first);
+        checkHeld(elaboration, scope_, function_.calledWith, held.first);
 }
 
 
@@ -59,11 +59,15 @@ private void checkHeld(Lookup)(
     import std.algorithm.iteration: map;
 
     foreach (meaning; elaboration.heldFrom(first)) {
-        const isDeclared = meaning.isType
-            && elaboration.kindOf(meaning.type).isDeclaredByName;
-        if (!isDeclared)
+        // An attribute can be a type or a value of one.
+        if (!meaning.isType && !meaning.isValue)
             continue;
-        const module_ = elaboration.scopeOfDeclared(meaning.type).module_;
+        const type = meaning.isType
+            ? meaning.type
+            : elaboration.valueOf(meaning).type;
+        if (!elaboration.kindOf(type).isDeclaredByName)
+            continue;
+        const module_ = elaboration.scopeOfDeclared(type).module_;
         const isOfCompiler = elaboration.nameOf(module_)
             .map!(part => elaboration.spellingOf(part))
             .equal(moduleOfAttributes);
@@ -143,7 +147,7 @@ private bool isMessage(Lookup)(
 
 // Holds what the arguments of the attribute at `node` mean, with each sequence
 // as its items. False when one is not valid.
-private bool holdArguments(Lookup)(
+private bool holdAttributeArguments(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -157,9 +161,9 @@ private bool holdArguments(Lookup)(
     if (isInFunction)
         return holdNewArguments(elaboration, scope_, node);
     const key = KnownAttributes.Key(scope_.module_, scope_.instance, node);
-    const known = elaboration.knownAttributes.find(key);
-    if (known != Meaning.unset) {
-        elaboration.holdEach(known);
+    const arguments = elaboration.knownArguments(key);
+    if (arguments != Meaning.unset) {
+        elaboration.holdEach(arguments);
         return true;
     }
     const first = elaboration.numHeld;
@@ -168,7 +172,7 @@ private bool holdArguments(Lookup)(
     // What only a test asks for is not what the program asks for: see `Origin`.
     // So the arguments are read again outside the test.
     if (elaboration.numTests == 0 && !scope_.isInTest)
-        elaboration.knownAttributes.add(
+        elaboration.addKnownArguments(
             key,
             elaboration.ofSequence(elaboration.heldFrom(first)),
         );
@@ -184,8 +188,8 @@ private bool holdNewArguments(Lookup)(
 ) {
     import snakebite.frontends.rules.requests: argumentMeaning;
 
-    const canRun = scope_.node(node).attributeForm
-        != Node.AttributeForm.ofEnumMember;
+    const form = scope_.node(node).attributeForm;
+    const canRun = form != Node.AttributeForm.ofEnumMember;
     foreach (argument; scope_.children(node)) {
         if (!canRun && !isKnownWithNoRun(elaboration, scope_, argument))
             scope_.notImplemented(argument, inEnumMember);
@@ -198,7 +202,12 @@ private bool holdNewArguments(Lookup)(
         elaboration.holdEach(arguments);
         foreach (i; first .. elaboration.numHeld) {
             const meaning = elaboration.heldFrom(i)[0];
-            const known = known(elaboration, scope_, argument, meaning);
+            // dmd: "`this` is only defined in non-static member functions".
+            if (form == Node.AttributeForm.ofParameter && meaning.isLocal
+                    && elaboration.locals[meaning.local].isThis)
+                return false;
+            const known =
+                valueAsAttribute(elaboration, scope_, argument, meaning);
             if (!known.isValid) {
                 if (!canRun)
                     scope_.notImplemented(argument, inEnumMember);
@@ -223,10 +232,11 @@ private bool isKnownWithNoRun(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates: constructors;
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import std.algorithm.searching: all;
 
-    with (Node.Kind) switch (scope_.node(node).kind) {
+    final switch (scope_.node(node).kind) with (Node.Kind) {
         case integer, boolean, floating_, string_, null_, name, slot, instance,
                 moduleScope:
             return true;
@@ -240,10 +250,27 @@ private bool isKnownWithNoRun(Lookup)(
                     each => isKnownWithNoRun(elaboration, scope_, each),
                 );
         }
-        default:
+        case basicType, obsoleteType, lateName, dot, index, slice, qualified,
+                pointer, functionType, typeof_, vector, is_, traits, typeid_,
+                new_, fileName, lineNumber, dollar, mixedPart, functionLiteral,
+                arrayLiteral, binary, unary, conditional, cast_, andAnd, orOr,
+                not, comma, assign, prefixStep, postfixStep, addressOf,
+                dereference, namedArgument, successor, missing: {
             // A type, or a declaration.
             const meaning = meaningOf(elaboration, scope_, node);
             return meaning.isValid && !meaning.isValue && !meaning.isRuntime;
+        }
+        case parameter, parameterType, absent, plainName, typeKeyword,
+                break_, continue_, breakTo, continueTo, goto_, gotoDefault,
+                templateRecord, importedName, foreachForm, variableRecord,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, expansion, templateMixin, scopeGuard, tryFinally:
+            internalFailure("this node is no argument of an attribute");
     }
 }
 
@@ -265,7 +292,7 @@ private void stopAtNoValue(Lookup)(
 
 // `meaning`, which is what the argument at `node` or an item of it means, or
 // its value: D wants one at compile time.
-private Meaning known(Lookup)(
+private Meaning valueAsAttribute(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -274,10 +301,22 @@ private Meaning known(Lookup)(
     import snakebite.frontends.rules.checking: ofLocal, stopAtRuntime;
     import snakebite.frontends.rules.variables: ofVariable;
 
-    if (meaning.isVariable)
-        return ofVariable(elaboration, scope_, meaning.variable, node);
+    if (meaning.isVariable) {
+        const value = ofVariable(elaboration, scope_, meaning.variable, node);
+        // dmd: "cannot be read at compile time". But it accepts the attribute
+        // when a constant after the declaration asks for it first.
+        if (!value.isValid)
+            scope_.notImplemented(
+                node,
+                "a variable with no value at compile time as an attribute",
+            );
+        return value;
+    }
     if (meaning.isLocal) {
         const local = elaboration.locals[meaning.local];
+        // dmd does not read it, unlike another variable.
+        if (local.isThis)
+            return meaning;
         const hasValue = !local.constant.isNull || !local.initializer.isNone;
         return hasValue
             ? ofLocal(elaboration, scope_, meaning, node)
@@ -320,7 +359,7 @@ package Meaning attributesMeaning(Lookup)(
 
 
 // A declaration, as far as its attributes need it.
-private struct Attributed {
+private struct AttributeOwner {
     // Where the names in the declaration mean what they mean. It has no source
     // for something that can have no attribute.
     private Scope _scope;
@@ -336,12 +375,12 @@ private struct Attributed {
 // valid.
 private bool holdAttributes(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Attributed declaration,
+    in AttributeOwner declaration,
 ) {
     const scope_ = declaration._scope;
     if (!declaration._node.isNone)
         foreach (attribute; attributesIn(scope_, declaration._node))
-            if (!holdArguments(elaboration, scope_, attribute))
+            if (!holdAttributeArguments(elaboration, scope_, attribute))
                 return false;
     return declaration._last.isNone
         || holdUpTo(elaboration, scope_, declaration._last);
@@ -365,16 +404,14 @@ private bool holdUpTo(Lookup)(
     while (!instance.isNone
             && elaboration.instance(instance).template_ != attribute.template_)
         instance = elaboration.instance(instance).outer;
-    const around = instance.isNone
-        ? elaboration.scopeOf(scope_.module_)
-        : elaboration.scopeOf(instance);
-    return holdArguments(elaboration, around, attribute.node);
+    const around = elaboration.scopeIn(scope_.module_, instance);
+    return holdAttributeArguments(elaboration, around, attribute.node);
 }
 
 
 // The declaration that the expression at `argument` names, for the trait at
 // `node`. Null when dmd says that the expression names nothing.
-private Nullable!Attributed ownerAt(Lookup)(
+private Nullable!AttributeOwner ownerAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -392,38 +429,59 @@ private Nullable!Attributed ownerAt(Lookup)(
     if (isMember(scope_, argument)) {
         const asked = memberAsked(elaboration, scope_, argument);
         if (asked.isNull)
-            return Nullable!Attributed.init;
+            return Nullable!AttributeOwner.init;
         const base = meaningOf(elaboration, scope_, asked.get.base);
         if (base.isType && elaboration.kindOf(base.type)
                 == TypeTable.Kind.enum_)
-            return ofEnumMember(elaboration, base.type, asked.get.name)
-                .nullable;
+            return ofEnumMember(
+                elaboration,
+                scope_,
+                node,
+                base.type,
+                asked.get.name,
+            );
         const type = typeOfPlace(elaboration, base);
         const holder = type.isNull ? base : Meaning(type.get);
         const constant = constantIn(elaboration, holder, asked.get.name);
+        // dmd keeps the name of a member of a type.
+        const isOfScope = holder.isModule || holder.isContainer;
         if (!constant.isNull)
-            return ofConstant(elaboration, constant.get).nullable;
+            return isOfScope && isValueAlone(scope_, argument, constant.get)
+                ? Nullable!AttributeOwner.init
+                : ofConstant(elaboration, constant.get).nullable;
         if (type.isNull)
             scope_.notImplemented(node, ofValue);
         return ofMember(elaboration, scope_, node, type.get, asked.get.name);
     }
     if (canNameNothing(scope_.node(argument).kind))
-        return Nullable!Attributed.init;
+        return Nullable!AttributeOwner.init;
     const constant = namedConstantAt(elaboration, scope_, argument);
     if (constant.isNull || constant.get.declaration.isNone)
         scope_.notImplemented(node, ofValue);
-    return ofConstant(elaboration, constant.get).nullable;
+    return isValueAlone(scope_, argument, constant.get)
+        ? Nullable!AttributeOwner.init
+        : ofConstant(elaboration, constant.get).nullable;
 }
 
 
-private Attributed ofConstant(Lookup)(
+// Whether the expression at `node`, which names `constant`, is only the value of
+// it for D: that is so for a constant in parentheses, but not for a member of an
+// enum.
+private bool isValueAlone(
+    in Scope scope_,
+    in NodeIndex node,
+    in imported!"snakebite.frontends.rules.samevalues".NamedConstant constant,
+) @safe @nogc nothrow pure {
+    return scope_.node(node).isInParentheses && !constant.isMemberOfEnum;
+}
+
+
+private AttributeOwner ofConstant(Lookup)(
     ref Elaboration!Lookup elaboration,
     in imported!"snakebite.frontends.rules.samevalues".NamedConstant constant,
 ) {
-    const own = constant.instance.isNone
-        ? elaboration.scopeOf(constant.module_)
-        : elaboration.scopeOf(constant.instance);
-    return Attributed(own, own.attributesOf(constant.declaration));
+    const own = elaboration.scopeIn(constant.module_, constant.instance);
+    return AttributeOwner(own, own.attributesOf(constant.declaration));
 }
 
 
@@ -433,11 +491,26 @@ private enum ofValue = "the attributes of a value";
 // Whether a value of an expression of the kind `kind` is one that no
 // declaration has. dmd: "first argument is not a symbol".
 private bool canNameNothing(in Node.Kind kind) @safe @nogc nothrow pure {
-    with (Node.Kind) switch (kind) {
+    final switch (kind) with (Node.Kind) {
         case integer, boolean, floating_, string_, null_, binary, unary, not,
                 andAnd, orOr, arrayLiteral:
             return true;
-        default:
+        case basicType, obsoleteType, name, slot, lateName, moduleScope,
+                instance, dot, index, slice, qualified, pointer, functionType,
+                typeof_, vector, is_, traits, typeid_, new_, fileName,
+                lineNumber, dollar, mixedPart, functionLiteral, conditional,
+                cast_, comma, call, assign, prefixStep, postfixStep, addressOf,
+                dereference, namedArgument, successor, missing, parameter,
+                parameterType, absent, plainName, typeKeyword, break_,
+                continue_, breakTo, continueTo, goto_, gotoDefault,
+                templateRecord, importedName, foreachForm, variableRecord,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
+                enumType, enumMember, aggregate, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, expansion, templateMixin, scopeGuard, tryFinally:
             return false;
     }
 }
@@ -472,7 +545,7 @@ private Nullable!Type typeOfPlace(Lookup)(
 
 
 // The member `name` of a value of the struct or the union `type`.
-private Nullable!Attributed ofMember(Lookup)(
+private Nullable!AttributeOwner ofMember(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -492,23 +565,30 @@ private Nullable!Attributed ofMember(Lookup)(
 }
 
 
-private Attributed ofEnumMember(Lookup)(
+// The member `name` of `enum_`, for the trait at `node`. Null for a property of
+// the type, such as `max`.
+private Nullable!AttributeOwner ofEnumMember(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Type enum_,
     in imported!"snakebite.frontends.syntax.numbers".IdentifierNumber name,
 ) {
     const own = elaboration.scopeOfDeclared(enum_);
     foreach (ref member; elaboration.enumMembersOf(enum_))
         if (member.name == name)
-            return Attributed(own, AttributeIndex.init, member.node);
-    // A property of the type, such as `max`.
-    return Attributed.init;
+            return AttributeOwner(own, AttributeIndex.init, member.node)
+                .nullable;
+    // It can also be a member of the type of the values.
+    if (elaboration.kindOf(elaboration.valuesOf(enum_)).isAggregate)
+        scope_.notImplemented(node, ofValue);
+    return Nullable!AttributeOwner.init;
 }
 
 
 // The declaration that `meaning` is, for the trait at `node`. Null when it is
 // not valid.
-private Nullable!Attributed ownerOf(Lookup)(
+private Nullable!AttributeOwner ownerOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -518,18 +598,18 @@ private Nullable!Attributed ownerOf(Lookup)(
 
     final switch (meaning.kind) with (Meaning.Kind) {
         case none:
-            return Nullable!Attributed.init;
+            return Nullable!AttributeOwner.init;
         case type:
             return ofType(elaboration, scope_, node, meaning.type).nullable;
         case field: {
             const field = elaboration.field(meaning.field);
             const own = elaboration.scopeOfMembers(field.owner);
-            return Attributed(own, own.attributesOf(field.node)).nullable;
+            return AttributeOwner(own, own.attributesOf(field.node)).nullable;
         }
         case variable: {
             const variable = elaboration.variableAt(meaning.variable);
             const own = elaboration.scopeOf(variable);
-            return Attributed(own, own.attributesOf(variable.node)).nullable;
+            return AttributeOwner(own, own.attributesOf(variable.node)).nullable;
         }
         case local:
             return ofLocal(elaboration, meaning);
@@ -538,16 +618,14 @@ private Nullable!Attributed ownerOf(Lookup)(
                 .scopeOf(elaboration.functionAt(meaning.function_).instance);
             const attributes =
                 elaboration.templateOf(own.instance).attributes;
-            return Attributed(own, attributes.lastUser).nullable;
+            return AttributeOwner(own, attributes.lastUserAttribute).nullable;
         }
         case symbol: {
             const symbol = elaboration.symbolOf(meaning);
             // dmd prints a message for it.
             if (!symbol.isAlone && !elaboration.hasOneTemplate(symbol))
                 scope_.notImplemented(node, "the attributes of overloads");
-            const own = symbol.instance.isNone
-                ? elaboration.scopeOf(symbol.module_)
-                : elaboration.scopeOf(symbol.instance);
+            const own = elaboration.scopeIn(symbol.module_, symbol.instance);
             const template_ = &own.template_(symbol.template_);
             // dmd wants a `this` for it here, and not for a function that is
             // directly in the struct.
@@ -560,11 +638,12 @@ private Nullable!Attributed ownerOf(Lookup)(
                     node,
                     "the attributes of a method of a template in a struct",
                 );
-            return Attributed(own, template_.attributes.lastUser).nullable;
+            const last = template_.attributes.lastUserAttribute;
+            return AttributeOwner(own, last).nullable;
         }
         // The attributes around a template are of the template.
         case container:
-            return Attributed.init.nullable;
+            return AttributeOwner.init.nullable;
         case sequence: {
             // dmd takes the first item.
             const items = elaboration.itemsOf(meaning);
@@ -580,7 +659,7 @@ private Nullable!Attributed ownerOf(Lookup)(
 }
 
 
-private Attributed ofType(Lookup)(
+private AttributeOwner ofType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -590,11 +669,11 @@ private Attributed ofType(Lookup)(
         case enum_, struct_, union_, class_: {
             const own = elaboration.scopeOfDeclared(type);
             const declaration = elaboration.declaredType(type).node;
-            return Attributed(own, own.attributesOf(declaration));
+            return AttributeOwner(own, own.attributesOf(declaration));
         }
         case basic, pointer, dynamicArray, staticArray, associativeArray,
                 functionLiteral, function_:
-            return Attributed.init;
+            return AttributeOwner.init;
         case parameter, placeholder:
             scope_.notImplemented(node, "the attributes of this type");
     }
@@ -602,20 +681,20 @@ private Attributed ofType(Lookup)(
 
 
 // The variable or the parameter of a function that `meaning` is.
-private Nullable!Attributed ofLocal(Lookup)(
+private Nullable!AttributeOwner ofLocal(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
     const local = elaboration.locals[meaning.local];
     // dmd: "first argument is not a symbol".
     if (local.isThis)
-        return Nullable!Attributed.init;
+        return Nullable!AttributeOwner.init;
     const own = elaboration.scopeOf(local.function_);
     if (!local.node.isNone)
-        return Attributed(own, own.attributesOf(local.node)).nullable;
+        return AttributeOwner(own, own.attributesOf(local.node)).nullable;
     const template_ = elaboration.instance(local.function_).template_;
     foreach (parameter; own.calledWith(template_))
         if (own.node(parameter).memberSlot == local.slot)
-            return Attributed(own, AttributeIndex.init, parameter).nullable;
-    return Attributed.init.nullable;
+            return AttributeOwner(own, AttributeIndex.init, parameter).nullable;
+    return AttributeOwner.init.nullable;
 }

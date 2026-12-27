@@ -135,13 +135,14 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
-                typeKeyword, templateRecord, importedName, attribute, fullImport, message,
-                foreachForm, variableRecord, breakTo, continueTo, goto_,
-                gotoDefault, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, staticVariable, alias_, enumConstant,
-                enumType, enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, expansion, templateMixin:
+                typeKeyword, templateRecord, importedName, attribute,
+                fullImport, message, foreachForm, variableRecord, breakTo,
+                continueTo, goto_, gotoDefault, switch_, finalSwitch, case_,
+                caseRange, default_, gotoCase, label, foreach_, staticVariable,
+                alias_, enumConstant, enumType, enumMember, successor, aggregate,
+                field, template_, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_, expansion, templateMixin,
+                scopeGuard, tryFinally:
         case Node.Kind.expression:
             return false;
     }

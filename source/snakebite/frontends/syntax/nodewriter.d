@@ -97,6 +97,26 @@ package struct NodeWriter {
         return _lateParents[_outermost[offset]]._node.kind;
     }
 
+    // The nodes from `first` on, which an expression in parentheses has, end at
+    // the last node.
+    package void noteParentheses(in NodeIndex first) @nogc {
+        const kind = kindOfLate(first);
+        if (kind == Node.Kind.dot || kind == Node.Kind.instance) {
+            const outermost =
+                _outermost[first.value - _expressionStart.value];
+            _lateParents[outermost]._node.setInParentheses;
+            return;
+        }
+        // `auto`: it gets the flag.
+        auto node = _syntax.node(first);
+        const isName = kind == Node.Kind.absent
+            && (node.isIdentifier || node.kind == Node.Kind.moduleScope);
+        if (!isName)
+            return;
+        node.setInParentheses;
+        _syntax.setNode(first, node);
+    }
+
     // Whether the nodes from `first` on, which an expression has, are an index
     // of a slice, as `a[][b]`, or an index of such an index.
     package bool isIndexOfSlice(in NodeIndex first) const @nogc {

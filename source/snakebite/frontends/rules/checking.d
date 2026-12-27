@@ -32,6 +32,23 @@ package Meaning checkedMeaning(Lookup)(
 }
 
 
+// As above, with the type that the expression has after dmd folds it: that of
+// `true ? e : 0` is the enum of `e`.
+package Meaning foldedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const checked = checkedValue(elaboration, scope_, node);
+    if (checked.isNull || checked.get._lacksValue)
+        return Meaning.invalid;
+    const value = checked.get._value;
+    return value.isConstant
+        ? elaboration.ofValue(TypedValue(value.foldedType, value.constant))
+        : ofValue(elaboration, value);
+}
+
+
 // The type of the expression with an operator at `node`, or null when it is
 // not valid. The expression can be one that D cannot give a value, such as
 // `1 / 0`.
@@ -274,7 +291,13 @@ private void checkPromises(Reading)(
     ref const Reading reading,
     in NodeIndex node,
 ) {
-    if (!reading.isInvalid && !reading.findings.keeps(reading.promises))
+    if (reading.isInvalid)
+        return;
+    // The end of a value to destroy is a call too.
+    const canBreak = !reading.findings.keeps(reading.promises)
+        || (reading.promises.hasPromise
+            && reading.numLives != reading.firstLive);
+    if (canBreak)
         reading.notImplemented(
             node,
             "a test of a call that can break an attribute",
@@ -363,7 +386,10 @@ package Meaning uncalledMeaning(Lookup)(
         return Meaning.unset;
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    return uncalledMember(reading, node);
+    const result = uncalledMember(reading, node);
+    if (result != Meaning.unset)
+        checkPromises(reading, node);
+    return result;
 }
 
 

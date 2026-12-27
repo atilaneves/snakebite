@@ -167,7 +167,7 @@ private bool plainFields(ref Parser parser, ref MembersScope scope_) @safe {
                     parser,
                     field,
                     TypeOfFields(start),
-                    parser.outerAttributes.lastUser,
+                    parser.outerAttributes.lastUserAttribute,
                     scope_,
                 );
                 if (scope_.isStarted)
@@ -258,14 +258,15 @@ private void functionOrFields(
         commonDeclaration, missingInstead;
     import snakebite.frontends.syntax.attributes: passUserAttribute;
     import snakebite.frontends.syntax.functions:
-        applyToOthers, isKnownAttribute, isOnlyUser, readAttributesOfMember,
+        applyToOthers, hasOnlyUserAttributes, isKnownAttribute,
+        readAttributesOfMember,
         startFunction, startsGroup, startsNamedDeclaration,
         startsStartFunction;
     import snakebite.frontends.syntax.templates: declaredSlot;
     import snakebite.frontends.syntax.types: startsType;
     import snakebite.frontends.syntax.variables: variables;
 
-    const numPassed = parser.pendingAttributes.length;
+    const numPassed = parser.numPassedAttributes;
     const node = parser.open(Node.Kind.template_);
     FunctionHead head;
     while (parser.token == Token.Kind.at_ && !isKnownAttribute(parser.peek)) {
@@ -275,7 +276,7 @@ private void functionOrFields(
     const start = parser.token.start;
     // Not `auto`, which is `const` here: it can move.
     uint declarationStart = start;
-    const firstUser = head.attributes.lastUser;
+    const firstUser = head.attributes.lastUserAttribute;
     const isKnown = readAttributesOfMember(
         parser,
         head.attributes,
@@ -289,7 +290,7 @@ private void functionOrFields(
         const outer = parser.outerAttributes;
         if (startsGroup(parser, node, head.attributes, numPassed))
             return group(parser, outer, visibility);
-        if (isOnlyUser(head.attributes)
+        if (hasOnlyUserAttributes(head.attributes)
                 && startsNamedDeclaration(parser)) {
             applyToOthers(parser, node, head.attributes);
             commonDeclaration(parser);
@@ -353,7 +354,7 @@ private void functionOrFields(
                 qualifiers: head.attributes.qualifiers,
             };
             const all = head.attributes.within(parser.outerAttributes);
-            if (head.attributes.withoutUser != onlyQualified
+            if (head.attributes.withoutUserAttributes != onlyQualified
                     || parser.outerAttributes.qualifiers != Qualifiers.none)
                 return missingInstead(
                     parser,
@@ -365,7 +366,7 @@ private void functionOrFields(
                 qualifiers: all.qualifiers,
             };
             parser.takeBack(node);
-            return fieldsAfterType(parser, typeOfFields, all.lastUser);
+            return fieldsAfterType(parser, typeOfFields, all.lastUserAttribute);
         }
         // The parameters are after the type, and it can use them.
         parser.takeBack(type);
@@ -560,7 +561,7 @@ private void fieldsAfterType(
         if (parser.isInvalid)
             return;
         parser.close(field);
-        parser.syntax.setAttributes(field, attributes);
+        parser.setAttributes(field, attributes);
         if (scope_.isStarted)
             parser.setMemberSlot(field, declaredSlot(parser, identifier));
         if (!parser.accept(Token.Kind.comma))

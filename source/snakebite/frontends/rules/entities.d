@@ -177,7 +177,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 successor, aggregate, field, template_, templateParameter,
                 aliasAssign, staticVariable, staticIf, staticForeach,
                 staticAssert, assert_, attribute, fullImport, message,
-                expansion, templateMixin:
+                expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -478,7 +478,8 @@ private Value localValue(Reading)(
         // A static array has a length that its type gives.
         const isArray = reading.elaboration.kindOf(local.type)
             == TypeTable.Kind.staticArray;
-        if (isArray || local.type.isFixed)
+        // Some members of `this` have a value at compile time.
+        if (isArray || local.type.isFixed || local.isThis)
             reading.notImplemented(
                 node,
                 "a value that is known only when the program runs",
@@ -1048,11 +1049,12 @@ package bool isOfVariable(Reading)(
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, return_, plainName, with_,
-                typeKeyword, templateRecord, importedName, attribute, fullImport, message,
-                foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, expansion, templateMixin:
+                typeKeyword, templateRecord, importedName, attribute,
+                fullImport, message, foreachForm, variableRecord, alias_,
+                enumConstant, enumType, enumMember, successor, aggregate, field,
+                template_, templateParameter, aliasAssign, staticVariable,
+                staticIf, staticForeach, staticAssert, assert_, expansion,
+                templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             return false;
     }
@@ -1195,6 +1197,11 @@ private Entity memberAt(Reading)(
         }
     }
     reading.fieldOfLiteral = FieldOfLiteral(named.base, name);
+    // It says something of the function, which does not run.
+    const isMangledMember = name == Identifiers.WellKnown.mangleof_
+        && functionOf(reading, named.base) != Meaning.unset;
+    if (isMangledMember)
+        reading.notImplemented(node, "`.mangleof` of a member of a value");
     // Not `auto`, which is `const` here: it can become an item of itself.
     Entity base = entityOf(reading, named.base);
     if (reading.isInvalid)
@@ -1816,7 +1823,8 @@ private Value elementOf(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.expressions: lastOperand;
-    import snakebite.frontends.rules.order: Division, heldBefore;
+    import snakebite.frontends.rules.order:
+        canBeSeen, Division, heldBefore;
     import snakebite.frontends.rules.pointers: isPointer, moved;
 
     if (!isPointer(reading, base)) {
@@ -1826,14 +1834,23 @@ private Value elementOf(Reading)(
         if (isSharedRead(base) && base.access == Access.direct
                 && !isSliceValue(reading, base))
             reading.addHidden;
+        const parts = reading.parts!IndexParts(node);
+        const isLiteral =
+            reading.node(parts.base).kind == Node.Kind.arrayLiteral;
+        // The form of the index decides which of the two dmd evaluates first.
+        const isOrderOpen = isLiteral && canBeSeen(reading, parts.base)
+            && canBeSeen(reading, parts.index);
+        if (isOrderOpen)
+            reading.notImplemented(
+                node,
+                "an array literal and an index that both have an effect",
+            );
         const operands = isSeen
             ? elementOperandsInOrder(reading, base, node, start)
             : elementOperands(reading, base, node, start);
         // dmd puts the element in the place of the expression before it
         // converts the value.
-        const baseNode = reading.parts!IndexParts(node).base;
-        if (!reading.isInvalid && operands.index.isConstant
-                && reading.node(baseNode).kind == Node.Kind.arrayLiteral)
+        if (!reading.isInvalid && operands.index.isConstant && isLiteral)
             reading.notImplemented(node, "an element of an array literal");
         return reading.isInvalid
             ? Value.init

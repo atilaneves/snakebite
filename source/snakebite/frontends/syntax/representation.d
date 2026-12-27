@@ -139,6 +139,15 @@ package(snakebite.frontends) enum Operator : ubyte {
 }
 
 
+// The condition of a scope guard statement: how control leaves the scope when
+// its statement runs.
+package(snakebite.frontends) enum ScopeGuard : ubyte {
+    exit,
+    success,
+    failure,
+}
+
+
 // One item of the syntax. The nodes of a module are in prefix order: a parent
 // comes before its children, so a reader sees what it is in before it reads
 // it, and can go to the end of a parent in one step.
@@ -192,6 +201,8 @@ package(snakebite.frontends) struct Node {
         while_,          // `WhileParts`
         with_,           // `WithParts`; `memberSlot`: the first one that a
                          // declaration in the body can have
+        scopeGuard,      // statement; `guard`
+        tryFinally,      // `TryFinallyParts`
         do_,             // `DoParts`
         for_,            // `ForParts`
         switch_,         // `SwitchParts`
@@ -285,7 +296,55 @@ package(snakebite.frontends) struct Node {
     // can, but for one of a variable: it can mean a function, which the rules
     // find out. The parser knows this when it has read the node, so that a rule
     // reads a node again only when it can.
-    package(snakebite.frontends) bool assigns;
+    package(snakebite.frontends) bool assigns() const
+        @safe @nogc nothrow pure
+    {
+        return (_flags & Flag.assigns) != 0;
+    }
+
+    package void assigns(in bool value) @safe @nogc nothrow pure {
+        setFlag(Flag.assigns, value);
+    }
+
+    // Whether parentheses are around a name, or around what is named through
+    // another name: `(a)` or `(a.b)`. For D it can then be a value and not the
+    // thing that has the name.
+    package(snakebite.frontends) bool isInParentheses() const
+        @safe @nogc nothrow pure
+    {
+        return (_flags & Flag.isInParentheses) != 0;
+    }
+
+    package void setInParentheses() @safe @nogc nothrow pure {
+        setFlag(Flag.isInParentheses, true);
+    }
+
+    // Whether an `enumConstant` is a member of an enum with no name.
+    package(snakebite.frontends) bool isMemberOfEnum() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.enumConstant)
+    {
+        return (_flags & Flag.isMemberOfEnum) != 0;
+    }
+
+    package static Node ofMemberOfEnum() @safe @nogc nothrow pure {
+        // `auto`: it gets the flag.
+        auto node = Node.ofKind(Kind.enumConstant);
+        node.setFlag(Flag.isMemberOfEnum, true);
+        return node;
+    }
+
+    private void setFlag(in Flag flag, in bool value) @safe @nogc nothrow pure {
+        _flags = cast(ubyte) (value ? _flags | flag : _flags & ~flag);
+    }
+
+    private enum Flag : ubyte {
+        assigns = 1,
+        isInParentheses = 2,
+        isMemberOfEnum = 4,
+    }
+
+    private ubyte _flags;
     // The second value of a node that has two, or the one of a parent.
     private ushort _small;
     // The number that a leaf has. A parent has the index after its last
@@ -414,6 +473,8 @@ package(snakebite.frontends) struct Node {
     package(snakebite.frontends) enum AttributeForm : ubyte {
         // The arguments of `@(...)`, or the one of `@a`.
         user,
+        // As above, for a parameter, which is outside the function.
+        ofParameter,
         // As above, for a member of an enum: dmd reads its arguments but does
         // not run them.
         ofEnumMember,
@@ -470,6 +531,19 @@ package(snakebite.frontends) struct Node {
     in (kind == Kind.missing)
     {
         return _small == IsSyntaxKnown.yes;
+    }
+
+    // A `scopeGuard` whose end is not known yet.
+    package static Node ofGuard(in ScopeGuard guard) @safe @nogc nothrow pure {
+        return Node(Kind.scopeGuard, guard, /*operand*/ 0);
+    }
+
+    // When the statement of the node runs.
+    package(snakebite.frontends) ScopeGuard guard() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.scopeGuard)
+    {
+        return cast(ScopeGuard) _small;
     }
 
     // A parent whose end is not known yet.
@@ -576,7 +650,7 @@ package(snakebite.frontends) struct Node {
                     enumMember, successor, aggregate, field, staticVariable,
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, mixedPart, expansion,
-                    templateMixin, typeid_, new_:
+                    templateMixin, scopeGuard, tryFinally, typeid_, new_:
                 return true;
         }
     }
@@ -760,7 +834,7 @@ package(snakebite.frontends) struct Node {
                     template_, templateParameter, aliasAssign, staticIf,
                     staticForeach, staticAssert, assert_, attribute, fullImport,
                     message, lateName, mixedPart, expansion, templateMixin,
-                    typeid_, fileName, lineNumber, new_:
+                    scopeGuard, tryFinally, typeid_, fileName, lineNumber, new_:
                 return false;
         }
     }
@@ -793,8 +867,8 @@ package(snakebite.frontends) struct Node {
                     breakTo, continueTo, goto_, gotoDefault, variableRecord,
                     switch_, finalSwitch, case_, caseRange, default_, gotoCase,
                     label, foreach_, parameterType, successor, staticVariable,
-                    expansion, templateMixin, typeid_, fileName, lineNumber,
-                    new_:
+                    expansion, templateMixin, scopeGuard, tryFinally, typeid_,
+                    fileName, lineNumber, new_:
                 return false;
         }
     }
@@ -844,7 +918,8 @@ package(snakebite.frontends) struct Node {
                     field, staticVariable, template_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     attribute, fullImport, message, lateName, expansion,
-                    templateMixin, typeid_, fileName, lineNumber, new_:
+                    templateMixin, scopeGuard, tryFinally, typeid_, fileName,
+                    lineNumber, new_:
                 return ConditionForm.other;
         }
     }
@@ -924,8 +999,8 @@ package(snakebite.frontends) struct Node {
                     successor, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                     attribute, fullImport, message, lateName, mixedPart,
-                    expansion, templateMixin, typeid_, fileName, lineNumber,
-                    new_:
+                    expansion, templateMixin, scopeGuard, tryFinally, typeid_,
+                    fileName, lineNumber, new_:
                 return false;
         }
     }
@@ -1036,6 +1111,12 @@ package(snakebite.frontends) struct WithParts {
     // The value or the type whose members the names in the body can be.
     package(snakebite.frontends) NodeIndex subject;
     package(snakebite.frontends) NodeIndex body_;
+}
+
+
+package(snakebite.frontends) struct TryFinallyParts {
+    package(snakebite.frontends) NodeIndex body_;
+    package(snakebite.frontends) NodeIndex finally_;
 }
 
 
@@ -1551,16 +1632,16 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) NameIndex symbolName;
     // The last one of those that the source declares itself, or none: see
     // `UserAttribute`.
-    package(snakebite.frontends) AttributeIndex lastUser;
+    package(snakebite.frontends) AttributeIndex lastUserAttribute;
 
     // These without those that the source declares itself, which only
     // `__traits(getAttributes)` can see.
-    package(snakebite.frontends) FunctionAttributes withoutUser() const
+    package(snakebite.frontends) FunctionAttributes withoutUserAttributes() const
         @safe @nogc nothrow pure
     {
         // Not `auto`, which is `const` here: it loses them.
         FunctionAttributes result = this;
-        result.lastUser = AttributeIndex.init;
+        result.lastUserAttribute = AttributeIndex.init;
         return result;
     }
 
@@ -1605,8 +1686,8 @@ package(snakebite.frontends) struct FunctionAttributes {
         result.isGshared = isGshared || (outer.isGshared && !isOfThread);
         result.qualifiers = qualifiersWithin(outer.qualifiers);
         // The first own one has the last outer one before it.
-        if (lastUser.isNone)
-            result.lastUser = outer.lastUser;
+        if (lastUserAttribute.isNone)
+            result.lastUserAttribute = outer.lastUserAttribute;
         return result;
     }
 
