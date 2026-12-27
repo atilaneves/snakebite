@@ -295,7 +295,7 @@ private void functionOrFields(
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
-            return missingInstead(parser, node, "an unknown struct member");
+            return missingInstead(parser, node, "an unknown member of a type");
         if (head.attributes.isStatic || parser.outerAttributes.isStatic)
             return missingInstead(
                 parser,
@@ -331,7 +331,7 @@ private void functionOrFields(
                 return missingInstead(
                     parser,
                     node,
-                    "a `static` variable of a struct",
+                    "a `static` variable of a type",
                 );
             if (head.attributes != onlyQualified || declarationStart != start)
                 return missingInstead(
@@ -362,7 +362,7 @@ private void functionOrFields(
     const isMissing = Identifiers.isOperator(identifier)
         && !(canBeInClass && parser.isInClassMembers);
     if (isMissing)
-        return missingInstead(parser, node, "an operator of a struct");
+        return missingInstead(parser, node, "an operator of a type");
     head.nameNode = parser.nextNode;
     parser.plainName;
     member(parser, node, head, identifier);
@@ -448,17 +448,17 @@ private string missingAt(in Token token) @safe @nogc nothrow pure {
     if (token.isKeyword)
         with (Keyword) switch (token.keyword) {
             case mixin_:
-                return "a `mixin` in a struct";
+                return "a `mixin` in a type";
             case invariant_:
-                return "an invariant of a struct";
+                return "an invariant";
             case unittest_:
-                return "a unittest in a struct";
+                return "a unittest in a type";
             case protected_, package_, export_:
                 return "a member that is `protected`, `package` or `export`";
             default:
                 break;
         }
-    return "an unknown struct member";
+    return "an unknown member of a type";
 }
 
 

@@ -376,7 +376,7 @@ private enum Place {
     before,
     // After the parameters, where D has less of them.
     after,
-    // The same for a member of a struct, which can have a qualifier there.
+    // The same for a member of a type, which can have a qualifier there.
     afterMember,
 }
 
@@ -415,7 +415,7 @@ package bool readAttributesOfMember(
 }
 
 
-// Reads the visibility at the position, if any, of a member of a struct.
+// Reads the visibility at the position, if any, of a member of a type.
 // `visibility` is the one that the member has before that: D does not permit
 // two of them.
 package bool readVisibility(
@@ -459,7 +459,7 @@ private Nullable!Visibility visibilityOf(ref Parser parser) @safe {
 }
 
 
-// The qualifier at the position, of a member of a struct.
+// The qualifier at the position, of a member of a type.
 private void readQualifier(
     ref Parser parser,
     ref FunctionAttributes attributes,
@@ -625,7 +625,7 @@ private Attribute readAttribute(
             attributes.isReturn = true;
             attributes.isReturnScope = parser.peek == scope_;
             break;
-        // `readVisibility` has the visibility of a member of a struct, and the
+        // `readVisibility` has the visibility of a member of a type, and the
         // skimmer has that of another function.
         case private_, public_, protected_, export_:
             result = Attribute.notInPlaceOfType;

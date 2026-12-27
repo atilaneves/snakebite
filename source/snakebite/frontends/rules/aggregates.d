@@ -482,7 +482,7 @@ private NodeIndex eachField(Lookup, Visit)(
         if (kind == Node.Kind.missing)
             return member;
         if (kind == Node.Kind.staticForeach)
-            scope_.notImplemented(member, "a `static foreach` in a struct");
+            scope_.notImplemented(member, "a `static foreach` in a type");
         if (kind != Node.Kind.staticIf)
             continue;
         const parts = scope_.parts!StaticIfParts(member);

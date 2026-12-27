@@ -1227,10 +1227,10 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) bool isPure;
     package(snakebite.frontends) bool isNothrow;
     package(snakebite.frontends) bool isNogc;
-    // Of a member of a struct: the qualifiers of the value that it is called
+    // Of a member of a type: the qualifiers of the value that it is called
     // on.
     package(snakebite.frontends) Qualifiers qualifiers;
-    // Whether a member of a struct is called on no value.
+    // Whether a member of a type is called on no value.
     package(snakebite.frontends) bool isStatic;
     // Of a member of a class, and `isFinal` and `isAbstract` also of a class.
     package(snakebite.frontends) bool isOverride;

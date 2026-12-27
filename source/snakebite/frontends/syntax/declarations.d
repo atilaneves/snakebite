@@ -642,7 +642,7 @@ private void setSlot(
         return;
     const identifier = parser.identifierOf(name);
     if (parser.isInMembers && Identifiers.isOperator(identifier))
-        parser.missing("an operator of a struct");
+        parser.missing("an operator of a type");
     const slot = declaredSlot(parser, identifier);
     if (!parser.isInvalid)
         parser.setMemberSlot(node, slot);
