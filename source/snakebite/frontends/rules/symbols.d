@@ -28,8 +28,8 @@ package void checkSymbols(Lookup)(ref Elaboration!Lookup elaboration) {
     auto definitions = Definitions!Lookup(&elaboration);
     foreach (index; elaboration.functionIndices) {
         const function_ = elaboration.functionAt(index);
-        // The names of the others have the name of their module.
-        if (!function_.isCompiled)
+        // The function of a type, which a pointer calls, has no instance.
+        if (!function_.isCompiled && !function_.instance.isNone)
             definitions.add(
                 ownSymbolOf(elaboration, function_),
                 elaboration.instance(function_.instance).module_,
