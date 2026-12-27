@@ -9591,8 +9591,10 @@ class ProjectWithDependency:
             f"--frontend={frontend or self.frontend}", "--no-optimise-image",
             ".", cwd=self.app)
 
-    def assert_prints(self, lines: list[str]) -> None:
-        result = self.run()
+    def assert_prints(
+        self, lines: list[str], frontend: str | None = None,
+    ) -> None:
+        result = self.run(frontend)
         assert result.returncode == 0, output(result)
         assert guest_lines(result) == lines, output(result)
 
@@ -9600,6 +9602,19 @@ class ProjectWithDependency:
         text = path.read_text()
         assert old in text
         path.write_text(text.replace(old, new))
+
+    def assert_native_prints(self, lines: list[str]) -> None:
+        native = subprocess.run(
+            ["dub", "test", "--compiler=ldc2", "-q"],
+            capture_output=True, check=False, text=True, timeout=300,
+            cwd=self.app)
+        assert native.returncode == 0, output(native)
+        assert native.stdout.splitlines() == lines
+
+    # The image files, each with what tells a new build of it from the old one.
+    def images(self) -> dict[str, int]:
+        return {str(path): path.stat().st_ino
+                for path in self.app.glob(".snakebite/*/images/*.so")}
 
 
 # Each frontend runs the program with the image that it needs, after no run
@@ -9625,6 +9640,62 @@ def test_edit_of_a_project_with_a_dependency_runs(
     recipe = tmp_path / "dep" / "dub.sdl"
     recipe.write_text(recipe.read_text() + 'versions "Other"\n')
     project.assert_prints(["dependency starts", "test 61"])
+
+
+# A project has one image, whichever frontends run it: the second frontend uses
+# the one that the first made, and an edit gives neither a stale image.
+@pytest.mark.parametrize(
+    "frontends", [("dmd", "fused"), ("fused", "dmd")], ids="-".join)
+def test_frontends_share_the_image(
+    tmp_path: Path, frontends: tuple[str, str],
+) -> None:
+    first, second = frontends
+    project = ProjectWithDependency(tmp_path, first)
+    images = project.images()
+
+    def assert_run(lines: list[str], builds: int) -> None:
+        nonlocal images
+        project.assert_prints(lines, frontend=first)
+        after_first = project.images()
+        assert len(after_first.items() - images.items()) == builds
+        project.assert_prints(lines, frontend=second)
+        images = project.images()
+        assert images == after_first
+
+    assert_run(project.LINES, builds=1)
+
+    project.replace(project.root, "answer)", "answer + 1)")
+    assert_run(["dependency starts", "test 43"], builds=0)
+
+    project.replace(project.dependency, "42", "50")
+    assert_run(["dependency starts", "test 51"], builds=1)
+
+    project.replace(project.dependency, "50", "42")
+    project.assert_prints(["dependency starts", "test 43"], frontend=second)
+    images = project.images()
+    assert_run(["dependency starts", "test 43"], builds=0)
+
+    project.replace(project.root, "void main() { }",
+                    "extern(C) int main() { return 0; }")
+    assert_run([], builds=1)
+
+
+# A computer that stops can leave a file with no data or with zeros. The project
+# then runs as if the file was not there.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("pattern", ["*.json", "*.so", "*"])
+@pytest.mark.parametrize("contents", [b"", b"\0\0"])
+def test_broken_image_files_are_made_again(
+    tmp_path: Path, frontend: str, pattern: str, contents: bytes,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    project.assert_prints(project.LINES)
+    files = list(project.app.glob(f".snakebite/*/images/{pattern}"))
+    assert files
+    for path in files:
+        path.write_bytes(contents)
+    project.assert_prints(project.LINES)
+    project.assert_prints(project.LINES)
 
 
 # A C `main` does not start the D runtime, so no constructor of a dependency
@@ -9743,13 +9814,13 @@ def test_edit_of_an_imported_file_gives_another_image(tmp_path: Path) -> None:
 
 
 # A dependency can define a symbol that a library of the process defines too.
-# The linker takes the one of the dependency for the full program: for a call,
-# for a variable and for the hook that a check of druntime calls.
-@pytest.mark.parametrize("frontend", ["native", "dmd", "fused"])
+# The code of the program then uses the one of the dependency, as with a linker:
+# in a call, for a variable, and through a pointer to each.
+@pytest.mark.parametrize("runner", ["native", "dmd", "fused"])
 def test_symbol_of_a_dependency_goes_before_one_of_the_process(
-    tmp_path: Path, frontend: str,
+    tmp_path: Path, runner: str,
 ) -> None:
-    project = ProjectWithDependency(tmp_path, frontend)
+    project = ProjectWithDependency(tmp_path, "fused")
     project.dependency.write_text(project.dependency.read_text() + """
         extern(C) __gshared int opterr = 77;
         extern(C) int getppid() { return 78; }
@@ -9771,15 +9842,54 @@ def test_symbol_of_a_dependency_goes_before_one_of_the_process(
         void main() { }
         """)
     lines = ["dependency starts", "77 77 78 78 2"]
-    if frontend == "native":
-        native = subprocess.run(
-            ["dub", "test", "--compiler=ldc2", "-q"],
-            capture_output=True, check=False, text=True, timeout=300,
-            cwd=project.app)
-        assert native.returncode == 0, output(native)
-        assert native.stdout.splitlines() == lines
+    if runner == "native":
+        project.assert_native_prints(lines)
     else:
-        project.assert_prints(lines)
+        project.assert_prints(lines, frontend=runner)
+
+
+# Native code calls a function of the program through a pointer that the
+# program stored in data of a dependency, as a variable or in a struct, or gave
+# it in a call. The program calls it through the same pointer.
+@pytest.mark.parametrize("runner", ["native", "dmd", "fused"])
+def test_dependency_calls_a_stored_function_of_the_program(
+    tmp_path: Path, runner: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, "fused")
+    project.dependency.write_text(project.dependency.read_text() + """
+        alias Callback = void function(int*);
+        struct Hooks { int unused; Callback callback; }
+        __gshared Callback stored;
+        void callStored(int* value) { stored(value); }
+        void callHook(Hooks* hooks, int* value) { hooks.callback(value); }
+        void callGiven(Callback callback, int* value) { callback(value); }
+        """)
+    project.root.write_text("""
+        module prog;
+        import core.stdc.stdio: printf;
+        import dep;
+        void addFive(int* value) { *value += 5; }
+        unittest {
+            int value = 1;
+            stored = &addFive;
+            callStored(&value);
+            printf("%d\\n", value);
+            Hooks hooks;
+            hooks.callback = &addFive;
+            callHook(&hooks, &value);
+            printf("%d\\n", value);
+            callGiven(&addFive, &value);
+            printf("%d\\n", value);
+            stored(&value);
+            printf("%d %d\\n", value, stored is &addFive);
+        }
+        void main() { }
+        """)
+    lines = ["dependency starts", "6", "11", "16", "21 1"]
+    if runner == "native":
+        project.assert_native_prints(lines)
+    else:
+        project.assert_prints(lines, frontend=runner)
 
 
 def write(path: Path, text: str = "") -> None:

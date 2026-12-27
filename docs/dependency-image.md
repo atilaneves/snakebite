@@ -165,23 +165,26 @@ and `linkerFiles`. Callers must list any extra
 source or configuration files used by the generated source. The compiler's
 runtime headers and libraries are assumed unchanged within an installation.
 
-Project preparation first checks the partition's
-`images/project.json`. This records the image path, build settings, and file
-metadata for the compiler, dependency inputs, archives, and root sources. If
-they are unchanged, preparation loads the existing image directly. It does not
-discover templates, probe the compiler, or
-read and hash input contents. File identity, size, modification time, and change
-time detect replaced files and same-size edits with restored modification times.
+Before those levels, project preparation checks the partition's
+`images/project.json`. This records the image path, the digest of the image
+source, the build settings, and file metadata for the compiler, dependency
+inputs, archives, and the image. An imported source file is an input only when
+the image source has declarations, because a source with none imports no module
+of the program. If the image source is the same and all these are unchanged,
+preparation loads the existing image directly. It does not probe the compiler,
+or read and hash input contents. File identity, size, modification time, and
+change time detect replaced files and same-size edits with restored
+modification times.
 
-The fused frontend has its own record, `images/compiled.json`, with the image
-source in place of the metadata of the root sources. An edit of the root sources
-keeps the image, and no run with the dmd frontend is necessary.
+Each frontend uses this one record. It finds the image source of the program on
+each run, so an edit of the root sources that keeps the image source keeps the
+image. The REPL starts with no analysis of the project. For it, the record also
+has the metadata of the source files that decided the image source: while they
+are unchanged, the recorded image source is the one of the project. A run with
+the fused frontend does not know these files.
 
-If only root source metadata changed, preparation checks whether the generated
-template references changed. If they did not, it reuses the image and updates
-the root metadata. Otherwise, it uses the two-level image cache described
-above. Direct calls to `prepareImage` use that cache. A cache hit for a CLI run therefore costs a handful of `stat`
-calls and a loader reference, whichever level it hits.
+A record that cannot be read is no record, and an image file with no data is no
+image: preparation makes them again.
 
 Builds use unique temporary directories and publish completed libraries with an
 atomic rename. A failed build does not publish an image. Concurrent builders can

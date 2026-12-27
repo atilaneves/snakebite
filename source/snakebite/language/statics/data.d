@@ -342,7 +342,7 @@ public struct NativeData {
 
     // The word that refers to `target` in a datum. A datum of a compile to
     // RAM is ready to run once it is written, so a name gives the address
-    // of its symbol (`CallPlanStore.wordOf`). A save makes nothing ready to
+    // of its symbol (`CallPlanStore.wordOfName`). A save makes nothing ready to
     // run: the word of a name stays empty, and its record names it.
     private size_t wordOf(in Target target) {
         if (!planStore.isNamed(target))
@@ -659,7 +659,7 @@ public struct NativeData {
     // The storage of `variable` as the start data of the program hold it
     // (`Backend.staticStorage`). A save makes nothing ready to run: storage
     // that another object defines is the name of its symbol, as in a word,
-    // and the load finds its address (`CallPlanStore.wordOf`).
+    // and the load finds its address (`CallPlanStore.wordOfName`).
     public Placed startStorage(VarDeclaration declaration) {
         auto variable = definitionOf(declaration);
         if (recordRelocs && !variable.isThreadLocalStorage)

@@ -484,8 +484,7 @@ public struct Names {
 
         foreach (chunk; _chunks)
             foreach (ref name; chunk)
-                atomicStore!(MemoryOrder.rel)(
-                    name.address, cast(shared(void*)) null);
+                atomicStore!(MemoryOrder.rel)(name.address, null);
     }
 
     // `defined` is the definition of `symbol` in an SBC file: a compile to

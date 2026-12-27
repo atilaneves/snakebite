@@ -33,9 +33,18 @@ builds the image lazily, on first dependency symbol request. With the
 `--build` option, build statements build the image and ninja's rule
 decides when (ADR-0021 item 14).
 
-Whether a program is valid comes before its image, with each frontend: the
-constructors of a dependency can run when the image loads, and a compiler runs
-nothing of a program that is not valid.
+Whether a program is valid comes before its image: the constructors of a
+dependency run when the image loads, and a compiler runs nothing of a program
+that is not valid. With the dmd frontend, the analysis of the program finds
+each error before the image. With the fused frontend, the compile does, so the
+program is compiled first and gets its image then.
+
+A project has one image, which each frontend uses. The dependencies, the
+instances that no backend can execute and the kind of `main` decide it, and
+nothing else does. The frontend of a run says which instances these are on
+each run, so no record of the root sources says if the image is valid. A REPL
+session is the one that starts with no analysis: for it, the record of the
+image also says which source files decided those instances.
 
 The image links against the same shared druntime as the host
 (ADR-0008). Image build time gets its own row in the bench table. It
@@ -59,11 +68,12 @@ reintroduces the compile step snakebite exists to remove.
 
 Each compiler family needs its own dependency build on disk.
 `snakebite.project.dub` must ask `dub describe` for `linker-files`.
-Module constructors of dependencies run when the guest program starts, in
-one order with the constructors of the program's own modules, as in the
-native binary that `dub test` builds, where the dependencies are linked
-statically. They do not run when the image is loaded. A program with a C
-`main` that never starts the D runtime runs none of them, as its native
+Module constructors of dependencies must run in one order with those of the
+program's own modules, as in the native binary that `dub test` builds, where
+the dependencies are linked statically. They do not yet: they run when the
+image loads, before each constructor of the program (#1282). For a program with
+a C `main` they run when the program starts the D runtime, and not when the
+image loads. A program that never starts it runs none of them, as its native
 binary does.
 
 ## Supersedes

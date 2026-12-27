@@ -449,8 +449,7 @@ public struct CheckedProgram {
         auto facts = ImageFacts.withNoInstance(
             defersStartup: made.program.startData.hasCEntryPoint,
         );
-        made.image =
-            prepareDependencies(_directory, _sources, facts, optimise);
+        made.image = prepareDependencies(_directory, _sources, facts, optimise);
         made.program.useImage(made.image);
     }
 }

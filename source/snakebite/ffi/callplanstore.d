@@ -38,7 +38,11 @@ public struct CallPlanStore {
     // Whether the program gets its dependency image after the compile
     // (`expectImage`).
     private bool _expectsImage;
-    // The words that `useImage` writes again.
+    // The words that `useImage` writes again. The relocations of the program
+    // cannot say them: the code of a function drops its relocations when it is
+    // ready to run (`Program.complete`), because the compiler writes the ones
+    // of the next function in the same memory, and a word of the data of a type
+    // has none.
     private Appender!(NamedWord[]) _namedWords;
 
     // The program gets a dependency image when it is compiled (`useImage`).
@@ -53,17 +57,22 @@ public struct CallPlanStore {
     // process, so each symbol is looked up again. As with the image of the
     // constructor, the owner must outlive this.
     public void useImage(const(DependencyImage)* image) {
+        import core.atomic: atomicLoad, atomicStore;
+
         resolver = Resolver(image);
         _expectsImage = false;
         names.forgetAddresses;
-        for (auto entry = cast(PlanEntry*) _plans; entry !is null;
-                entry = entry.next) {
+        // `auto`: the loop changes it. Without `shared`: a plan in the list is
+        // changed by no other thread before the program runs.
+        for (auto entry = cast(PlanEntry*) atomicLoad(_plans);
+                entry !is null; entry = entry.next) {
             if (entry.pending.name is null)
                 continue;
             entry.plan.pending = &entry.pending;
             entry.plan.bindAddress(null);
         }
-        _boundPlans = null;
+        shared(PlanEntry)* none;
+        atomicStore(_boundPlans, none);
         bindNewPlans;
         foreach (word; _namedWords[])
             putWord(word.place, word.target);

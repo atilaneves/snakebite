@@ -32,7 +32,7 @@ public DependencyImage prepareImage(
     import std.conv: text;
     import std.digest.sha: sha256Of;
     import std.digest: toHexString;
-    import std.file: exists, mkdirRecurse, rmdirRecurse, write;
+    import std.file: mkdirRecurse, rmdirRecurse, write;
     import std.path: absolutePath, buildPath;
     import std.uuid: randomUUID;
 
@@ -45,29 +45,41 @@ public DependencyImage prepareImage(
     // compiler executable.
     const directory = cacheDirectory.absolutePath;
     const stampKey = identity.stampKey;
-    auto stamps = ProjectImageCache(
-        directory.buildPath(sourceDigest(stampKey) ~ ".json"), stampKey, null,
+    const stamps = ProjectImageCache(
+        directory.buildPath(sourceDigest(stampKey) ~ ".json"), stampKey,
         identity.executable);
-    // Every record written here names the image it was saved with.
-    const sourceText = source.text;
-    const recorded = stamps.restore(() => sourceText);
+    const recorded = stamps.restore(source);
     if (!recorded.isNull)
         return loadImage(recorded.get);
 
     directory.mkdirRecurse;
     const destination = directory.buildPath(
         identity.fingerprint.sha256Of.toHexString ~ ".so");
-    if (!destination.exists) {
+    if (!destination.isWritten) {
         const staging = directory.buildPath(text("build-", randomUUID));
         staging.mkdirRecurse;
         scope(exit) staging.rmdirRecurse;
         const sourcePath = staging.buildPath(ImageBuild.sourceFileName);
-        sourcePath.write(sourceText);
+        sourcePath.write(source.text);
         build.make([sourcePath], staging, destination);
     }
     auto image = loadImage(destination); // Returned as mutable: its handle is.
-    stamps.save(destination, sourceText, identity.files);
+    stamps.save(destination, source, identity.files);
     return image;
+}
+
+
+// Whether the file `path` holds the data that its writer gave it. The rename
+// that makes a file visible can reach the disk before the data of the file, so
+// a computer that stops leaves a file with no data, or one of zeros.
+private bool isWritten(in string path) {
+    import std.file: exists, read;
+
+    if (!path.exists)
+        return false;
+    enum size_t numBytes = 1;
+    const start = cast(const(ubyte)[]) path.read(numBytes);
+    return start.length != 0 && start[0] != 0;
 }
 
 
@@ -481,26 +493,29 @@ private void require(in bool condition, in string message) {
 }
 
 
+// The record of the image of a project: which image belongs to an image source,
+// the build settings and the files that the build of the image reads. Nothing
+// else decides the image, so each frontend uses the one record, and an edit of
+// the root code that keeps the image source keeps the image. A project that
+// needs no image is recorded the same way, so the answer "no image" is as cheap
+// to give again as an image is.
+//
 // An image is a function of the generator that built it (this running
-// executable) and its inputs. The generator's file stamp is part of the
-// record's name: a different or rebuilt generator reads and writes its
-// own record and never accepts another's, and generators that take turns
-// on one project each keep a record. An unchanged image needs only
-// metadata checks and a loader reference: file stamps for the compiler
-// and every input stand in for their contents. A root edit
-// can reuse the same image if it requests the same templates. A project
-// that needs no image is recorded the same way, so the answer "no image"
-// is as cheap to give again as an image is.
+// executable) too. The generator's file stamp is part of the record's name: a
+// different or rebuilt generator reads and writes its own record and never
+// accepts another's, and generators that take turns on one project each keep a
+// record. An unchanged image needs only metadata checks and a loader reference:
+// file stamps for the compiler and every input stand in for their contents.
 public struct ProjectImageCache {
+    import std.typecons: Nullable;
+
     private string _path;
     private string _settings;
-    private string[] _roots;
     private string _compiler;
 
     public this(
         in string recordPath,
         in string settings,
-        in string[] roots,
         in string compiler = defaultCompiler,
         in string generator = runningExecutable,
     ) {
@@ -510,7 +525,6 @@ public struct ProjectImageCache {
         _path = text(recordPath.stripExtension, "-", generatorKey(generator),
             recordPath.extension);
         _settings = sourceDigest(text("snakebite-project-image-v2", __VERSION__, settings));
-        _roots = roots.dup;
         _compiler = compilerPath(compiler);
     }
 
@@ -519,80 +533,170 @@ public struct ProjectImageCache {
         public string[] inputs;
     }
 
-    // Source is requested only to check a changed root or save a cold
-    // record. Cold preparation owns its build order and returns host data.
+    // The image of `source` in `image`, and whether the project needs one.
+    // `sourceFiles` are the files whose contents decided `source`, or null
+    // when the caller does not know them (`restoreUnanalysed`). Cold
+    // preparation owns its build order and returns host data.
     public bool prepare(
         ref DependencyImage image,
-        scope string delegate() source,
+        in ImageSource source,
+        in string[] sourceFiles,
         scope Prepared delegate() coldPreparation,
-    ) {
-        string generated;
-        bool generatedOnce;
-        string generateSource() {
-            if (!generatedOnce) {
-                generated = source();
-                generatedOnce = true;
-            }
-            return generated;
-        }
-        const recorded = restore(&generateSource);
-        if (!recorded.isNull) {
-            if (recorded.get.length)
-                image = loadImage(recorded.get);
-            return recorded.get.length != 0;
-        }
+    ) const {
+        const recorded = restore(source, sourceFiles);
+        if (!recorded.isNull)
+            return load(recorded.get, image);
 
         // The image contains mutable loader addresses.
         auto prepared = coldPreparation();
         image = prepared.image;
-        save(image.path, generateSource(), prepared.inputs);
+        save(image.path, source, prepared.inputs, sourceFiles);
         return image.path.length != 0;
     }
 
-    // The recorded image's path while the record holds for the current
-    // inputs: empty when the project needs no image, null when the record
-    // does not hold.
-    private imported!"std.typecons".Nullable!string restore(
-        scope string delegate() source,
-    ) {
-        import std.file: exists, readText;
-        import std.json: parseJSON;
-        import std.typecons: Nullable;
+    // As `prepare`, for a caller that has not analysed the project, so that it
+    // does not know the image source. The recorded one is that of the project
+    // while the files that decided it are unchanged. Null when the record does
+    // not say it. The caller starts no program with a C entry point, so an
+    // image that defers the start of its modules is not for it.
+    public Nullable!bool restoreUnanalysed(ref DependencyImage image) const {
+        const record = validRecord;
+        if (record.isNull || record.get.defersStartup
+                || record.get.sourceFiles.length == 0
+                || !record.get.sourceFiles.areUnchanged)
+            return Nullable!bool.init;
+        return Nullable!bool(load(record.get.image, image));
+    }
 
-        if (!_path.exists)
+    // Loads the image `path` to `image`. An empty path says that the project
+    // needs no image.
+    private static bool load(in string path, ref DependencyImage image) {
+        if (path.length)
+            image = loadImage(path);
+        return path.length != 0;
+    }
+
+    // The path of the recorded image of `source`: empty when the project needs
+    // no image, null when the record is of another image.
+    private Nullable!string restore(
+        in ImageSource source, in string[] sourceFiles = null,
+    ) const {
+        // `auto`: the record gets the stamps of the files of this analysis.
+        auto record = validRecord;
+        if (record.isNull || record.get.source != sourceDigest(source.text))
             return Nullable!string.init;
-        auto record = parseJSON(_path.readText);
-        if (record["settings"].str != _settings
-                || record["compiler"].str != _compiler)
-            return Nullable!string.init;
-        foreach (path, stamp; record["inputs"].object)
-            if (fileStamp(path) != stamp.str)
-                return Nullable!string.init;
-        const roots = fileStamps(_roots);
-        const rootChanged = roots != record["roots"];
-        if (rootChanged && sourceDigest(source()) != record["source"].str)
-            return Nullable!string.init;
-        if (rootChanged) {
-            record["roots"] = roots;
-            replaceFile(_path, record.toString);
+        if (sourceFiles.length) {
+            // `auto`: the record keeps it.
+            auto stamps = fileStamps(sourceFiles);
+            if (stamps != record.get.sourceFiles) {
+                record.get.sourceFiles = stamps;
+                record.get.write(_path);
+            }
         }
-        return Nullable!string(record["image"].str);
+        return Nullable!string(record.get.image);
+    }
+
+    // The record, or null when the settings or a file that the build of the
+    // image reads changed.
+    private Nullable!ImageRecord validRecord() const {
+        // `auto`: `restore` changes it.
+        auto record = ImageRecord.read(_path);
+        const isValid = !record.isNull
+            && record.get.settings == _settings
+            && record.get.compiler == _compiler
+            && record.get.inputs.areUnchanged;
+        return isValid ? record : Nullable!ImageRecord.init;
     }
 
     // `path` is empty for a project that needs no image.
-    private void save(in string path, in string source, in string[] inputs) const {
-        import std.json: JSONValue;
-
+    private void save(
+        in string path,
+        in ImageSource source,
+        in string[] inputs,
+        in string[] sourceFiles = null,
+    ) const {
         const image = path.length ? [path] : null;
-        JSONValue record;
-        record["settings"] = _settings;
-        record["compiler"] = _compiler;
-        record["roots"] = fileStamps(_roots);
-        record["inputs"] = fileStamps(inputs ~ [_compiler] ~ image);
-        record["source"] = sourceDigest(source);
-        record["image"] = path;
-        replaceFile(_path, record.toString);
+        ImageRecord(
+            _settings,
+            _compiler,
+            sourceDigest(source.text),
+            source.defersStartup,
+            path,
+            fileStamps(inputs ~ [_compiler] ~ image),
+            fileStamps(sourceFiles),
+        ).write(_path);
     }
+}
+
+
+// The contents of the file of a `ProjectImageCache`.
+private struct ImageRecord {
+    import std.json: JSONValue;
+    import std.typecons: Nullable;
+
+    string settings;
+    string compiler;
+    // The digest of the text of the image source.
+    string source;
+    // As in `ImageSource`.
+    bool defersStartup;
+    // The path of the image, or empty for a project that needs none.
+    string image;
+    // The stamp of each file that the build reads, and of the image.
+    string[string] inputs;
+    // The stamp of each file whose contents decided the image source, or none
+    // when they are not known. They do not decide if the image is valid: they
+    // say what the image source is, to a caller that did not analyse the
+    // project.
+    string[string] sourceFiles;
+
+    // The record in the file `path`, or null when there is none. A file that
+    // does not hold a record is none, as one that a computer that stopped did
+    // not finish: the project is prepared again and that writes the file.
+    static Nullable!ImageRecord read(in string path) {
+        import std.file: exists, readText;
+        import std.json: parseJSON;
+
+        if (!path.exists)
+            return typeof(return).init;
+        // The parser and the readers of its values have no other answer for
+        // a text that is not a record than an exception.
+        try {
+            const json = path.readText.parseJSON;
+            ImageRecord result;
+            foreach (i, ref field; result.tupleof) {
+                enum name = __traits(identifier, result.tupleof[i]);
+                field = valueOf!(typeof(field))(json[name]);
+            }
+            return Nullable!ImageRecord(result);
+        } catch (Exception)
+            return typeof(return).init;
+    }
+
+    private static T valueOf(T)(in JSONValue json) {
+        static if (is(T == string[string])) {
+            string[string] result;
+            foreach (key, value; json.object)
+                result[key] = value.str;
+            return result;
+        } else
+            return json.get!T;
+    }
+
+    void write(in string path) const {
+        JSONValue json;
+        foreach (i, ref field; this.tupleof)
+            json[__traits(identifier, this.tupleof[i])] = JSONValue(field);
+        replaceFile(path, json.toString);
+    }
+}
+
+
+private bool areUnchanged(in string[string] stamps) {
+    foreach (path, stamp; stamps)
+        if (fileStamp(path) != stamp)
+            return false;
+    return true;
 }
 
 
@@ -639,13 +743,10 @@ private string sourceDigest(in string source) @safe pure nothrow {
 }
 
 
-private imported!"std.json".JSONValue fileStamps(in string[] paths) {
-    import std.json: JSONValue;
+private string[string] fileStamps(in string[] paths) {
     import std.path: absolutePath;
 
-    // An empty set must remain an object so a reader can iterate its keys.
-    string[string] empty;
-    auto result = JSONValue(empty);
+    string[string] result;
     foreach (path; paths) {
         const absolute = path.absolutePath;
         result[absolute] = fileStamp(absolute);

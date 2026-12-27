@@ -7,7 +7,6 @@ import snakebite.project.dub: SourceSet;
 
 
 // Collects image data from a live program without resetting the frontend.
-// `program` runs at most once, only when cache validation needs image source.
 // For startup without a live program, use `prepareStartupDependencies`.
 public const(imported!"snakebite.image.dependency".DependencyImage)* prepareDependencies(
     in string directory,
@@ -22,15 +21,15 @@ public const(imported!"snakebite.image.dependency".DependencyImage)* prepareDepe
 }
 
 
-// As above, for a program that is compiled already, so that its `facts` are
-// known.
-public const(imported!"snakebite.image.dependency".DependencyImage)* prepareDependencies(
+// As above, for a program whose `facts` are known.
+public const(imported!"snakebite.image.dependency".DependencyImage)*
+prepareDependencies(
     in string directory,
     in SourceSet sources,
     ImageFacts facts,
     in imported!"snakebite.image.preparation".Optimise optimise,
 ) {
-    return Preparation(directory, sources, optimise, Mode.compiled)
+    return Preparation(directory, sources, optimise, Mode.projectEntry)
         .run(() => facts);
 }
 
@@ -63,13 +62,18 @@ public struct ImageFacts {
     import snakebite.image.preparation: ImageSource;
 
     public ImageSource source;
-    // The files of the modules that the program imports: a change of one can
-    // change the code of an instance that `source` declares.
-    public string[] inputs;
+    // The files of the modules that the program imports, or null when the
+    // maker of the facts does not know them.
+    private string[] _importedFiles;
+
+    // The files that the compile of `source` can read. A source with no
+    // declarations imports no module of the program.
+    private const(string)[] imageInputs() const return {
+        return source.declarations.length ? _importedFiles : null;
+    }
 
     // The facts of a program with no instance that the image must hold.
-    // `defersStartup` is as in `ImageSource`. The image source then imports
-    // no module of the program, so there are no `inputs`.
+    // `defersStartup` is as in `ImageSource`.
     public static ImageFacts withNoInstance(in bool defersStartup) {
         enum noDeclarations = "";
         return ImageFacts(ImageSource(
@@ -157,9 +161,7 @@ private bool defersStartup(imported!"snakebite.program".Program program) {
 }
 
 
-// `compiled` is a project entry whose program is compiled before its image is
-// prepared.
-private enum Mode { live, projectEntry, compiled, startup }
+private enum Mode { live, projectEntry, startup }
 
 
 private struct Preparation {
@@ -197,60 +199,50 @@ private struct Preparation {
         import snakebite.frontend.compiler: withScratchFrontend;
         import std.path: buildPath;
 
-        ImageFacts analysed;
-        bool analysedOnce;
-        ImageFacts analysis() {
-            if (!analysedOnce) {
-                // End scratch analysis before the cache can build or load an
-                // image: its constructors can wait for frontend workers.
-                analysed = _mode == Mode.startup
-                    ? withScratchFrontend(facts)
-                    : facts();
-                analysed.source.defersStartup =
-                    analysed.source.defersStartup && isProjectEntry;
-                analysedOnce = true;
-            }
-            return analysed;
-        }
-
-        // The image source of a compiled program is known, so its record has
-        // that in place of the root files. The other record says that the
-        // instances of a program did not change since dmd found them, which a
-        // compiled program cannot say, so each has its own file.
-        const isCompiled = _mode == Mode.compiled;
-        const recordName = isCompiled ? "compiled.json" : "project.json";
-        const knownSource = isCompiled ? analysis.source.text : null;
-        auto cache = ProjectImageCache(
-            buildPath(_imageDirectory, recordName),
-            settings ~ knownSource,
-            isCompiled ? null : _sources.files,
-        );
+        const cache = ProjectImageCache(
+            buildPath(_imageDirectory, "project.json"), settings);
         auto image = new DependencyImage;
-        const prepared = cache.prepare(*image,
-            () => analysis.source.text,
-            () {
-                _sources.dependencies.build;
-                DependencyImage built;
-                if (analysis.source.declarations.length
-                        || _sources.linkerFiles.length)
-                    built = buildImage(analysis);
-                return ProjectImageCache.Prepared(built,
-                    watchedInputs(analysis.inputs));
-            });
+        const isStartup = _mode == Mode.startup;
+        // Only a startup asks the record before an analysis: a session does
+        // not analyse the project for anything else. Each other caller has
+        // the program that it is about to run, which says the image source.
+        if (isStartup) {
+            const restored = cache.restoreUnanalysed(*image);
+            if (!restored.isNull)
+                return restored.get ? image : null;
+        }
+        // End scratch analysis before the cache can build or load an image:
+        // its constructors can wait for frontend workers.
+        // `auto`: a session runs no C entry point.
+        auto analysis = isStartup ? withScratchFrontend(facts) : facts();
+        analysis.source.defersStartup =
+            analysis.source.defersStartup && isProjectEntry;
+        const sourceFiles = analysis._importedFiles.length
+            ? _sources.files ~ analysis._importedFiles
+            : null;
+        const prepared = cache.prepare(*image, analysis.source, sourceFiles, {
+            _sources.dependencies.build;
+            DependencyImage built;
+            if (analysis.source.declarations.length
+                    || _sources.linkerFiles.length)
+                built = buildImage(analysis);
+            return ProjectImageCache.Prepared(built,
+                watchedInputs(analysis.imageInputs));
+        });
         return prepared ? image : null;
     }
 
     private bool isProjectEntry() const {
         final switch (_mode) with (Mode) {
-            case projectEntry, compiled:
+            case projectEntry:
                 return true;
             case live, startup:
                 return false;
         }
     }
 
-    // What decides the record of the project before any analysis. The text
-    // of `_build` holds each of its fields.
+    // What decides the image, apart from its source and the files that its
+    // build reads. The text of `_build` holds each of its fields.
     private string settings() const {
         import std.conv: text;
         import std.json: JSONValue;
@@ -258,19 +250,18 @@ private struct Preparation {
 
         return text(_build, JSONValue(_sources.sourceOverrides),
             _sources.dependencies.identity, environment.get("DFLAGS", ""),
-            environment.get("LFLAGS", ""),
-            "\nprojectEntry:", isProjectEntry);
+            environment.get("LFLAGS", ""));
     }
 
     private DependencyImage buildImage(in ImageFacts analysis) const {
         import snakebite.image.preparation: prepareImage;
 
-        return prepareImage(_build, analysis.source, analysis.inputs,
+        return prepareImage(_build, analysis.source, analysis.imageInputs,
             _imageDirectory);
     }
 
-    private string[] watchedInputs(in string[] analysisInputs) const {
-        return analysisInputs ~ _sources.linkerFiles
+    private string[] watchedInputs(in string[] imageInputs) const {
+        return imageInputs ~ _sources.linkerFiles
             ~ _sources.dependencies.inputs;
     }
 }
