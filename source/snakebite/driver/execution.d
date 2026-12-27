@@ -447,9 +447,10 @@ dependencyImageOf(
 ) {
     import snakebite.frontends.syntax.source: notImplemented;
     import snakebite.program: Program;
-    import snakebite.project.dependencies: prepareDependencies;
+    import snakebite.project.dependencies:
+        linksLibraries, prepareDependencies;
 
-    if (sources.linkerFiles.length == 0)
+    if (!sources.linksLibraries)
         return null;
     Program stop() {
         notImplemented(

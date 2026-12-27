@@ -2429,14 +2429,11 @@ def test_call_of_an_absent_function_names_its_declaration_on_each_backend(
             backend, output(result))
 
 
-# A program finds a function of readline only when it names the library, as in a
-# native link. The REPL uses readline, and `bin/sb` must not have it for that.
-@pytest.mark.parametrize("backend", FILE_BACKENDS)
-@pytest.mark.parametrize("names_library", [False, True])
-def test_function_of_readline_needs_the_library(
-    tmp_path: Path, backend: str, names_library: bool,
-) -> None:
-    libraries = 'libs "readline"\n' if names_library else ""
+# Runs a program that calls a function of readline, in a project with the lines
+# `libraries` in its recipe.
+def run_with_readline(
+    tmp_path: Path, backend: str, libraries: str,
+) -> subprocess.CompletedProcess[str]:
     write(tmp_path / "app" / "dub.sdl",
           dub_project_recipe("needs-readline") + libraries)
     write(tmp_path / "app" / "source" / "main.d", """
@@ -2447,15 +2444,148 @@ def test_function_of_readline_needs_the_library(
             return 4;
         }
         """)
+    return run_app(tmp_path, backend)
 
-    result = run_app(tmp_path, backend)
 
-    if names_library:
-        assert result.returncode == 4, output(result)
+@pytest.mark.parametrize("backend", FILE_BACKENDS)
+def test_program_calls_a_library_that_only_the_recipe_names(
+    tmp_path: Path, backend: str,
+) -> None:
+    result = run_with_readline(tmp_path, backend, 'libs "readline"\n')
+
+    assert result.returncode == 4, output(result)
+
+
+# A native link of this program fails. The REPL uses readline, and a program
+# must not find the readline of the REPL.
+@pytest.mark.parametrize("backend", FILE_BACKENDS)
+def test_program_that_does_not_name_readline_does_not_find_it(
+    tmp_path: Path, backend: str,
+) -> None:
+    result = run_with_readline(tmp_path, backend, "")
+
+    assert result.returncode != 0, output(result)
+    assert "cannot resolve the symbol `using_history`" in result.stderr, (
+        output(result))
+
+
+# The two frontends use the same image of a project. The fused one makes none:
+# it uses the one of the first run.
+def test_fused_frontend_calls_a_library_that_only_the_recipe_names(
+    tmp_path: Path,
+) -> None:
+    run_with_readline(tmp_path, "bytecode", 'libs "readline"\n')
+
+    result = run_sb("--frontend=fused", "--no-optimise-image",
+                    str(tmp_path / "app"), cwd=tmp_path)
+
+    assert result.returncode == 4, output(result)
+
+
+# The C library `answer`, in the directory `lib` of the project `app`.
+def write_answer_library(tmp_path: Path, is_shared: bool) -> None:
+    library = tmp_path / "app" / "lib"
+    source = library / "answer.c"
+    write(source, "int answer(void) { return 42; }\n")
+    if is_shared:
+        commands = [["cc", "-shared", "-fPIC", str(source),
+                     "-Wl,-soname,libanswer.so",
+                     "-o", str(library / "libanswer.so")]]
     else:
-        assert result.returncode != 0, output(result)
-        assert "cannot resolve the symbol `using_history`" in result.stderr, (
-            output(result))
+        member = str(library / "answer.o")
+        commands = [
+            ["cc", "-c", "-fPIC", str(source), "-o", member],
+            ["ar", "rcs", str(library / "libanswer.a"), member],
+        ]
+    for command in commands:
+        subprocess.run(command, check=True, timeout=60)
+
+
+def run_with_answer_library(
+    tmp_path: Path, backend: str, recipe: str, is_shared: bool, call: str,
+) -> subprocess.CompletedProcess[str]:
+    write_answer_library(tmp_path, is_shared)
+    write(tmp_path / "app" / "dub.sdl",
+          dub_project_recipe("names-library") + recipe + "\n")
+    write(tmp_path / "app" / "source" / "prog.d", """
+        module prog;
+        import core.stdc.stdio: printf;
+        extern(C) int answer();
+        unittest { printf("value %%d\\n", %s); }
+        void main() { }
+        """ % call)
+    return run_app(tmp_path, backend)
+
+
+# Each way in which a recipe can name a library for the linker. dub links in the
+# directory of the project, so a relative path is relative to that.
+@pytest.mark.parametrize("backend", PROGRAM_BACKENDS)
+@pytest.mark.parametrize("is_shared, recipe", [
+    (True, 'libs "answer"\nlflags "-L$PACKAGE_DIR/lib"'
+        ' "-rpath=$PACKAGE_DIR/lib"'),
+    (True, 'libs "answer"\nlflags "-Llib" "-rpath" "$$ORIGIN/lib"'),
+    (True, 'lflags "-l:libanswer.so" "-Llib" "-rpath=$PACKAGE_DIR/lib"'),
+    (True, 'lflags "lib/libanswer.so" "-rpath=$PACKAGE_DIR/lib"'),
+    (True, 'dflags "-L-lanswer" "-L-Llib" "-L-rpath=$PACKAGE_DIR/lib"'),
+    (False, 'libs "answer"\nlflags "-Llib"'),
+    (False, 'lflags "lib/libanswer.a"'),
+])
+def test_program_calls_the_library_that_its_recipe_names(
+    tmp_path: Path, backend: str, is_shared: bool, recipe: str,
+) -> None:
+    result = run_with_answer_library(
+        tmp_path, backend, recipe, is_shared, call="answer")
+
+    assert result.returncode == 0, output(result)
+    assert "value 42" in guest_lines(result), output(result)
+
+
+# The dynamic loader looks for the library in the directory of the executable,
+# also when no code calls it.
+@pytest.mark.parametrize("backend", PROGRAM_BACKENDS)
+def test_program_does_not_call_the_library_next_to_its_executable(
+    tmp_path: Path, backend: str,
+) -> None:
+    result = run_with_answer_library(
+        tmp_path, backend,
+        'libs "answer"\nlflags "-L$PACKAGE_DIR/lib" "-rpath=$$ORIGIN/lib"',
+        is_shared=True, call="7")
+
+    assert result.returncode == 0, output(result)
+    assert "value 7" in guest_lines(result), output(result)
+
+
+# These flags say what the executable is. With no library to load, there is no
+# code for an image to hold.
+@pytest.mark.parametrize("flag", [
+    "-static", "-pie", "--version-script=lib/versions.map", "-Llib",
+])
+def test_linker_flag_that_names_no_library_builds_no_image(
+    tmp_path: Path, flag: str,
+) -> None:
+    write(tmp_path / "app" / "lib" / "versions.map", "{ global: *; };\n")
+
+    result = run_with_answer_library(
+        tmp_path, "bytecode", f'lflags "{flag}"', is_shared=True, call="7")
+
+    assert result.returncode == 0, output(result)
+    assert "value 7" in guest_lines(result), output(result)
+    assert not list((tmp_path / "app").glob(".snakebite/*/images/**/*.so"))
+
+
+# A flag for the executable has no effect on the libraries of the same project.
+@pytest.mark.parametrize("flag", ["-pie", "--version-script=lib/versions.map"])
+def test_linker_flag_of_the_executable_is_not_for_the_library(
+    tmp_path: Path, flag: str,
+) -> None:
+    write(tmp_path / "app" / "lib" / "versions.map", "{ local: *; };\n")
+
+    result = run_with_answer_library(
+        tmp_path, "bytecode", f'libs "answer"\nlflags "-Llib" "{flag}"',
+        is_shared=False, call="answer")
+
+    assert result.returncode == 0, output(result)
+    assert "value 42" in guest_lines(result), output(result)
 
 
 def test_never_called_absent_function_that_ffi_cannot_call_runs_on_each_backend(
@@ -6905,35 +7035,32 @@ def test_cpp_exception_terminates_the_process_uncaught(
     assert result.returncode == -signal.SIGABRT, output(result)
 
 
-# A library that a dependency names must follow the objects that need it on
-# the link line: a linker that resolves in order, such as GNU ld with
-# `--as-needed`, drops it otherwise. `CC` forces that linker here, whatever
-# the machine's default is.
+# GNU ld with `--as-needed` drops a library that no object before it needs. Only
+# the root code needs this one, and that is not in the link of the image. `CC`
+# forces that linker here, whatever the machine's default is.
 @pytest.mark.parametrize("backend", FILE_BACKENDS)
-def test_dependency_library_is_linked_after_the_objects_that_need_it(
-    tmp_path: Path, backend: str,
+def test_library_stays_with_a_linker_that_drops_libraries(
+    tmp_path: Path, backend: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if shutil.which("c++") is None:
-        pytest.skip("no C++ compiler is on PATH")
     if shutil.which("ld.bfd") is None:
         pytest.skip("no GNU ld on PATH")
 
-    write_cpp_exception_project(tmp_path)
-    cc = tmp_path / "order-sensitive-cc"
+    cc = tmp_path / "dropping-cc"
     write(
         cc,
         "#!/bin/sh\n"
         'exec cc -fuse-ld=bfd -Wl,--as-needed "$@"\n',
     )
     cc.chmod(0o755)
+    monkeypatch.setenv("CC", str(cc))
 
-    result = run_sb(
-        f"--backend={backend}", "--no-optimise-image", str(tmp_path / "app"),
-        cwd=tmp_path, env={"CC": str(cc)},
-    )
+    result = run_with_answer_library(
+        tmp_path, backend,
+        'libs "answer"\nlflags "-Llib" "-rpath=$PACKAGE_DIR/lib"',
+        is_shared=True, call="answer")
 
-    assert "about to throw" in result.stdout, output(result)
-    assert "linking failed" not in result.stderr, output(result)
+    assert result.returncode == 0, output(result)
+    assert "value 42" in guest_lines(result), output(result)
 
 
 # `exit` in a module destructor ends druntime's destructor phase. The

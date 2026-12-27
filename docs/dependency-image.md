@@ -45,9 +45,17 @@ added through `DFLAGS` for the build alone would move the artifacts to paths
 the description does not name. Both host compilers emit position-independent
 code by default on the supported platform, which the shared image needs. The
 image includes every member of every static archive in the transitive link
-dependency chain, including members that no template reference uses. Dub
-linker files, linker flags, and system libraries are also supplied to the link.
-The root package is not linked into the image.
+dependency chain, including members that no template reference uses. The root
+package is not linked into the image.
+
+The link also gets the libraries that the project names for the linker, and
+where to find them: `libs`, `-l`, the path of a library, `-L` and `-rpath`. The
+image has each such library, also when only the root code calls it, because the
+root code is not in the link. It has each member of a static one for the same
+reason. A project that names a library has an image even with no dependency. The
+other linker flags, such as `-static`, `-pie` or a version script, say what the
+executable is. They have no effect on the image, and they are no reason to build
+one.
 
 Snakebite records hashes of dependency sources, recipes, build settings, and
 archives in the project's hashed state partition under `.snakebite` in the

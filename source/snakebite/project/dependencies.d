@@ -42,6 +42,17 @@ public const(imported!"snakebite.image.dependency".DependencyImage)* prepareStar
 }
 
 
+// Whether a program of `sources` can call code that is not D source, so that it
+// needs an image also when no template instance needs one. That is the code of
+// the files that the project gives to the linker, and of the libraries that its
+// linker flags name. A linker flag that names no library gives no code.
+public bool linksLibraries(in SourceSet sources) {
+    import snakebite.image.preparation: nameLibrary;
+
+    return sources.linkerFiles.length || sources.linkerFlags.nameLibrary;
+}
+
+
 private struct DependencyAnalysis {
     imported!"snakebite.image.preparation".ImageSource source;
     string[] inputs;
@@ -187,11 +198,8 @@ private struct Preparation {
             () {
                 _sources.dependencies.build;
                 DependencyImage built;
-                // The image also loads the libraries that the linker flags
-                // name, for a program that only calls their functions.
                 if (analysis.source.declarations.length
-                        || _sources.linkerFiles.length
-                        || _sources.linkerFlags.length)
+                        || _sources.linksLibraries)
                     built = buildImage(analysis);
                 return ProjectImageCache.Prepared(built,
                     watchedInputs(analysis.inputs));

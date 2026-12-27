@@ -145,8 +145,8 @@ configuration "sb" {
     lflags "--export-dynamic-symbol=rt_options" "--version-script=$PACKAGE_DIR/build/host-exports.map" platform="linux"
 
     mainSourceFile "source/snakebite/driver/main.d"
-    // `sb-repl` has the REPL, and only the REPL needs readline. With readline in
-    // this process, a program that calls a function of readline and does not
+    // `sb-repl` has the REPL, and only the REPL needs readline. With readline
+    // in this process, a program that calls a function of readline and does not
     // name the library would run. A native link of that program fails.
     excludedSourceFiles "source/snakebite/repl/*.d"
 }

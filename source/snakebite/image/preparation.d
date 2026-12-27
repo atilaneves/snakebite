@@ -214,10 +214,10 @@ public struct ImageBuild {
         // outside the whole-archive pair. Guest calls do not create undefined
         // symbols in image.o, so ordinary archive extraction loses their code.
         import std.algorithm: endsWith;
+        const named = namedLibraries(linkerArguments);
+        _linkerFiles = linkerFiles.map!(file => file.absolutePath).array;
         bool[string] linked;
-        foreach (file; linkerFiles) {
-            const path = file.absolutePath;
-            _linkerFiles ~= path;
+        foreach (path; _linkerFiles ~ named.archives) {
             if (path in linked)
                 continue;
             linked[path] = true;
@@ -227,7 +227,9 @@ public struct ImageBuild {
             else
                 _dependencyFlags ~= path;
         }
-        _linkerArguments = linkerArguments.dup;
+        // The files that the arguments name are inputs of the build too.
+        _linkerFiles ~= named.archives;
+        _linkerArguments = named.linkerArguments;
     }
 
     // Writes the image module of the image sources at `sourcePaths` to
@@ -300,8 +302,8 @@ public struct ImageBuild {
         in string staging,
         in string makeDependencies = null,
     ) const {
-        import std.algorithm.iteration: filter, map;
-        import std.algorithm.searching: any, startsWith;
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: any;
         import std.array: array, join;
         import std.path: buildPath;
         import std.string: replace;
@@ -326,28 +328,133 @@ public struct ImageBuild {
         result.compile = [_executable] ~ _compileFlags ~ _importFlags
             ~ dependencyFlag ~ [modulePath(staging)] ~ sourcePaths
             ~ ["-of=" ~ objectPath];
-        result.linkerResponse = _dependencyFlags.map!(argument =>
+        const linkerArguments = _dependencyFlags ~ _linkerArguments;
+        result.linkerResponse = linkerArguments.map!(argument =>
             "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"")
             ~ "\"").join("\n");
-        // A linker that resolves symbols in order, such as GNU ld with
-        // `--as-needed`, drops a library named before the objects that
-        // need it. Libraries therefore follow every object; the other
-        // linker arguments keep their place before them.
-        bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
-        const otherArguments = _linkerArguments
-            .filter!(argument => !isLibrary(argument)).array;
-        // The program that the backends run is not in the link. So a library
-        // that only the program needs looks unused here, and stays all the
-        // same.
-        const libraryArguments = "-L--no-as-needed"
-            ~ _linkerArguments.filter!isLibrary.array;
         result.link = [_executable] ~ _linkFlags ~ startupFlags
-            ~ otherArguments
             ~ ["-Xcc=-Wl,@" ~ linkerResponseName]
-            ~ [objectPath] ~ libraryArguments
+            ~ [objectPath]
             ~ ["-of=" ~ staging.buildPath(imageName)];
         return result;
     }
+}
+
+
+// Whether `linkerArguments`, the arguments of a project for the linker, name a
+// library.
+public bool nameLibrary(in string[] linkerArguments) {
+    const named = namedLibraries(linkerArguments);
+    return named.archives.length != 0 || named.hasOthers;
+}
+
+
+// The libraries that a project names for the linker, and how the linker finds
+// them. This is all that the link of an image takes from the arguments of a
+// project: the others, such as `-static`, `-pie` or a version script, say what
+// the executable is, and the image is not the executable.
+private struct NamedLibraries {
+    // `-L` and `-rpath` with their directories.
+    string[] searchPaths;
+    // The paths of static libraries.
+    string[] archives;
+    // The other libraries, by name or by path, with the options that say which
+    // file a name after them means.
+    string[] others;
+
+    enum kindOptions = ["-Bstatic", "-Bdynamic", "-dn", "-dy"];
+
+    bool hasOthers() @safe @nogc nothrow pure const {
+        import std.algorithm.searching: any, canFind;
+
+        static immutable options = kindOptions;
+        return others.any!(argument => !options.canFind(argument));
+    }
+
+    string[] linkerArguments() @safe pure const {
+        // The program that the backends run is not in the link. So a library
+        // that only the program needs looks unused here, and the linker must
+        // take it, and each member of a static one, all the same. The linker
+        // then takes them in any order.
+        return hasOthers
+            ? searchPaths
+                ~ ["--push-state", "--no-as-needed", "--whole-archive"]
+                ~ others ~ "--pop-state"
+            : searchPaths.dup;
+    }
+}
+
+
+// The libraries that `linkerArguments` name. Each argument is for the compiler,
+// which gives the linker what comes after `-L` or `-L=`. A relative path is
+// relative to the working directory: the link of an image runs in another one.
+private NamedLibraries namedLibraries(in string[] linkerArguments) {
+    import std.algorithm.iteration: map, splitter;
+    import std.algorithm.searching: canFind, findSplit, startsWith;
+    import std.array: join;
+    import std.path: absolutePath, baseName, extension;
+    import std.string: chompPrefix;
+
+    // The linker takes a long option with one or two dashes.
+    enum searchPathOptions = ["-library-path", "-rpath", "-rpath-link"];
+    // Each has a value that can look like the path of a library.
+    enum otherOptionsWithValue = [
+        "-soname", "-h", "-dynamic-linker", "-I", "-filter", "-F",
+        "-auxiliary", "-f", "-o", "-Map",
+    ];
+
+    // The linker reads a directory that starts with `=` itself.
+    static string absolute(in string directories) {
+        return directories
+            .splitter(':')
+            .map!(path => path.startsWith("=") ? path : path.absolutePath)
+            .join(":");
+    }
+
+    static string forLinker(in string argument) {
+        return argument.chompPrefix("-L").chompPrefix("=");
+    }
+
+    NamedLibraries result;
+    void addLibrary(in string argument) {
+        // A static library that is there two times defines its symbols two
+        // times.
+        if (!result.others.canFind(argument))
+            result.others ~= argument;
+    }
+    for (size_t i; i < linkerArguments.length; ++i) {
+        const argument = forLinker(linkerArguments[i]);
+        // The value of an option is after `=` or is the next argument.
+        string next() {
+            return ++i < linkerArguments.length
+                ? forLinker(linkerArguments[i])
+                : null;
+        }
+        const parts = argument.findSplit("=");
+        const option = parts[0].startsWith("--") ? parts[0][1 .. $] : parts[0];
+        if (searchPathOptions.canFind(option)) {
+            const directories = parts[1].length ? parts[2] : next;
+            result.searchPaths ~= ["-" ~ option, absolute(directories)];
+        } else if (argument.startsWith("-L"))
+            result.searchPaths ~= "-L" ~ absolute(argument.chompPrefix("-L"));
+        else if (option == "-library")
+            addLibrary("-l" ~ (parts[1].length ? parts[2] : next));
+        else if (argument.startsWith("-l"))
+            addLibrary(argument);
+        else if (result.kindOptions.canFind(argument))
+            result.others ~= argument;
+        else if (otherOptionsWithValue.canFind(option)) {
+            if (parts[1].length == 0)
+                next;
+        } else if (!argument.startsWith("-")) {
+            if (argument.extension == ".a")
+                result.archives ~= argument.absolutePath;
+            else if (argument.extension == ".so"
+                    || argument.baseName.canFind(".so."))
+                addLibrary(argument.absolutePath);
+        }
+    }
+    return result;
 }
 
 
@@ -357,8 +464,8 @@ public struct ImageBuild {
 private struct Commands {
     string[] compile;
     string[] link;
-    // The dependency flags, which the link reads from a file in the staging
-    // directory.
+    // The dependency flags and the linker arguments, which the link reads from
+    // a file in the staging directory.
     string linkerResponse;
     string imageModule;
 }
