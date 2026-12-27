@@ -130,11 +130,12 @@ package Value classOfObject(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.classes: stopAtInterface;
-    import snakebite.frontends.rules.downcasts: IsDowncast;
+    import snakebite.frontends.rules.downcasts: isOfRemoved;
+    import snakebite.frontends.rules.value: Addressable;
 
     if (reading.elaboration.kindOf(object.type) == TypeTable.Kind.interface_)
         stopAtInterface(*reading.elaboration, object.type);
-    if (object.isDowncast == IsDowncast.removed)
+    if (object.isDowncast.isOfRemoved)
         reading.notImplemented(node, "the class of an object after two casts");
     const type = typeOfInfo(reading, node);
     const place = reading.temporary(type);
@@ -143,7 +144,11 @@ package Value classOfObject(Reading)(
         reading.copyValue(place, reading.placeOf(object), size_t.sizeof);
         reading.loadClassInfo(place, place);
     }
-    return Value.ofPlace(place, type);
+    // `auto`: it gets what the rules know of it.
+    auto result = Value.ofPlace(place, type);
+    // For dmd it is a variable in the virtual table.
+    result.addressable = Addressable.unknown;
+    return result;
 }
 
 

@@ -492,7 +492,7 @@ package void startWithBase(Reading, Position)(
     import snakebite.frontends.rules.calls: construct;
     import snakebite.frontends.rules.classes: baseOf, classWithConstructor;
     import snakebite.frontends.rules.entities: thisValue;
-    import snakebite.frontends.rules.lifetimes: endExpression;
+    import snakebite.frontends.rules.lifetimes: beginExpression, endExpression;
 
     if (reading.isInvalid || !reading.isOfConstructor
             || reading.callsConstructor)
@@ -510,6 +510,7 @@ package void startWithBase(Reading, Position)(
         return;
     checkUnqualified(reading, own, node);
     const endOfBody = reading.position;
+    beginExpression(reading);
     construct(
         reading,
         node,

@@ -820,23 +820,27 @@ private bool hasSimpleConstructor(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.aggregates: constructors;
-    import snakebite.frontends.syntax.representation: ParameterParts;
+    import snakebite.frontends.syntax.representation:
+        ParameterParts, Qualifiers;
 
     const scope_ = elaboration.scopeOfMembers(type);
+    bool isFound;
+    // Each one counts: dmd chooses from all of them, also from those with
+    // `@disable`.
     foreach (each; constructors(elaboration, type)) {
         const record = scope_.template_(each);
         const node = record.calledWith;
         const hasNone = record.numCalledWith == 0
             || !scope_.isAbsent(scope_.parts!ParameterParts(node).default_);
-        if (record.form != Template.Form.function_
-                || (hasNone && record.attributes.isDisabled)
+        const isPlain = !record.attributes.isDisabled
+            && record.attributes.qualifiers == Qualifiers.none;
+        if (record.form != Template.Form.function_ || (hasNone && !isPlain)
                 || record.extraArguments != Template.ExtraArguments.none)
             scope_.notImplemented(
                 node,
                 "this constructor of a base class with no arguments",
             );
-        if (hasNone)
-            return true;
+        isFound = isFound || hasNone;
     }
-    return false;
+    return isFound;
 }

@@ -9,6 +9,7 @@ module snakebite.frontends.rules.downcasts;
 private:
 
 
+import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -33,41 +34,72 @@ package enum IsDowncast : ubyte {
     // It is the operand of such a cast, which a conversion took away. dmd
     // does that only where it optimises the expression.
     removed,
+    // As above, and the operand is itself what such a cast gives.
+    removedFromYes,
+}
+
+
+package bool isOfRemoved(in IsDowncast isDowncast) @safe @nogc nothrow pure {
+    return isDowncast == IsDowncast.removed
+        || isDowncast == IsDowncast.removedFromYes;
 }
 
 
 // The object `value`, the one of the expression at `node`, as one of the class
 // `type`, which is its class or a base class of it.
+//
+// dmd optimises a conversion until nothing changes: it takes the conversion
+// away, which gives the cast below it the new type, and then it takes that cast
+// away too when its operand converts to the new type, and so on.
 package Value asObjectOf(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.classes: isSameOrBase;
-
+    // `auto`: it gets what the rules know of it.
+    auto same = value.reinterpreted(type);
+    same.isDowncast = value.isDowncast;
     final switch (value.isDowncast) with (IsDowncast) {
         case no, removed:
-            return value.reinterpreted(type);
+            return same;
         case inArm:
             if (value.type.unqualified != type.unqualified)
                 reading.notImplemented(
                     node,
                     "a conversion of a `?:` with a cast to a derived class",
                 );
-            return value.reinterpreted(type);
-        case yes: {
+            return same;
+        case yes, removedFromYes: {
             const operand = operandOf(reading, value);
-            const isOfBase = operand.type.unqualified != type.unqualified
-                && isSameOrBase(*reading.elaboration, type, operand.type);
-            if (!isOfBase)
-                return value.reinterpreted(type);
+            if (!isTakenAway(*reading.elaboration, operand.type, type))
+                return same;
             // `auto`: it gets what the rules know of it.
             auto result = asObjectOf(reading, operand, type, node);
-            result.isDowncast = IsDowncast.removed;
+            if (result.isDowncast == no)
+                result.isDowncast = removed;
+            else if (result.isDowncast == yes)
+                result.isDowncast = removedFromYes;
             return result;
         }
     }
+}
+
+
+// Whether dmd takes a cast away that has an operand of the class `operand` and
+// that a conversion gave the type `type`.
+private bool isTakenAway(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type operand,
+    in Type type,
+) {
+    import snakebite.frontends.rules.classes: baseOf, isSameOrBase;
+
+    // `Object`, the class with no base class, takes each object, also one that
+    // has that type.
+    return baseOf(elaboration, type).isNull
+        || (operand.unqualified != type.unqualified
+            && isSameOrBase(elaboration, type, operand));
 }
 
 

@@ -488,8 +488,8 @@ package(snakebite.frontends) struct Value {
         Computed, "computed", 2,
         // A conversion of such a value to a base class can use the operand of
         // the cast.
-        IsDowncast, "isDowncast", 2,
-        uint, "", 3,
+        IsDowncast, "isDowncast", 3,
+        uint, "", 2,
     ));
     package Path path;
     // The values that an integer can have, or the lengths that a slice can
