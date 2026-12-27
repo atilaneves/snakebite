@@ -127,7 +127,7 @@ package FunctionIndex functionOfType(Lookup)(
     in Scope scope_,
     in Type type,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: factsOf, isPassedInMemory;
     import snakebite.frontends.syntax.representation: Safety;
     import std.range: walkLength;
 
@@ -152,6 +152,8 @@ package FunctionIndex functionOfType(Lookup)(
         auto parameter = DeclaredFunction.Parameter(
             type: each.type,
             isRef: each.passing.isRef,
+            isInCaller: !each.passing.isRef
+                && isPassedInMemory(elaboration, each.type),
         );
         parameter.offset =
             result.frame.reserve(factsOf(elaboration, scope_, parameter));
