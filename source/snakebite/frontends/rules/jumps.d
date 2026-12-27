@@ -14,13 +14,24 @@ import snakebite.frontends.syntax.representation: Node;
 
 // A loop or a `switch` that the rules are reading.
 package struct Target {
+    package enum Kind {
+        switch_,
+        // A loop that the program runs.
+        loop,
+        // A `foreach` over a sequence. The compiler runs it, and the code has
+        // its body one time for each element.
+        sequenceLoop,
+        // A `static foreach`. D permits no `break` and no `continue` of it.
+        staticLoop,
+    }
+
     package CodeWriter.PendingJumps breaks;
     package CodeWriter.PendingJumps continues;
     // Whether a path of the program goes to the end of it with a `break`, or to
     // the next iteration with a `continue`.
     package bool isBroken;
     package bool isContinued;
-    package bool isLoop;
+    package Kind kind;
     // The name of the label before it, or none.
     package IdentifierNumber label;
     // The first variable in `Elaboration.lives` that is in it.
@@ -79,12 +90,12 @@ package struct Goto {
 
 
 // Starts a loop or a `switch`. The result is for `endTarget`.
-package uint startTarget(Reading)(ref Reading reading, in bool isLoop) {
+package uint startTarget(Reading)(ref Reading reading, in Target.Kind kind) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const index = elaboration.targets.length;
     elaboration.targets.put(Target(
-        isLoop: isLoop,
+        kind: kind,
         label: reading.takeLabel,
         firstLive: reading.numLives,
     ));
@@ -92,12 +103,15 @@ package uint startTarget(Reading)(ref Reading reading, in bool isLoop) {
 }
 
 
-// Its `continue`s go to the next instruction.
+// The `continue`s of the loop up to now go to the next instruction. Returns
+// whether there is one that a path comes from.
 package bool resolveContinues(Reading)(ref Reading reading, in uint target) {
     // `auto`: it loses its jumps.
     auto loop = &reading.elaboration.targets[target];
     reading.resolveHere(loop.continues);
-    return loop.isContinued;
+    const isContinued = loop.isContinued;
+    loop.isContinued = false;
+    return isContinued;
 }
 
 
@@ -131,11 +145,13 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
         const each = elaboration.targets[--index];
         const isWanted = hasLabel
             ? each.label == label
-            : isBreak || each.isLoop;
+            : isBreak || each.kind != Target.Kind.switch_;
         if (!isWanted)
             continue;
         // D has no `continue` of a `switch`.
-        if (!isBreak && !each.isLoop)
+        const hasTarget = each.kind != Target.Kind.staticLoop
+            && (isBreak || each.kind != Target.Kind.switch_);
+        if (!hasTarget)
             break;
         leave(reading, each.firstLive);
         const jump = reading.jump;
@@ -290,8 +306,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
 private bool isTarget(in Node.Kind kind) @safe @nogc nothrow pure {
     with (Node.Kind)
         return kind == while_ || kind == do_ || kind == for_
-            || kind == switch_ || kind == finalSwitch || kind == foreach_
-            || kind == foreachReverse;
+            || kind == switch_ || kind == finalSwitch || kind == foreach_;
 }
 
 

@@ -9,6 +9,7 @@ import snakebite.frontends.rules.compiletime: meaningOf, staticCondition;
 import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
+import snakebite.frontends.rules.typetable: TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -23,39 +24,38 @@ package Meaning moduleDeclaration(Lookup)(
     in DeclarationIndex index,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.enums: declaredEnum = enumType;
     import std.conv: text;
 
     elaboration.demandDeclaration(scope_.module_, index);
     const node = scope_.declaration(index).node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, aggregate, staticVariable:
+        case alias_, enumConstant, template_, aggregate, enumType,
+                staticVariable:
             return declared(elaboration, scope_, node);
-        case enumType:
-            return declaredEnum(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, floating_, string_, dollar, obsoleteType,
-                typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, variableRecord, variable, uninitialized, compound,
-                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
-                caseRange, default_, gotoCase, label, foreach_, foreachReverse,
-                return_, comma, assign, with_, conditional, andAnd, orOr,
-                binary, unary, not, prefixStep, postfixStep, cast_, call,
-                addressOf, dereference, moduleScope, dot, instance, index,
-                slice, arrayLiteral, qualified, pointer, functionType,
-                parameterType, namedArgument, typeof_, vector, is_, traits,
-                enumMember, successor, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, variable, uninitialized,
+                    compound, expression, if_, while_, do_, for_, switch_,
+                    finalSwitch, case_, caseRange, default_, gotoCase, label,
+                    foreach_, return_, comma, assign, with_, conditional,
+                    andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                    cast_, call, addressOf, dereference, moduleScope, dot,
+                    instance, index, slice, arrayLiteral, qualified, pointer,
+                    functionType, parameterType, namedArgument, typeof_, vector,
+                    is_, traits, enumMember, successor, field,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, fullImport, message:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
 
 
-// The meaning of the alias, the constant or the template at `node`.
+// The meaning of the alias, the constant, the type or the template at `node`.
 private Meaning declared(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -101,20 +101,20 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, floating_, string_, dollar, obsoleteType,
-                typeKeyword, templateRecord, importedName, functionLiteral,
-                foreachForm, variableRecord, namedArgument, with_, missing,
-                variable, uninitialized, compound, expression, if_, while_, do_,
-                for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, return_, comma,
-                assign, conditional, andAnd, orOr, binary, unary, not,
-                prefixStep, postfixStep, cast_, call, addressOf, dereference,
-                moduleScope, dot, instance, index, slice, arrayLiteral,
-                qualified, pointer, functionType, parameterType, typeof_,
-                vector, is_, traits, enumMember, successor, field,
-                templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_:
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, index, slice, arrayLiteral,
+                    qualified, pointer, functionType, parameterType, typeof_,
+                    vector, is_, traits, enumMember, successor, field,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, fullImport, message:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -130,17 +130,20 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking:
-        checkedType, convertedMeaningAt, stopAtFunction;
-    import snakebite.frontends.rules.compiletime: oneMeaningOf, typeAt;
+    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
+    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
     import snakebite.frontends.rules.enums: firstOfType;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
-        const value = oneMeaningOf(elaboration, inside, valueNode);
-        stopAtFunction(elaboration, scope_, value, valueNode);
+        const value = valueMeaningOf(elaboration, inside, valueNode);
+        const item = scope_.node(valueNode);
+        // Nothing asks for a constant of a function before the function does.
+        const isCallOutside = item.kind == Node.Kind.call
+            && (scope_.instance.isNone
+                || !elaboration.templateOf(scope_.instance).isFunction);
         const hasOnlyType = !value.isValid
-            && scope_.node(valueNode).isOperator
+            && (item.isOperator || isCallOutside)
             && !checkedType(elaboration, inside, valueNode).isNull;
         // dmd finds this error, such as `1 / 0`, after it reads all the
         // declarations. A test that asked for the constant before hides it.
@@ -149,10 +152,17 @@ package Meaning constantMeaning(Lookup)(
                 valueNode,
                 "a constant with no value in a module that has a test",
             );
-        return value.isValue ? value : Meaning.invalid;
+        if (!value.isValue)
+            return Meaning.invalid;
+        const type = elaboration.valueOf(value).type;
+        // A trait does not see such a constant as a function.
+        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+            scope_.notImplemented(valueNode, "a constant that is a function");
+        // Only a parameter or a variable of a function can be `inout`.
+        return elaboration.hasInout(type) ? Meaning.invalid : value;
     }
     const type = typeAt(elaboration, scope_, typeNode);
-    if (type.isNull)
+    if (type.isNull || elaboration.hasInout(type.get))
         return Meaning.invalid;
     return scope_.isAbsent(valueNode)
         ? firstOfType(elaboration, type.get)
@@ -196,6 +206,10 @@ private bool declare(Lookup)(
     in NodeIndex body_,
     in IsConditional isConditional,
 ) {
+    // The declarations before an import see its names too.
+    foreach (node; scope_.children(body_))
+        if (scope_.node(node).kind == Node.Kind.fullImport)
+            importInto(elaboration, scope_, node);
     foreach (node; scope_.children(body_))
         if (!declareOne(elaboration, scope_, node, isConditional))
             return false;
@@ -213,14 +227,20 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
+    import snakebite.frontends.rules.nesting: nestingAfterBlock;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.rules.variables: isValidVariable;
     import std.conv: text;
 
     const item = scope_.node(node);
     final switch (item.kind) with (Node.Kind) {
-        case alias_, enumConstant, template_, importedName:
+        case alias_, enumConstant, importedName:
             return declareMember(elaboration, scope_, node, isConditional);
+        case template_:
+            return declareMember(elaboration, scope_, node, isConditional)
+                && hasValidBody(elaboration, scope_, node);
         case enumType:
             return declareMember(elaboration, scope_, node, isConditional)
                 && hasValidMembers(
@@ -261,9 +281,20 @@ package bool declareOne(Lookup)(
             return declareEach(elaboration, scope_, node);
         case staticAssert: {
             const condition = scope_.firstChild(node);
-            const truth = staticCondition(elaboration, scope_, condition);
+            const outer = scope_.isInCode
+                ? elaboration.nesting
+                : nestingAfterBlock(elaboration.nesting);
+            const nesting = elaboration.nesting.setUntilEnd(outer);
+            scope pause = pauseDeclaration(elaboration, scope_.instance);
+            const truth =
+                staticCondition(elaboration, scope_.detached, condition);
             return !truth.isNull && truth.get;
         }
+        case fullImport:
+            importInto(elaboration, scope_, node);
+        case message:
+            elaboration.noteMessage(scope_, node);
+            return true;
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
@@ -272,17 +303,52 @@ package bool declareOne(Lookup)(
                 typeKeyword, templateRecord, functionLiteral, foreachForm,
                 variableRecord, variable, uninitialized, compound, expression,
                 if_, while_, do_, for_, switch_, finalSwitch, case_, caseRange,
-                default_, gotoCase, label, foreach_, foreachReverse, return_,
-                comma, assign, with_, conditional, andAnd, orOr, binary, unary,
-                not, prefixStep, postfixStep, cast_, call, addressOf,
-                dereference, moduleScope, dot, instance, index, slice,
-                arrayLiteral, qualified, pointer, functionType, parameterType,
-                namedArgument, typeof_, vector, is_, traits, enumMember,
-                successor, templateParameter, assert_:
+                default_, gotoCase, label, foreach_, return_, comma, assign,
+                with_, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, functionType, parameterType, namedArgument,
+                typeof_, vector, is_, traits, enumMember, successor,
+                templateParameter, assert_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );
     }
+}
+
+
+// Whether the template at `node`, which `scope_` declares, is valid when it is
+// a function. D reads the body of such a function in the block of a template. It
+// reads those of the functions of a struct later, and that of a template only
+// for an instance.
+private bool hasValidBody(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.requests: demandPlain;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const template_ = templateOf(scope_, node);
+    if (scope_.template_(template_).form != Template.Form.function_
+            || elaboration.templateOf(scope_.instance).hasMembers)
+        return true;
+    const symbol =
+        elaboration.meaningIn(scope_, scope_.node(node).memberSlot);
+    return demandPlain(elaboration, scope_, symbol, template_).isValid;
+}
+
+
+// Imports the module of the import at `node`, which is in what `scope_` has,
+// also when nothing uses it: dmd reads each module that an instance imports,
+// and reports the errors in it.
+private noreturn importInto(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    elaboration.importedModule(scope_.module_, scope_.node(node).import_);
+    scope_.notImplemented(node, "an import of a full module in a template");
 }
 
 
@@ -334,9 +400,12 @@ private bool declareMember(Lookup)(
         return true;
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
-        scope_.notImplemented(node, "a second declaration of this name");
+        scope_.notImplemented(node, secondDeclaration);
     return false;
 }
+
+
+package enum secondDeclaration = "a second declaration of this name";
 
 
 // Stops when an instance can be without one of the overloads of the template
@@ -396,6 +465,7 @@ package bool hasValidParameters(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.instances: Instance;
+    import snakebite.frontends.rules.nesting: originAround;
 
     const template_ = templateOf(scope_, node);
     // A use of a name in a parameter says how many templates are between it and
@@ -406,7 +476,8 @@ package bool hasValidParameters(Lookup)(
         template_: template_,
         outer: scope_.instance,
     );
-    const index = elaboration.addInstance(made, /*numSlots*/ 0);
+    const origin = originAround(elaboration, scope_.instance);
+    const index = elaboration.addInstance(made, /*numSlots*/ 0, origin);
     const parameters =
         Parameters(elaboration.scopeOf(index), scope_.parametersOf(template_));
     foreach (parameter; parameters.nodes.save)
@@ -437,9 +508,9 @@ private bool isValidParameter(Lookup)(
             checkParameterType(parameters, parts.type);
             return true;
         case alias_:
-            const special = parts.specialisation;
-            return scope_.isAbsent(special) || parameters.areIn(special)
-                || meaningOf(elaboration, scope_, special).isValid;
+            const pattern = parts.specialisation;
+            return scope_.isAbsent(pattern) || parameters.areIn(pattern)
+                || meaningOf(elaboration, scope_, pattern).isValid;
         case sequence:
             return true;
     }
@@ -472,15 +543,18 @@ private void checkParameterType(in Parameters parameters, in NodeIndex node)
         const use = scope_.node(parameter).parameterUse;
         if (use.kind != ParameterUse.Kind.type
                 && parameters.isIn(use.slot, node))
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
     }
     foreach (item; scope_.tree(node))
         if (item.kind != Node.Kind.slot && item.kind != Node.Kind.qualified
                 && item.kind != Node.Kind.pointer
                 && item.kind != Node.Kind.slice
                 && item.kind != Node.Kind.absent)
-            scope_.notImplemented(node, "this type of a value parameter");
+            scope_.notImplemented(node, typeOfValueParameter);
 }
+
+
+private enum typeOfValueParameter = "this type of a value parameter";
 
 
 // Gives the slot of the declaration at `node` its meaning.
@@ -492,9 +566,11 @@ private Meaning declareName(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates:
         aggregateOfMembers, demandFields;
+    import snakebite.frontends.rules.completeness: startDeclaration;
     import snakebite.frontends.rules.names: boundMeaning;
 
     const item = scope_.node(node);
+    elaboration.checkStack(scope_, node);
     if (item.kind == Node.Kind.field) {
         demandFields(
             elaboration,
@@ -502,6 +578,7 @@ private Meaning declareName(Lookup)(
         );
         return elaboration.meaningIn(scope_, item.memberSlot);
     }
+    scope declaration = startDeclaration(elaboration, scope_.instance);
     elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
     const meaning = item.kind == Node.Kind.importedName
         ? boundMeaning(
@@ -576,35 +653,13 @@ private bool declareEach(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.compiletime: ofSize;
+    import snakebite.frontends.rules.loops: eachOfStatic;
 
-    const parts = scope_.parts!StaticForeachParts(node);
-    const sequence = meaningOf(elaboration, scope_, parts.sequence);
-    if (!sequence.isValid)
-        return false;
-    if (!scope_.isAbsent(parts.end))
-        scope_.notImplemented(
-            parts.end,
-            "a `static foreach` over a range of numbers",
-        );
-    if (!sequence.isSequence)
-        scope_.notImplemented(
-            node,
-            "a `static foreach` over something that is not a sequence",
-        );
-
-    const form = scope_.node(parts.form).foreachUse;
-    const slot = scope_.node(node).memberSlot;
-    const indexSlot = MemberSlot(slot.value + 1);
-    const length = elaboration.itemsOf(sequence).length;
-    foreach (step; 0 .. length) {
-        const index = form.isReverse ? length - 1 - step : step;
-        const element = elaboration.itemsOf(sequence)[index];
-        elaboration.bind(scope_, slot, element);
-        if (form.hasIndex)
-            elaboration.bind(scope_, indexSlot, ofSize(elaboration, index));
-        if (!declare(elaboration, scope_, parts.body_, IsConditional.yes))
-            return false;
-    }
-    return true;
+    const body_ = scope_.parts!StaticForeachParts(node).body_;
+    return eachOfStatic(
+        elaboration,
+        scope_,
+        node,
+        () => declare(elaboration, scope_, body_, IsConditional.yes),
+    );
 }

@@ -8,6 +8,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.operators: Operands;
 import snakebite.frontends.rules.reading: unplaced;
@@ -82,6 +83,7 @@ package Value floatingCast(Reading)(
         constant.conversions = conversionsOfOperand(value);
         return constant;
     }
+    stopNext(reading, reading.unrounded, StoppedOperation.floating);
     const from = value.basic.factsOf;
     const to = type.factsOf;
     const source = reading.settled(value).place;
@@ -330,6 +332,8 @@ package Value floatingArithmetic(Reading)(
         );
         return floatingConstant(*elaboration, value, Type(type));
     }
+    // While dmd compiles, it computes with a `real`.
+    stopNext(reading, reading.unrounded, StoppedOperation.floating);
     if (operator == Operator.modulo) {
         if (keepsExcess(/*isRemainder*/ true, type.factsOf)) {
             checkStackValue(reading, operands.left);

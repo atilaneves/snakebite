@@ -4,11 +4,12 @@ module snakebite.frontends.rules.checking;
 private:
 
 
+import snakebite.frontends.rules.compiletime: fieldAlone;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.nocode: NoCode;
 import snakebite.frontends.rules.reading: Reading;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -139,27 +140,44 @@ package Meaning convertedMeaningAt(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
-    import snakebite.frontends.rules.compiletime: oneMeaningOf;
-    import snakebite.frontends.rules.expressions: converted;
+    import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
+    import snakebite.frontends.rules.evaluation: evaluated;
+    import snakebite.frontends.rules.expressions:
+        foldedOperand, implicitlyConverted;
 
     const item = scope_.node(node);
+    // D gives a literal the type that its use needs.
+    if (item.kind == Node.Kind.arrayLiteral) {
+        const kind = elaboration.kindOf(type);
+        if (kind == TypeTable.Kind.dynamicArray
+                || kind == TypeTable.Kind.staticArray)
+            return arrayMeaningAs(elaboration, scope_, node, type);
+    }
+    const wanted = Nullable!Type(type);
     // A `&&`, `||` or `!` converts as its value does.
     const isWritten = item.conditionForm == Node.ConditionForm.other
-        && item.isOperator && type.isBasic
-        && !type.isAny(BasicType.void_);
+        && item.isOperator && type.isInteger;
     if (!isWritten) {
-        const meaning = oneMeaningOf(elaboration, scope_, node);
+        const meaning = valueMeaningOf(elaboration, scope_, node, wanted);
         return convertedMeaning(elaboration, scope_, meaning, type, node);
     }
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const value = converted(reading, node, type);
+    const value = foldedOperand(reading, node);
     checkPromises(reading, node);
     if (reading.isInvalid)
         return Meaning.invalid;
-    if (!value.isConstant)
-        stopAtRuntime(scope_, node);
-    return ofValue(elaboration, value);
+    if (!value.isConstant) {
+        // D converts the result of the run, which can fit when the type of the
+        // expression does not.
+        const result = evaluated(elaboration, scope_, node, wanted);
+        return convertedMeaning(elaboration, scope_, result, type, node);
+    }
+    const constant = implicitlyConverted(reading, value, type, node);
+    return reading.isInvalid
+        ? Meaning.invalid
+        : ofValue(elaboration, constant);
 }
 
 
@@ -172,8 +190,16 @@ package Meaning ofLocal(Lookup)(
     in NodeIndex node,
 ) {
     const local = elaboration.locals[meaning.local];
-    if (local.constant.isNull)
-        stopAtRuntime(scope_, node);
+    if (local.constant.isNull) {
+        if (local.initializer.isNone)
+            stopAtRuntime(scope_, node);
+        return convertedMeaningAt(
+            elaboration,
+            scope_,
+            local.initializer,
+            local.type,
+        );
+    }
     return elaboration.ofValue(TypedValue(local.type, local.constant.get));
 }
 
@@ -187,13 +213,12 @@ package void stopAtFunction(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.compiletime: valueOfFunction;
+
     if (meaning.isValue)
         return;
     if (isGiven(elaboration, meaning))
-        scope_.notImplemented(
-            node,
-            "a value at compile time that a function gives",
-        );
+        scope_.notImplemented(node, valueOfFunction);
 }
 
 
@@ -280,6 +305,42 @@ package Meaning readMeaning(Lookup)(
 }
 
 
+// Stops when the expression at `node` is a template, a module or a package that
+// stands alone, after it made the program not valid. For D it is an expression
+// of the type `void`. The caller read it in one of the places that take one:
+// see also `stopAtTemplateIn`.
+package void stopAtTemplate(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid && reading.elaboration.loneTemplate == node)
+        reading.notImplemented(
+            node,
+            "a template or a module in the place of a value",
+        );
+}
+
+
+// As `stopAtTemplate`, for the operands of the `&&`, `||` or `?:` at `node`
+// that can have the type `void`.
+package void stopAtTemplateIn(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.isInvalid)
+        stopAtOperandOf(reading, node);
+}
+
+
+// As `stopAtTemplateIn`, in a program that is not valid.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
+private void stopAtOperandOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.syntax.representation:
+        ConditionalParts, OperandParts;
+
+    if (reading.node(node).kind != Node.Kind.conditional)
+        return stopAtTemplate(reading, reading.parts!OperandParts(node).right);
+    const parts = reading.parts!ConditionalParts(node);
+    stopAtTemplate(reading, parts.first);
+    stopAtTemplate(reading, parts.second);
+}
+
+
 // The function that the expression at `node` names with no call of it: see
 // `uncalledMember`.
 package Meaning uncalledMeaning(Lookup)(
@@ -287,9 +348,9 @@ package Meaning uncalledMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.entities: uncalledMember;
+    import snakebite.frontends.rules.entities: isMember, uncalledMember;
 
-    if (scope_.node(node).kind != Node.Kind.dot)
+    if (!isMember(scope_, node))
         return Meaning.unset;
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
@@ -310,8 +371,14 @@ package Value knownValue(Lookup)(
     if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
             || meaning.isField || meaning.isVariable)
         stopAtRuntime(scope_, node);
-    if (!meaning.isValue)
+    if (meaning.isField)
+        scope_.notImplemented(node, fieldAlone);
+    if (!meaning.isValue) {
+        stopAtFunction(elaboration, scope_, meaning, node);
+        if (meaning.isValid && !meaning.isType)
+            elaboration.loneTemplate = node;
         return Value.init;
+    }
     return valueOfTyped(elaboration.valueOf(meaning));
 }
 

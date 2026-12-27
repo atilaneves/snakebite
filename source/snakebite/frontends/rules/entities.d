@@ -5,15 +5,17 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.elaboration: Scope;
 import snakebite.frontends.rules.functions: Finding;
+import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
 import snakebite.frontends.rules.meanings: FieldIndex, FunctionIndex, Meaning;
 import snakebite.frontends.rules.overloads: HasReceiver;
 import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
-import snakebite.frontends.rules.properties: isOfNumber, isOfType;
-import snakebite.frontends.rules.reading: Code, FieldOfLiteral;
+import snakebite.frontends.rules.properties: isOfNumber, isOfType, isTextOf;
+import snakebite.frontends.rules.reading: Code, CodeTurn, FieldOfLiteral;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
-    Access, Addressable, Owner, Unused, Value;
+    Access, Addressable, Assignment, Owner, Path, Unused, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -76,7 +78,17 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
         return Entity(Value.init);
     final switch (reading.node(node).kind) with (Node.Kind) {
         case dot:
-            return member(reading, node);
+            return member(reading, node, memberAtDot(reading, node));
+        case traits: {
+            if (!isGetMember(reading.source, node))
+                return Entity(
+                    meaningOf(*reading.elaboration, reading.source, node),
+                );
+            const named = namedByTrait(reading, node);
+            return named.isNull
+                ? Entity(Meaning.invalid)
+                : member(reading, node, named.get);
+        }
         case index:
             return indexed(reading, node);
         case slice:
@@ -89,6 +101,16 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 cast_, andAnd, orOr, not, assign, prefixStep, postfixStep,
                 comma:
             return Entity(valueAt(reading, node));
+        case arrayLiteral: {
+            import snakebite.frontends.rules.expressions: literalInExpression;
+
+            const meaning =
+                meaningOf(*reading.elaboration, reading.source, node);
+            // The rules know the value of a constant element only.
+            if (!meaning.isValid)
+                reading.notImplemented(node, literalInExpression);
+            return Entity(meaning);
+        }
         case instance:
             // Only `a.b!c` can be a call with no parentheses of a member.
             if (reading.node(reading.firstChild(node)).kind == Node.Kind.dot) {
@@ -97,29 +119,126 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                     return Entity(call.get);
             }
             goto case;
-        case name, slot, moduleScope, null_, floating_, string_,
-                functionLiteral, missing, arrayLiteral, is_, traits, basicType,
-                obsoleteType, qualified, pointer, functionType, parameterType,
-                typeof_, vector, namedArgument:
+            case name, slot, moduleScope, null_, floating_, string_,
+                    functionLiteral, missing, is_, basicType, obsoleteType,
+                    qualified, pointer, functionType, parameterType, typeof_,
+                    vector, namedArgument:
         // The meaning at compile time stops at each of these.
-        case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
-                gotoDefault, variable, uninitialized, compound, if_, while_,
-                do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, foreachReverse, return_, with_,
-                plainName, typeKeyword, templateRecord, importedName,
-                foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+            case parameter, absent, break_, continue_, breakTo, continueTo,
+                    goto_, gotoDefault, variable, uninitialized, compound, if_,
+                    while_, do_, for_, switch_, finalSwitch, case_, caseRange,
+                    default_, gotoCase, label, foreach_, return_, with_,
+                    plainName, typeKeyword, templateRecord, importedName,
+                    foreachForm, variableRecord, alias_, enumConstant, enumType,
+                    enumMember, successor, aggregate, field, template_,
+                    templateParameter, aliasAssign, staticVariable, staticIf,
+                    staticForeach, staticAssert, assert_, fullImport, message:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
+            if (meaning.isRuntime)
+                return Entity(compilingFlag(reading));
             if (meaning.isLocal)
-                return Entity(localValue(reading, meaning));
+                return Entity(localValue(reading, meaning, node));
             return meaning.isField
                 ? ofField(reading, meaning, node)
                 : Entity(meaning);
     }
+}
+
+
+// The source `a.b`, or `__traits(getMember, a, "b")`.
+private struct NamedMember {
+    private NodeIndex base;
+    private IdentifierNumber name;
+    // The node of the name, or none when a string has it.
+    private NodeIndex nameNode;
+}
+
+
+// Whether the expression at `node` is `a.b` or a `__traits(getMember)`, which D
+// reads as `a.b`.
+package bool isMember(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    const kind = scope_.node(node).kind;
+    return kind == Node.Kind.dot
+        || (kind == Node.Kind.traits && isGetMember(scope_, node));
+}
+
+
+private bool isGetMember(in Scope scope_, in NodeIndex trait)
+    @safe @nogc nothrow pure
+{
+    return scope_.identifierAt(scope_.firstChild(trait))
+        == Identifiers.WellKnown.getMember_;
+}
+
+
+// The member that the expression at `node`, for which `isMember` is true,
+// stands for, or null when D refuses it.
+private Nullable!NamedMember namedAt(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    return reading.node(node).kind == Node.Kind.dot
+        ? Nullable!NamedMember(memberAtDot(reading, node))
+        : namedByTrait(reading, node);
+}
+
+
+private NamedMember memberAtDot(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const parts = reading.parts!DotParts(node);
+    const NamedMember result = {
+        base: parts.base,
+        name: reading.source.identifierAt(parts.name),
+        nameNode: parts.name,
+    };
+    return result;
+}
+
+
+// The member that the `__traits(getMember)` at `node` stands for, or null when
+// D refuses it.
+private Nullable!NamedMember namedByTrait(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.membertraits: identifierOf;
+    import std.range: walkLength;
+
+    // `auto`: it goes to the second argument.
+    auto arguments =
+        reading.source.childrenAfter(node, reading.firstChild(node));
+    enum numArguments = 2;
+    if (arguments.save.walkLength != numArguments)
+        return Nullable!NamedMember.init;
+    const base = arguments.front;
+    arguments.popFront;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const name =
+        meaningOf(*elaboration, reading.source, arguments.front);
+    const identifier =
+        identifierOf(*elaboration, reading.source, node, name);
+    return identifier.isNull
+        ? Nullable!NamedMember.init
+        : Nullable!NamedMember(NamedMember(base, identifier.get));
+}
+
+
+// The value of `__ctfe`, the one name of a value that the compiler has.
+private Value compilingFlag(Reading)(ref Reading reading) {
+    // D has it in functions only.
+    if (Reading.hasCode && reading.function_.isNone)
+        return reading.invalid;
+    const place = reading.temporary(BasicType.bool_);
+    reading.loadIsCompiling(place);
+    return Value.ofPlace(place, BasicType.bool_);
 }
 
 
@@ -138,7 +257,7 @@ private Entity ofField(Reading)(
         (in Type type) => reading.elaboration.kindOf(type).isAggregate
             && reading.elaboration.aggregateOf(type).has(meaning.field),
     );
-    const value = subject.isNull ? thisValue(reading) : subject;
+    const value = subject.isNull ? thisValue(reading, node) : subject;
     const isOwn = !value.isNull && reading.elaboration
         .aggregateOf(value.get.type).has(meaning.field);
     if (isOwn)
@@ -150,15 +269,52 @@ private Entity ofField(Reading)(
 
 // Whether the source of the reading is in a function of a struct whose values
 // have a context: it can use what is around the struct.
-package bool isInContext(Reading)(ref Reading reading) {
-    const this_ = thisValue(reading);
+package bool isInContext(Reading)(ref Reading reading, in NodeIndex node) {
+    const this_ = thisValue(reading, node);
     return !this_.isNull && !reading.elaboration
         .aggregateOf(this_.get.type).contextFunction.isNone;
 }
 
 
-// The value of `this` where the source of the reading is, or null.
-package Nullable!Value thisValue(Reading)(ref Reading reading) {
+// Whether the source of the reading is in the declaration of a struct or a
+// union, and in no function that this declares. D permits a use of a member
+// with no value there, also in a function literal (`isNeedThisScope` in
+// `expressionsem.d`).
+package bool isAmongMembers(Reading)(ref Reading reading) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    // `auto`: the elaboration gives no `const` access to it.
+    auto elaboration = reading.elaboration;
+    bool isInFunction;
+    // `auto`: it goes to the scopes around this one.
+    auto instance = reading.source.instance;
+    while (!instance.isNone) {
+        final switch (elaboration.templateOf(instance).form)
+                with (Template.Form) {
+            case members:
+                return !isInFunction;
+            case functionTemplate, function_:
+                isInFunction = true;
+                break;
+            // A function in a literal is no member.
+            case literal:
+                isInFunction = false;
+                break;
+            case block, constant, alias_, struct_, union_:
+                break;
+        }
+        instance = elaboration.instance(instance).outer;
+    }
+    return false;
+}
+
+
+// The value of `this` where the source of the reading is, or null. The
+// expression at `node` uses it.
+package Nullable!Value thisValue(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
     import snakebite.frontends.syntax.representation: Template;
 
     // `auto`: the rules change it.
@@ -175,15 +331,19 @@ package Nullable!Value thisValue(Reading)(ref Reading reading) {
         return Nullable!Value.init;
     const this_ = elaboration.meaningIn(elaboration.scopeOf(instance), slot);
     return this_.isLocal
-        ? localValue(reading, this_).nullable
+        ? localValue(reading, this_, node).nullable
         : Nullable!Value.init;
 }
 
 
-// The value of the variable or the parameter that `meaning` is. It is the
-// value of most operands, so there is no call for it.
+// The value of the variable or the parameter that `meaning` is, which `node`
+// names. It is the value of most operands, so there is no call for it.
 pragma(inline, true)
-private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
+private Value localValue(Reading)(
+    ref Reading reading,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
     import snakebite.frontends.rules.checking: valueOfTyped;
     import snakebite.frontends.rules.meanings: TypedValue;
 
@@ -200,6 +360,32 @@ private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
         constant.owner = owner;
         return constant;
     }
+    // Only the type of a part that D drops counts.
+    if (Reading.hasCode && !reading.isOwn(meaning.local)
+            && !reading.isDropped) {
+        if (!local.initializer.isNone) {
+            import snakebite.frontends.rules.checking: knownValue, ofLocal;
+
+            // `auto`: the rules change it.
+            auto elaboration = reading.elaboration;
+            const known =
+                ofLocal(*elaboration, reading.source, meaning, node);
+            const value =
+                knownValue(*elaboration, reading.source, known, node);
+            return value.isUsable ? value : reading.invalid;
+        }
+        // The code runs while the program compiles, and only a variable that
+        // cannot change can have a value then.
+        // A static array has a length that its type gives.
+        const isArray = reading.elaboration.kindOf(local.type)
+            == TypeTable.Kind.staticArray;
+        if (isArray || local.type.isFixed)
+            reading.notImplemented(
+                node,
+                "a value that is known only when the program runs",
+            );
+        return reading.invalid;
+    }
     const place = local.isRef
         ? CodeWriter.placeBehind(local.place)
         : local.place;
@@ -207,6 +393,8 @@ private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
     auto value = Value.ofStorage(place, local.type);
     value.owner = owner;
     value.access = local.isRef ? Access.behindPointer : Access.direct;
+    value.isVariable = !local.isRef;
+    value.path = Path(local.isThis ? Path.Kind.object : Path.Kind.variable);
     if (!local.range.isNull)
         value.range = local.range.get;
     if (local.isTemporary)
@@ -217,6 +405,21 @@ private Value localValue(Reading)(ref Reading reading, in Meaning meaning) {
 
 // The value of the expression at `node`, which is `entity`.
 package Value valueOf(Reading)(
+    ref Reading reading,
+    in Entity entity,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.expressions: checkConstant;
+
+    const value = baseValueOf(reading, entity, node);
+    if (!reading.isInvalid && !entity.isValue)
+        checkConstant(reading, value, node);
+    return value;
+}
+
+
+// As above, when the program can use only a part of the value.
+private Value baseValueOf(Reading)(
     ref Reading reading,
     in Entity entity,
     in NodeIndex node,
@@ -237,15 +440,21 @@ package Value valueOf(Reading)(
     }
     const meaning = entity.meaning;
     if (meaning.isField) {
-        if (!Reading.hasCode || isInContext(reading))
+        const canBeValid = !Reading.hasCode || isInContext(reading, node)
+            || isAmongMembers(reading);
+        if (canBeValid)
             reading.notImplemented(node, "a field with no `this`");
         return reading.invalid;
     }
     // It can be the start of a declaration, as in `S* p;`.
     if (meaning.isType)
         reading.notImplemented(node, "a type in an expression");
-    if (namesFunction(reading, meaning))
-        return callWithoutParentheses(reading, node, meaning);
+    if (namesFunction(reading, meaning)) {
+        const result = callWithoutParentheses(reading, node, meaning);
+        if (reading.isInvalid && needsInstance(reading, meaning))
+            reading.elaboration.loneTemplate = node;
+        return result;
+    }
     const value =
         knownValue(*reading.elaboration, reading.source, meaning, node);
     if (!value.isUsable)
@@ -262,6 +471,15 @@ private bool isSharedRead(in Value value) @safe @nogc nothrow pure {
 }
 
 
+// Whether only an instance makes the function that `callee` names.
+private bool needsInstance(Reading)(ref Reading reading, in Meaning callee) {
+    import snakebite.frontends.syntax.representation: Template;
+
+    return callee.isSymbol
+        && templateOf(reading, callee).form != Template.Form.function_;
+}
+
+
 // The first of the templates that `symbol` stands for.
 private ref templateOf(Reading)(ref Reading reading, in Meaning symbol) {
     const set = reading.elaboration.symbolOf(symbol);
@@ -269,11 +487,13 @@ private ref templateOf(Reading)(ref Reading reading, in Meaning symbol) {
 }
 
 
-// The callee `a.b` of a call: what `b` means, and the value `a` when it is the
-// first argument.
+// The callee `a.b` of a call, for which `isMember` is true: what `b` means, and
+// the value `a` when it is the first argument.
 package struct Receiver {
     package Meaning callee;
     package Nullable!Value value;
+    // The node of `a`.
+    package NodeIndex node;
     // Whether the callee is a member of the struct that `a` is.
     package HasReceiver isMember;
     // The callee when it is a field, whose value is a pointer to a function.
@@ -283,15 +503,18 @@ package struct Receiver {
 
 // What the callee `a.b` at `node` is.
 package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
-    const parts = reading.parts!DotParts(node);
-    const name = reading.source.identifierAt(parts.name);
-    reading.fieldOfLiteral = FieldOfLiteral(parts.base, name);
-    const base = entityOf(reading, parts.base);
+    const found = namedAt(reading, node);
+    if (found.isNull)
+        return Receiver(Meaning.invalid);
+    const named = found.get;
+    const name = named.name;
+    reading.fieldOfLiteral = FieldOfLiteral(named.base, name);
+    const base = entityOf(reading, named.base);
     if (reading.isInvalid)
         return Receiver(Meaning.invalid);
-    if (!isRuntime(reading, base, parts))
-        return Receiver(ofMeaning(reading, base.meaning, node));
-    const own = valueOf(reading, base, parts.base);
+    if (!isRuntime(reading, base, name))
+        return Receiver(ofMeaning(reading, base.meaning, node, name));
+    const own = valueOf(reading, base, named.base);
     if (!own.isUsable)
         return Receiver(Meaning.invalid);
     const value = holderOf(reading, own, name, node);
@@ -304,14 +527,21 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
         return Receiver(
             member,
             reading.settled(value).nullable,
+            named.base,
             HasReceiver.yes,
         );
     if (member != Meaning.unset)
         return Receiver(member);
     if (isProperty(reading, value, name, node))
         reading.notImplemented(node, "a call of a property");
-    return Receiver(functionFor(reading, parts.name), Nullable!Value(value));
+    if (named.nameNode.isNone)
+        reading.notImplemented(node, nameInString);
+    const callee = functionFor(reading, named.nameNode);
+    return Receiver(callee, Nullable!Value(value), named.base);
 }
+
+
+private enum nameInString = "a function whose name is a string";
 
 
 // As `functionOf`, for a function that D does not call in a `typeof` or in a
@@ -327,17 +557,21 @@ package Meaning uncalledMember(Reading)(
 }
 
 
-// The function that `a.b` at `node` names when it is a member of the value `a`,
-// or `Meaning.unset`.
-private Meaning functionOf(Reading)(ref Reading reading, in NodeIndex node) {
-    const parts = reading.parts!DotParts(node);
-    const base = entityOf(reading, parts.base);
-    if (reading.isInvalid || !isRuntime(reading, base, parts))
+// The function that the expression at `node` names when it is a member of a
+// value, or `Meaning.unset`.
+package Meaning functionOf(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!isMember(reading.source, node))
         return Meaning.unset;
-    const own = valueOf(reading, base, parts.base);
+    const named = namedAt(reading, node);
+    if (named.isNull)
+        return Meaning.unset;
+    const base = entityOf(reading, named.get.base);
+    const name = named.get.name;
+    if (reading.isInvalid || !isRuntime(reading, base, name))
+        return Meaning.unset;
+    const own = valueOf(reading, base, named.get.base);
     if (!own.isUsable)
         return Meaning.unset;
-    const name = reading.source.identifierAt(parts.name);
     const value = holderOf(reading, own, name, node);
     const member = memberIn(reading, value.type, name, node);
     return isFunctionSymbol(*reading.elaboration, member)
@@ -350,23 +584,24 @@ private Meaning ofMeaning(Reading)(
     ref Reading reading,
     in Meaning base,
     in NodeIndex node,
+    in IdentifierNumber name,
 ) {
-    import snakebite.frontends.rules.properties: memberMeaning;
+    import snakebite.frontends.rules.properties: memberNamed;
 
-    return memberMeaning(*reading.elaboration, reading.source, node, base);
+    return
+        memberNamed(*reading.elaboration, reading.source, node, base, name);
 }
 
 
-// Whether `a` in `a.b`, whose parts are `parts`, is a value that the program
+// Whether `a` in `a.b`, where `name` is `b`, is a value that the program
 // makes when it runs, or one whose member `b` D does not know with no code.
 private bool isRuntime(Reading)(
     ref Reading reading,
     in Entity base,
-    in DotParts parts,
+    in IdentifierNumber name,
 ) {
     if (base.isValue)
         return true;
-    const name = reading.source.identifierAt(parts.name);
     // It says something of the function, which does not run.
     if (name == Identifiers.WellKnown.mangleof_)
         return base.meaning.isValue;
@@ -384,7 +619,7 @@ private Entity dereferenced(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = entityOf(reading, operandNode);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!operand.isValue && !namesFunction(reading, operand.meaning))
+    if (isAtCompileTime(reading, operand))
         return Entity(snakebite.frontends.rules.compiletime.dereferenced(
             *reading.elaboration,
             reading.source,
@@ -392,11 +627,27 @@ private Entity dereferenced(Reading)(ref Reading reading, in NodeIndex node) {
             operand.meaning,
         ));
     const pointer = valueOf(reading, operand, operandNode);
+    const kind = reading.elaboration.kindOf(pointer.type);
+    // dmd takes the function of a literal, and looks through an enum.
+    const isOther = kind == TypeTable.Kind.functionLiteral
+        || kind == TypeTable.Kind.enum_;
+    if (pointer.isUsable && isOther)
+        reading.notImplemented(node, "`*` before this value");
     // D gives `*a` a type also when the type of `a` is the one of `null`.
     const isPointer = pointer.isUsable && (pointer.type.isAny(BasicType.null_)
-        || reading.elaboration.kindOf(pointer.type)
-            == TypeTable.Kind.pointer);
+        || kind == TypeTable.Kind.pointer);
     return Entity(isPointer ? behind(reading, pointer, node) : reading.invalid);
+}
+
+
+// Whether `operand` is a meaning that an operator on a value does not take: it
+// is no field and no function, whose result is a value.
+private bool isAtCompileTime(Reading)(
+    ref Reading reading,
+    in Entity operand,
+) {
+    return !operand.isValue && !operand.meaning.isField
+        && !namesFunction(reading, operand.meaning);
 }
 
 
@@ -430,6 +681,7 @@ package Value behind(Reading)(
     value.access = pointer.isShared && isInFrame
         ? Access.behindVariable
         : Access.behindPointer;
+    value.path = Path(Path.Kind.pointee);
     if (value.type.isAny(BasicType.void_))
         reading.notImplemented(node, "a value behind a pointer to `void`");
     checkRunnable(reading, value, node);
@@ -443,7 +695,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.variables: storedVariable;
 
     const operandNode = reading.firstChild(node);
-    if (reading.node(operandNode).kind == Node.Kind.dot)
+    if (isMember(reading.source, operandNode))
         reading.addressedMember = operandNode;
     const operand = namedEntity(reading, operandNode);
     if (reading.isInvalid)
@@ -462,8 +714,8 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
             return addressOfFunction(reading, node, operand.meaning);
         if (operand.meaning.isSequence)
             reading.notImplemented(node, "`&` before a sequence");
-        if (reading.node(operandNode).kind == Node.Kind.index)
-            reading.notImplemented(node, "the address of a part of a constant");
+        if (operand.meaning.isField)
+            return valueOf(reading, operand, operandNode);
         const isOfNull = operand.meaning.isValue && reading.elaboration
             .valueOf(operand.meaning).type.isAny(BasicType.noreturn_);
         if (isOfNull)
@@ -485,7 +737,39 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // dmd permits the address of a field and of an element in `@safe` code.
     if (isVariable(reading, operandNode))
         reading.findings.safe = Finding.broken;
-    return addressAs(reading, value, reading.elaboration.pointerTo(value.type));
+    const type = reading.elaboration.pointerTo(value.type);
+    // `&*a` is `a`, which can be null.
+    if (reading.node(operandNode).kind == Node.Kind.dereference) {
+        // `auto`: it gets the owner.
+        auto pointer = Value.ofPlace(reading.temporary(type), type);
+        reading.copyValue(
+            pointer.place,
+            reading.addressOf(value.place),
+            reading.factsOf(type).size,
+        );
+        pointer.points = value.owner;
+        if (isOfPointer(reading, operandNode))
+            pointer.addressable = Addressable.unknown;
+        return pointer;
+    }
+    // dmd takes the address of the elements of an array while it compiles, and
+    // not that of the variable. It does not do so for a `ref` parameter.
+    const isArray = value.isVariable && reading.elaboration.kindOf(value.type)
+        == TypeTable.Kind.staticArray;
+    guardAddressOf(reading, value.path, node);
+    return addressAs(reading, isArray ? value.withoutName : value, type);
+}
+
+
+// Whether the expression at `node` is `*a` and `a` is not itself an address
+// that the text takes. dmd replaces `&*a` with `a`, which can have an address
+// (`visitAddr` in `optimize.d`).
+private bool isOfPointer(Reading)(ref Reading reading, in NodeIndex node) {
+    if (reading.node(node).kind != Node.Kind.dereference)
+        return false;
+    const pointer = reading.firstChild(node);
+    return reading.node(pointer).kind != Node.Kind.addressOf
+        || isOfPointer(reading, reading.firstChild(pointer));
 }
 
 
@@ -579,6 +863,22 @@ private bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Looks at the next instruction for a run while the program compiles. It takes
+// the address, at `node`, of a value with the path `path`.
+private void guardAddressOf(Reading)(
+    ref Reading reading,
+    in Path path,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.evaluation: refuseNext;
+
+    if (path.isRefused)
+        refuseNext(reading);
+    if (path.isMisplaced)
+        stopNext(reading, node, StoppedOperation.nestedElement);
+}
+
+
 // The address of `value`, which has one, as a pointer of the type `type`.
 package Value addressAs(Reading)(
     ref Reading reading,
@@ -586,7 +886,7 @@ package Value addressAs(Reading)(
     in Type type,
 ) {
     const place = reading.temporary(type);
-    reading.loadAddress(place, value.place);
+    reading.storeAddress(value, place);
     // `auto`: it gets the owner.
     auto pointer = Value.ofPlace(place, type);
     pointer.points = value.owner;
@@ -595,92 +895,127 @@ package Value addressAs(Reading)(
 
 
 // `a.b`: a property of a type or a value, or a call of `b` with `a`.
-private Entity member(Reading)(ref Reading reading, in NodeIndex node) {
-    const parts = reading.parts!DotParts(node);
-    const name = reading.source.identifierAt(parts.name);
-    if (name == Identifiers.WellKnown.offsetof_)
-        return Entity(offsetOf(reading, parts.base));
-    if (!isOfType(name))
-        return memberAt(reading, node, parts);
+private Entity member(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NamedMember named,
+) {
+    if (named.name == Identifiers.WellKnown.offsetof_)
+        return offsetOf(reading, node, named);
+    if (!isOfType(named.name))
+        return memberAt(reading, node, named);
     // Only the type of `a` counts, and nothing runs it.
     Entity result;
-    reading.readDropped({ result = memberAt(reading, node, parts); });
+    reading.readDropped({ result = memberAt(reading, node, named); });
     return result;
 }
 
 
-// The offset of the field that the expression at `node` names, in the struct
-// or the union that has it: of a value, of what a pointer points to, or of a
-// type.
-private Value offsetOf(Reading)(ref Reading reading, in NodeIndex node) {
+// `.offsetof` at `node` of the base of `named`: of a field of a value, of what
+// a pointer points to, or of a type.
+private Entity offsetOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NamedMember named,
+) {
+    import snakebite.frontends.rules.completeness: demandComplete;
     import snakebite.frontends.rules.layouts: layoutOf;
+    import snakebite.frontends.rules.nesting: countSizesIn;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (reading.node(node).kind != Node.Kind.dot)
-        reading.notImplemented(node, "`.offsetof` of this expression");
-    const parts = reading.parts!DotParts(node);
+    // A name or a trait can also stand for a field.
+    if (reading.node(named.base).kind != Node.Kind.dot)
+        return memberAt(reading, node, named);
+    const parts = reading.parts!DotParts(named.base);
     Entity base;
     // Only the type of the base counts, and nothing runs it.
     reading.readDropped({ base = entityOf(reading, parts.base); });
     if (reading.isInvalid)
-        return Value.init;
+        return Entity(Value.init);
     if (!base.isValue && !base.meaning.isType)
-        reading.notImplemented(node, "`.offsetof` of this expression");
+        return memberAt(reading, node, named);
     const type = base.isValue ? base.value.type : base.meaning.type;
     const isBehind = base.isValue
         && elaboration.kindOf(type) == TypeTable.Kind.pointer;
     const holder = isBehind ? elaboration.nextOf(type) : type;
     const name = reading.source.identifierAt(parts.name);
     const field = memberIn(reading, holder, name, node);
+    if (!field.isField && !base.isValue)
+        return memberAt(reading, node, named);
     if (!field.isField)
         reading.notImplemented(node, "`.offsetof` of what is not a field");
+    demandComplete(*elaboration, reading.source, node, holder);
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, holder);
-    return Value.ofConstant(
+    countSizesIn(*elaboration, holder);
+    return Entity(Value.ofConstant(
         elaboration.field(field.field).offset,
         BasicType.ulong_,
-    );
+    ));
 }
 
 
 private Entity memberAt(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in DotParts parts,
+    in NamedMember named,
 ) {
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.properties: ofType;
     import snakebite.frontends.rules.variables: variableValue;
 
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
     const start = reading.mark;
-    const name = reading.source.identifierAt(parts.name);
-    if (name == Identifiers.WellKnown.length_) {
-        const fields = valueOfTupleof(reading, parts.base);
+    const name = named.name;
+    const canBeFields = name == Identifiers.WellKnown.length_
+        && !named.nameNode.isNone;
+    if (canBeFields) {
+        const fields = valueOfTupleof(reading, named.base);
         if (reading.isInvalid)
             return Entity(Value.init);
         if (!fields.isNull) {
             // Nothing runs the value: only its type counts.
             reading.discardSince(start);
             return Entity(Value.ofConstant(
-                reading.elaboration.aggregateOf(fields.get.type).numFields,
+                elaboration.aggregateOf(fields.get.type).numFields,
                 BasicType.ulong_,
             ));
         }
     }
-    reading.fieldOfLiteral = FieldOfLiteral(parts.base, name);
-    const base = entityOf(reading, parts.base);
+    reading.fieldOfLiteral = FieldOfLiteral(named.base, name);
+    // Not `auto`, which is `const` here: it can become an item of itself.
+    Entity base = entityOf(reading, named.base);
     if (reading.isInvalid)
         return Entity(Value.init);
-    if (!isRuntime(reading, base, parts)) {
-        const meaning = ofMeaning(reading, base.meaning, node);
+    // The items of a sequence are the arguments of a trait.
+    if (named.nameNode.isNone && !base.isValue && base.meaning.isSequence) {
+        const items = elaboration.itemsOf(base.meaning);
+        if (items.length != 1)
+            return Entity(Meaning.invalid);
+        base = Entity(items[0]);
+    }
+    if (!isRuntime(reading, base, name)) {
+        const meaning = ofMeaning(reading, base.meaning, node, name);
         return meaning.isField
             ? ofField(reading, meaning, node)
             : Entity(meaning);
     }
-    const own = valueOf(reading, base, parts.base);
-    if (!own.isUsable)
-        return Entity(reading.invalid);
+    if (!base.isValue && isTextOf(name))
+        reading.notImplemented(node, "the text of what is not a value");
+    const own = named.name == Identifiers.WellKnown.length_
+        ? baseValueOf(reading, base, named.base)
+        : valueOf(reading, base, named.base);
+    if (!own.isUsable) {
+        // `a` gives nothing, but D gives `void` a size.
+        const hasSize = !reading.isInvalid && isOfType(name)
+            && name != Identifiers.WellKnown.init_
+            && own.type.isAny(BasicType.void_);
+        return hasSize
+            ? Entity(ofMeaning(reading, Meaning(own.type), node, name))
+            : Entity(reading.invalid);
+    }
     const value = holderOf(reading, own, name, node);
     const member = memberIn(reading, value.type, name, node);
     if (member.isField) {
@@ -726,12 +1061,17 @@ private Entity memberAt(Reading)(
         // Nothing runs the value: only its type counts.
         reading.discardSince(start);
         return Entity(ofType(
-            *reading.elaboration,
+            *elaboration,
             reading.source,
             node,
             value.type,
             name,
         ));
+    }
+    if (elaboration.kindOf(value.type) == TypeTable.Kind.enum_) {
+        const values = elaboration.valuesOf(value.type);
+        if (isProperty(reading, value.reinterpreted(values), name, node))
+            reading.notImplemented(node, "a member of the values of an enum");
     }
     if (isProperty(reading, value, name, node)) {
         // The type gives the length of a static array, and D drops the array.
@@ -740,17 +1080,19 @@ private Entity memberAt(Reading)(
         // dmd takes the pointer in each arm, where a string constant has
         // another address then.
         const isOfChoice = name == Identifiers.WellKnown.ptr_
-            && hasChoice(reading, parts.base) && isSliceValue(reading, subject);
+            && hasChoice(reading, named.base) && isSliceValue(reading, subject);
         if (isOfChoice)
             reading.notImplemented(node, "`.ptr` of a `?:`");
         if (isLength && !isSliceValue(reading, subject))
             reading.discardSince(start);
         return property(reading, subject, name, node);
     }
+    if (named.nameNode.isNone)
+        reading.notImplemented(node, nameInString);
     return Entity(callWithoutParentheses(
         reading,
         node,
-        functionFor(reading, parts.name),
+        functionFor(reading, named.nameNode),
         Nullable!Value(value),
     ));
 }
@@ -764,14 +1106,27 @@ private Meaning memberIn(Reading)(
     in IdentifierNumber name,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: memberOf;
-    import snakebite.frontends.rules.enums: memberOfEnum = memberOf;
+    static import snakebite.frontends.rules.aggregates;
+    static import snakebite.frontends.rules.enums;
 
-    const kind = reading.elaboration.kindOf(type);
-    if (kind == TypeTable.Kind.enum_)
-        return memberOfEnum(*reading.elaboration, type, name);
-    return kind.isAggregate
-        ? memberOf(*reading.elaboration, type, name, reading.source, node)
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(type);
+    if (kind.isAggregate) {
+        const member = snakebite.frontends.rules.aggregates
+            .memberOf(*elaboration, type, name, reading.source, node);
+        if (member == Meaning.unset)
+            snakebite.frontends.rules.aggregates.checkGenerated(
+                *elaboration,
+                type,
+                name,
+                reading.source,
+                node,
+            );
+        return member;
+    }
+    return kind == TypeTable.Kind.enum_
+        ? snakebite.frontends.rules.enums.memberOf(*elaboration, type, name)
         : Meaning.unset;
 }
 
@@ -785,12 +1140,15 @@ private Value fieldValue(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.layouts: layoutOf;
-    import snakebite.frontends.rules.lifetimes: isPlainLiteral, kept;
+    import snakebite.frontends.rules.lifetimes:
+        hasLifetime, isPlainLiteral, kept;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (value.isLiteral || value.isConstant) {
-        const constant = constantField(reading, value, index, node);
+    if (value.isConstant && hasLifetime(reading, value.type))
+        reading.notImplemented(node, "a field of an initial value");
+    if (value.isLiteral) {
+        const constant = fieldOfLiteral(reading, value, index, node);
         if (reading.isInvalid || !constant.isNull)
             return constant.get(Value.init);
     }
@@ -800,8 +1158,23 @@ private Value fieldValue(Reading)(
     // The offset is that of a field in the layout.
     layoutOf(*elaboration, reading.source, node, value.type);
     const field = elaboration.field(index);
-    if (elaboration.kindOf(value.type) == TypeTable.Kind.union_)
+    if (value.isConstant)
+        return partOfConstant(
+            reading,
+            value,
+            elaboration.qualified(field.type, value.type.qualifiers),
+            cast(size_t) field.offset,
+            node,
+        );
+    const isUnion = elaboration.kindOf(value.type) == TypeTable.Kind.union_;
+    if (isUnion) {
         stopAtUnsafeField(reading, value.type, field.type, node);
+        // At compile time D permits only the field that was written last.
+        stopNext(reading, node, StoppedOperation.unionField);
+    }
+    // While dmd compiles, it is the struct on the right of the assignment.
+    if (value.assignment != Assignment.none)
+        stopNext(reading, node, StoppedOperation.assignedStruct);
     // `auto`: it gets the owner.
     auto part = Value.ofStorage(
         CodeWriter.placeAfter(
@@ -811,6 +1184,7 @@ private Value fieldValue(Reading)(
         elaboration.qualified(field.type, value.type.qualifiers),
     );
     part.access = value.access;
+    part.path = value.path.toField;
     part.addressable = isPlainLiteral(reading, value)
         ? Addressable.no
         : Addressable.yes;
@@ -855,10 +1229,48 @@ private void stopAtUnsafeField(Reading)(
 }
 
 
-// The field `index` of `value`, a literal or a constant, which the expression
-// at `node` names, when it is a constant in the text or an initial value, or
-// null: dmd folds it.
-private Nullable!Value constantField(Reading)(
+// The part of the constant `whole` that has the type `type` and starts at the
+// byte `start`. The expression at `node` names it.
+private Value partOfConstant(Reading)(
+    ref Reading reading,
+    in Value whole,
+    in Type type,
+    in size_t start,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.expressions:
+        checkConstant, checkRunnable;
+    import snakebite.frontends.rules.images: partOf;
+    import snakebite.frontends.rules.meanings: TypedValue;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!elaboration.isOfFunctions(type))
+        reading.notImplemented(node, "this part of a constant");
+    const part = elaboration.ofValue(partOf(
+        *elaboration,
+        reading.source,
+        TypedValue(whole.type, whole.constant),
+        type,
+        start,
+    ));
+    // `auto`: it gets what D knows of the address.
+    auto value = knownValue(*elaboration, reading.source, part, node);
+    checkRunnable(reading, value, node);
+    checkConstant(reading, value, node);
+    // For dmd an element of a slice is a variable, also when the slice is a
+    // constant. The rules have no storage for it.
+    if (isSliceValue(reading, whole))
+        value.addressable = Addressable.unknown;
+    return value;
+}
+
+
+// The field `index` of the literal `value`, which the expression at `node`
+// names, when it is a constant in the text or an initial value, or null: dmd
+// folds it.
+private Nullable!Value fieldOfLiteral(Reading)(
     ref Reading reading,
     in Value value,
     in FieldIndex index,
@@ -872,8 +1284,6 @@ private Nullable!Value constantField(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (value.isConstant && hasLifetime(reading, value.type))
-        reading.notImplemented(node, "a field of an initial value");
     if (isDestroyed(reading, value.type)) {
         // dmd gives the literal a variable, and does not fold its fields.
         return Nullable!Value.init;
@@ -892,8 +1302,6 @@ private Nullable!Value constantField(Reading)(
             ? known.reinterpreted(type).nullable
             : reading.invalid.nullable;
     }
-    if (value.isConstant)
-        return initial;
     // The literal can also be in the base in another way.
     const base = reading.node(node).kind == Node.Kind.dot
         ? reading.parts!DotParts(node).base
@@ -935,7 +1343,7 @@ private Meaning functionFor(Reading)(
 
     const name = reading.node(nameNode).name;
     const identifier = reading.source.identifierOf(name);
-    // Not `auto`, which is `const` here: it goes out.
+    // `auto`: it goes out.
     auto instance = reading.source.instance;
     while (!instance.isNone) {
         const around = reading.elaboration.instance(instance);
@@ -1020,6 +1428,7 @@ private Entity property(Reading)(
     in IdentifierNumber name,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.ranges: Range;
     import snakebite.frontends.rules.strings: pointerTo;
     import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
@@ -1055,8 +1464,12 @@ private Entity property(Reading)(
         if (!value.hasAddress || value.isConstant)
             reading.notImplemented(node, "`.ptr` of this static array");
         const next = elaboration.nextOf(value.type);
+        const elements = value.withoutName;
+        const isIndexConstant = true;
+        guardAddressOf(reading, value.path.toElement(isIndexConstant), node);
         // `auto`: it gets what D says when nothing uses it.
-        auto address = addressAs(reading, value, elaboration.pointerTo(next));
+        auto address =
+            addressAs(reading, elements, elaboration.pointerTo(next));
         address.unused = Unused.ofProperty;
         return Entity(address);
     }
@@ -1070,6 +1483,14 @@ private Entity property(Reading)(
     auto part = Value.ofPlace(place, type).withStorageOf(value);
     part.points = isPointer ? value.points : Owner.other;
     part.unused = Unused.ofProperty;
+    // dmd does not look for a constant in `a[]`.
+    const isLiteral = value.isText && reading
+        .node(reading.source.firstChild(node)).kind != Node.Kind.slice;
+    if (isPointer && isLiteral)
+        part.range = Range.ofConstant(
+            reading.lengthOfText(value),
+            BasicType.ulong_,
+        );
     return Entity(part);
 }
 
@@ -1189,6 +1610,21 @@ private Value elementOf(Reading)(
     const index = lastOperand(reading, indexNode);
     if (reading.isInvalid)
         return Value.init;
+    // dmd folds the index of a constant text. It does not count the zero after
+    // the characters.
+    const length = pointer.range.least;
+    const isOutside = length == pointer.range.greatest && index.isConstant
+        && index.constant >= length.low;
+    if (isOutside) {
+        reading.unfoldable(BasicType.ulong_);
+        if (reading.isInvalid && reading.elaboration.isInTypeof)
+            reading.notImplemented(
+                node,
+                "a constant index that a string does not have",
+            );
+        if (reading.isInvalid)
+            return Value.init;
+    }
     const target = moved(reading, node, Operator.add, pointer, index);
     // `auto`: it gets the owner.
     auto result = behind(reading, reading.settled(target), node);
@@ -1211,13 +1647,11 @@ private Entity partOf(alias ofMeaning, Reading, OfBase)(
     const base = entityOf(reading, baseNode);
     if (reading.isInvalid)
         return Entity(Value.init);
-    const isValue = base.isValue || base.meaning.isValue
-        || namesFunction(reading, base.meaning);
-    if (!isValue)
+    if (!base.meaning.isValue && isAtCompileTime(reading, base))
         return Entity(
             ofMeaning(*reading.elaboration, reading.source, node, base.meaning),
         );
-    return Entity(ofBase(valueOf(reading, base, baseNode)));
+    return Entity(ofBase(baseValueOf(reading, base, baseNode)));
 }
 
 
@@ -1264,20 +1698,53 @@ private ElementOperands elementOperands(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.order: canAssign, hasDollar;
-    import std.range: only;
 
     const parts = reading.parts!IndexParts(node);
-    const indexNode = parts.index;
     ElementOperands operands;
     operands.array = reading.settled(array);
     // With a `$`, the expression of the length is a variable.
     const isRepeated = isSliceValue(reading, array)
-        && canAssign(reading, parts.base) && !hasDollar(reading, indexNode);
+        && canAssign(reading, parts.base) && !hasDollar(reading, parts.index);
     if (isRepeated)
         operands.repeated = reading.codeSince(start);
-    const length = lengthBefore(reading, operands.array, only(indexNode));
-    operands.index = boundAt(reading, length, indexNode);
+    const turn = reading.turn;
+    operands.index = indexOf(reading, operands.array, node);
+    operands.array =
+        arrayInTurn(reading, operands.array, turn, reading.position);
     return operands;
+}
+
+
+// The index at `node` of `array`, whose code is there.
+private Value indexOf(Reading)(
+    ref Reading reading,
+    in Value array,
+    in NodeIndex node,
+) {
+    import std.range: only;
+
+    const index = reading.parts!IndexParts(node).index;
+    const length = lengthBefore(reading, array, only(index));
+    return boundAt(reading, length, index);
+}
+
+
+// `array` for use after the code since `later`, that of an index or a bound.
+// The code of the array itself starts at `start`, if it is after that: see
+// `takenInTurn`.
+private Value arrayInTurn(Reading)(
+    ref Reading reading,
+    in Value array,
+    in CodeTurn later,
+    in CodeWriter.Position start,
+) {
+    import snakebite.frontends.rules.order: Taken, takenInTurn;
+
+    if (!reading.canChangeSince(later))
+        return array;
+    return isSliceValue(reading, array)
+        ? takenInTurn!(Taken.value)(reading, array, later, start)
+        : takenInTurn!(Taken.place)(reading, array, later, start);
 }
 
 
@@ -1304,20 +1771,26 @@ private ElementOperands elementOperandsInOrder(Reading)(
         elements = heldBefore(reading, elements, parts.index);
     const arrayCode = reading.codeSince(start);
     const indexStart = reading.mark;
-    // `auto`: the index can change.
-    auto operands = elementOperands(reading, elements, node, start);
+    // `auto`: they can change.
+    auto operands = ElementOperands(elements);
+    operands.index = indexOf(reading, elements, node);
     if (reading.isInvalid)
         return operands;
-    if (isLengthFirst) {
-        // The length comes first, and with it an array with an effect.
-        if (!isOnce && canAssign(reading, parts.index))
-            reading.repeat(arrayCode);
-        return operands;
-    }
+    // The length comes first, and with it an array with an effect.
+    if (isLengthFirst && !isOnce && canAssign(reading, parts.index))
+        reading.repeatWhenRun(arrayCode);
     // An index that is always valid has no check, so the address of the array
     // comes first.
-    if (!isSlice && isInside(reading, array, operands.index))
+    if (isLengthFirst
+            || (!isSlice && isInside(reading, array, operands.index))) {
+        operands.array = arrayInTurn(
+            reading,
+            elements,
+            indexStart.turn,
+            reading.position,
+        );
         return operands;
+    }
 
     // `auto`: the code can move.
     auto indexCode = reading.codeSince(indexStart);
@@ -1331,15 +1804,17 @@ private ElementOperands elementOperandsInOrder(Reading)(
     if (!isSlice)
         checkElement(reading, operands, checked, node);
     const boundary = reading.exchange(arrayCode.first, arrayCode.end);
-    if (operands.repeated != CodeWriter.Part.init)
-        operands.repeated = CodeWriter.Part(boundary, reading.position);
+    const codeEnd = reading.position;
+    operands.array = arrayInTurn(reading, elements, start.turn, boundary);
+    if (isSlice && canAssign(reading, parts.base))
+        operands.repeated = CodeWriter.Part(boundary, codeEnd);
     if (isSlice && runsAgain)
         checkElement(reading, operands, checked, node);
     operands.isChecked = !isSlice || runsAgain;
     // An index with no effect runs again, for the address of the element.
     if (runsAgain) {
         indexCode.place = indexCode.without(arrayCode);
-        reading.repeat(indexCode);
+        reading.repeatWhenRun(indexCode);
     }
     return operands;
 }
@@ -1389,32 +1864,29 @@ private Value element(Reading)(
     in ElementOperands operands,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.expressions: checkRunnable;
-    import snakebite.frontends.rules.strings: characterOf;
+    import snakebite.frontends.rules.expressions:
+        checkConstant, checkRunnable;
 
     const array = operands.array;
     const index = operands.index;
     const isSlice = isSliceValue(reading, array);
+    const isKnown = isSlice ? array.isText : array.isConstant;
+    if (isKnown && !array.hasAddress && index.isConstant)
+        return knownElement(reading, array, index, node);
     if (!isSlice && !array.hasAddress && Reading.hasCode)
         reading.notImplemented(
             node,
             "an element of a static array that is not a variable",
         );
-    if (array.isText && isSlice && index.isConstant) {
-        // dmd refuses the index when it folds the constants.
-        if (index.constant >= reading.lengthOfText(array))
-            return reading.invalid;
-        // `auto`: D has an address for it.
-        auto character = characterOf(reading, array, index.constant);
-        character.addressable = Addressable.unknown;
-        return character;
-    }
-
+    checkConstant(reading, array, node);
     const type = reading.elaboration.nextOf(array.type);
     const place = elementPlace(reading, operands, node);
     // `auto`: it gets the owner. It is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
     checkRunnable(reading, result, node);
+    result.path = isSlice
+        ? Path(Path.Kind.element)
+        : array.path.toElement(index.isConstant);
     if (isSlice) {
         result.owner = array.points;
         return result;
@@ -1427,6 +1899,40 @@ private Value element(Reading)(
     const isInArray = array.access == Access.direct || index.isConstant;
     result.access = isInArray ? array.access : Access.behindPointer;
     return result;
+}
+
+
+// The element of the constant `array` with the constant index `index`, for the
+// expression at `node`.
+private Value knownElement(Reading)(
+    ref Reading reading,
+    in Value array,
+    in Value index,
+    in NodeIndex node,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const next = elaboration.nextOf(array.type);
+    if (index.constant < lengthOf(reading, array).constant) {
+        const place =
+            cast(size_t) index.constant * reading.factsOf(next).size;
+        return partOfConstant(reading, array, next, place, node);
+    }
+    if (!isSliceValue(reading, array) || !next.isBasic)
+        reading.notImplemented(
+            node,
+            "a constant index that a constant array does not have",
+        );
+    // dmd refuses the index when it folds the constants.
+    // `auto`: it gets the qualifiers.
+    auto element = reading.unfoldable(next.basic);
+    if (reading.isInvalid && elaboration.isInTypeof)
+        reading.notImplemented(
+            node,
+            "a constant index that a string does not have",
+        );
+    element.type = next;
+    return element;
 }
 
 
@@ -1644,8 +2150,11 @@ private Value slicedArray(Reading)(
     in bool isSeen,
     in Reading.Mark start,
 ) {
+    import snakebite.frontends.rules.expressions: checkConstant;
+
     if (!isArray(reading, array, node))
         return reading.invalid;
+    checkConstant(reading, array, node);
     if (reading.isAbsent(reading.parts!SliceParts(node).first)) {
         const whole = wholeOf(reading, array, node);
         // As in `partOfText`.
@@ -1708,9 +2217,9 @@ package struct AssignedSlice {
     private NodeIndex _node;
     private SliceOperands _operands;
     private RepeatedParts _repeated;
-    // Where the code of the slice and the code of the value start.
+    // Where the code of the slice starts.
     private CodeWriter.Position _start;
-    private CodeWriter.Position _valueStart;
+    private CodeTurn _valueTurn;
     // Whether the slice has an effect.
     private bool _isOnce;
 
@@ -1721,13 +2230,18 @@ package struct AssignedSlice {
 
     // Gives the slice for a copy. The code of the value is complete.
     package Value forCopy(Reading)(ref Reading reading) {
+        import snakebite.frontends.rules.order: Taken, takenInTurn;
+
+        const valueStart = _valueTurn.place;
         if (!_isOnce) {
-            reading.exchange(_start, _valueStart);
-            return found(reading);
+            const start = reading.exchange(_start, valueStart);
+            const slice = found(reading);
+            _valueTurn.place = _start;
+            return takenInTurn!(Taken.value)(reading, slice, _valueTurn, start);
         }
         const valueEnd = reading.position;
         const result = kept(reading, found(reading));
-        reading.exchange(_valueStart, valueEnd);
+        reading.exchange(valueStart, valueEnd);
         return result;
     }
 
@@ -1742,24 +2256,39 @@ package struct AssignedSlice {
                 && canAssign(reading, reading.parts!SliceParts(_node).end))
             runFirstAgain(reading);
         const before = kept(reading, found(reading));
+        const result = reading.temporary(before.type);
+        const isSeen = Reading.hasCode && reading.canChangeSince(_valueTurn);
+        // While dmd compiles, it does not find the slice again.
+        if (isSeen)
+            reading.store(before, result);
         if (_repeated.arrayCode.runsOnce)
             _operands.slice = kept(reading, _operands.slice);
         if (_repeated.firstCode.runsOnce)
             _operands.first = kept(reading, _operands.first);
-        reading.exchange(_valueStart, valueEnd);
+        reading.exchange(_valueTurn.place, valueEnd);
 
+        const again = reading.position;
         if (!_repeated.arrayCode.runsOnce) {
             reading.repeat(_repeated.arrayCode);
             _operands.slice = wholeOf(reading, _repeated.array, _node);
         }
         if (hasBounds && !_repeated.firstCode.runsOnce)
             runFirstAgain(reading);
-        return withLengthOf(reading, before);
+        const slice = withLengthOf(reading, before, result);
+        if (isSeen)
+            reading.skipWhileCompiling(again);
+        return slice;
     }
 
     private void runFirstAgain(Reading)(ref Reading reading) {
+        const start = reading.position;
         reading.repeat(_repeated.firstCode);
-        _operands.first = _repeated.first;
+        const isHeld = _repeated.first.isShared && !_operands.first.isShared;
+        if (isHeld)
+            reading.store(_repeated.first, _operands.first.place);
+        else
+            _operands.first = _repeated.first;
+        reading.skipWhileCompiling(start);
     }
 
     private Value found(Reading)(ref Reading reading) {
@@ -1768,10 +2297,14 @@ package struct AssignedSlice {
             : _operands.slice;
     }
 
-    // As many elements as `before` has, from the first one on.
-    private Value withLengthOf(Reading)(ref Reading reading, in Value before) {
+    // As many elements as `before` has, from the first one on, as a slice at
+    // `result`.
+    private Value withLengthOf(Reading)(
+        ref Reading reading,
+        in Value before,
+        in size_t result,
+    ) {
         const type = _operands.slice.type;
-        const result = reading.temporary(type);
         static if (Reading.hasCode) {
             import snakebite.backends.bytecode.vm: IndexBase;
             import snakebite.native.value:
@@ -1814,6 +2347,9 @@ package AssignedSlice assignedSlice(Reading)(
         reading.invalid;
         return AssignedSlice.init;
     }
+    // While dmd compiles, it runs the expression again after the value.
+    if (reading.runsOnceSince(start))
+        stopNext(reading, node, StoppedOperation.targetWithEffect);
     AssignedSlice result;
     result._node = node;
     result._start = reading.codeSince(start).first;
@@ -1846,7 +2382,7 @@ package AssignedSlice assignedSlice(Reading)(
         result._operands.first = Value.ofConstant(0, BasicType.ulong_);
     }
     result._isOnce = result._isOnce || reading.runsOnceSince(start);
-    result._valueStart = reading.position;
+    result._valueTurn = reading.turn;
     return result;
 }
 
@@ -1938,6 +2474,7 @@ private SliceOperands sliceOperands(Reading)(
     operands.length = isAssigned && needsLength
         ? kept(reading, lengthOf(reading, elements))
         : lengthBefore(reading, elements, only(parts.first, parts.end));
+    const turn = reading.turn;
     const firstStart = isAssigned ? reading.mark : Reading.Mark.init;
     const first = boundAt(reading, operands.length, parts.first);
     if (isAssigned) {
@@ -1957,25 +2494,30 @@ private SliceOperands sliceOperands(Reading)(
                 node,
                 "an assignment to a slice with `$` of such a static array",
             );
-    } else if (isLast) {
+    }
+    if (isLate && needsLength && canChange(reading, node))
+        reading.repeatWhenRun(arrayCode);
+    // Not `auto`, which is `const` here: the code can move.
+    CodeTurn later = turn;
+    auto arrayStart = reading.position;
+    const isAfterBounds = isLast && !isAssigned;
+    if (isAfterBounds) {
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
         const type = elaboration.arrayOf(elaboration.nextOf(array.type));
         operands.started = startPart(reading, operands, type, node);
-        reading.exchange(arrayCode.first, arrayCode.end);
     }
-    if (isLate && needsLength) {
-        if (canChange(reading, node))
-            reading.repeat(arrayCode);
-    } else if (isLate) {
+    if (isAfterBounds || (isLate && !needsLength)) {
         // The array comes after the bounds.
-        const boundary = reading.exchange(arrayCode.first, arrayCode.end);
+        later.place = arrayCode.first;
+        arrayStart = reading.exchange(arrayCode.first, arrayCode.end);
         if (isAssigned)
             repeated.firstCode.place = repeated.firstCode.without(arrayCode);
-        arrayCode.place = CodeWriter.Part(boundary, reading.position);
+        arrayCode.place = CodeWriter.Part(arrayStart, reading.position);
     }
     if (isAssigned)
         repeated.arrayCode = arrayCode;
+    elements = arrayInTurn(reading, elements, later, arrayStart);
     if (!needsLength)
         operands.length = lengthOf(reading, elements);
     operands.slice = reading.settled(wholeOf(reading, elements, node));

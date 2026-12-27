@@ -8,6 +8,7 @@ module snakebite.frontends.rules.returns;
 private:
 
 
+import snakebite.frontends.rules.arrays: noteReturnedArray;
 import snakebite.frontends.rules.expressions: IsReturned;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.lifetimes:
@@ -191,7 +192,7 @@ private void readReturns(Reading)(
                 template_, aggregate, staticAssert, staticForeach, foreachForm,
                 variableRecord, breakTo, continueTo, goto_, gotoDefault,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, staticVariable:
+                label, foreach_, staticVariable, fullImport, message:
         case Node.Kind.expression:
         // The condition of a statement.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,
@@ -250,18 +251,18 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
             node,
             converted(reading, operand, returned.get, IsReturned.yes),
         );
-    const value = expression(reading, operand);
+    // `auto`: it gets the type of the function.
+    auto value = expression(reading, operand);
     if (reading.isInvalid)
         return;
+    if (!returned.isNull && value.type != returned.get)
+        value = asReturned(reading, node, value, returned.get);
     const type = value.type;
     if (returned.isNull) {
         reading.infersType = true;
         returned = type;
         reading.findings.returnType = returned;
     }
-    // D can find one type for two others.
-    if (type != returned.get)
-        reading.notImplemented(node, "results with different types");
     if (type.isAny(BasicType.void_)) {
         returnNothing(reading, node);
         return;
@@ -326,7 +327,37 @@ private void returnValue(Reading)(
     const canChange = reading.numLives != reading.firstLive;
     const returned = canChange ? reading.owned(result) : result;
     leave(reading, reading.firstLive);
+    if (isStaticArray(reading, returned.type))
+        noteReturnedArray(reading, returned, reading.firstChild(node));
     reading.returnValue(returned);
+}
+
+
+private bool isStaticArray(Reading)(ref Reading reading, in Type type) {
+    return !type.isBasic
+        && reading.elaboration.kindOf(type) == TypeTable.Kind.staticArray;
+}
+
+
+// `value`, which the `return` at `node` has, as one of `returned`: the type
+// that the `return` statements before it gave the function.
+private Value asReturned(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Type returned,
+) {
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    const isKept = value.type.isInteger && returned.isInteger
+        && conversionOf(*reading.elaboration, value.type, returned)
+            != Match.none;
+    // D can give the function the type of the later value: the code before this
+    // has the first type.
+    if (!isKept)
+        reading.notImplemented(node, "results with different types");
+    return implicitlyConverted(reading, value, returned, node);
 }
 
 
@@ -357,6 +388,8 @@ private void returnInMemory(Reading)(
         );
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
+    if (isStaticArray(reading, value.type))
+        noteReturnedArray(reading, value, operandNode);
     reading.returnVoid;
 }
 
@@ -420,5 +453,6 @@ private void returnPlace(Reading)(
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     leave(reading, reading.firstLive);
+    reading.noteReturned(value);
     reading.returnLast(address, TypeFacts.pointer.size);
 }

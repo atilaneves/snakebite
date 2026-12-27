@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.vm: Function;
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.enums: EnumMember;
@@ -16,7 +17,8 @@ import snakebite.frontends.rules.instances:
     Instance, Instances, RequestIndex;
 import snakebite.frontends.rules.meanings:
     DefaultIndex, FieldIndex, FunctionIndex, InstanceIndex, LocalIndex,
-    Meaning, Meanings, Symbol, VariableIndex;
+    Meaning, Meanings, Symbol, TypedValue, VariableIndex;
+import snakebite.frontends.rules.nesting: Nesting, Origin;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.switches: Case, CaseJump, Switch;
 import snakebite.frontends.rules.typetable: DeclaredIndex, Type, TypeTable;
@@ -29,6 +31,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     FunctionAttributes, Representation, SlotUse, Template;
 import snakebite.language.call.druntimehook: DruntimeHook;
+import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
 import std.typecons: Nullable;
 
@@ -55,11 +58,18 @@ package(snakebite.frontends) struct Scope {
     alias syntax this;
     // None at the level of the module.
     package InstanceIndex instance;
-    // Each rule takes a scope by value. With the two things in one number it
-    // has 16 bytes, so it is in registers and not a copy in memory.
+    // Each rule takes a scope by value. With these things in one number it has
+    // 16 bytes, so it is in registers and not a copy in memory.
     mixin(bitfields!(
-        uint, "_module", 31,
+        uint, "_module", 28,
         bool, "_readsWhatDecides", 1,
+        // What follows is for the count of the instances: see `Origin`.
+        // Whether the source is in the body of a function.
+        bool, "isInCode", 1,
+        // Whether the source is in a test, but not in a `typeof` in that test.
+        bool, "isInTest", 1,
+        // Whether dmd does not see that the instance asks for something.
+        bool, "isDetached", 1,
     ));
 
     // The rules make and read a scope at each step, so there is no call for it.
@@ -90,7 +100,43 @@ package(snakebite.frontends) struct Scope {
 
     // The same place, in a part of the source where D reads what `reads` says.
     package Scope reading(in Reads reads) const @safe @nogc nothrow pure {
-        return Scope(syntax, module_, instance, reads);
+        // Not `auto`, which is `const` here: it reads another part.
+        Scope result = this;
+        result._readsWhatDecides = reads == Reads.whatDecides;
+        return result;
+    }
+
+    // The same place, in the body of the function that the instance is.
+    package Scope inCode() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = this;
+        result.isInCode = true;
+        return result;
+    }
+
+    // The same place, in a `static assert` or a constraint.
+    package Scope detached() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = this;
+        result.isDetached = true;
+        return result;
+    }
+
+    // The same place, in what an `is()` or a `__traits(compiles)` tests.
+    package Scope inTest() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = detached;
+        result.isInTest = true;
+        return result;
+    }
+
+    // The same place, in a `typeof`. dmd reads the instances in it as it does
+    // outside a test (`Scope.fullinst`).
+    package Scope inTypeof() const @safe @nogc nothrow pure {
+        // Not `auto`, as above.
+        Scope result = this;
+        result.isInTest = false;
+        return result;
     }
 
     // The identifier that the name at `index` is.
@@ -110,6 +156,8 @@ package(snakebite.frontends) struct Scope {
 //   `importedModule(module_, import_)`: the module that an import names;
 //   `hasImported(module_, import_)`: whether there is such a module;
 //   `objectModule`: the module that each module imports;
+//   `onMessage`: called for a `pragma(msg)`, prints what dmd prints for the
+//   program;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
 //   `spellingOf(identifier)`: the text of an identifier;
@@ -130,6 +178,12 @@ package(snakebite.frontends) struct Scope {
 //   `newWriter`: a writer for the code of one function;
 //   `newFunction`: a function with no code yet;
 //   `complete(elaboration, function_, writer)`: gives a function its code;
+//   `putBack(writer)`: takes back a writer whose code nothing needs;
+//   `newRun(elaboration)`: what keeps the storage of one execution of the code
+//     of an expression while the program compiles;
+//   `execute(elaboration, run, writer, type, result)`: executes that code;
+//   `guardedCopyOf(elaboration, function_)`: the copy of a function for such a
+//     run;
 //   `constant(facts, write)`: the address of a constant, whose bytes `write`
 //     sets;
 //   `staticData(facts)`: storage for a variable, with its address;
@@ -153,6 +207,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
     private Column!Meaning _held;
+    private uint _numWalks;
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
@@ -172,6 +227,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The functions whose body D checks after what asked for them.
     private Column!FunctionIndex _queue;
     private uint _numDone;
+    // See `noteImportedTwice`.
+    private Column!Meaning _importedTwice;
     // The parameters and the variables of the functions that the rules are
     // reading, the innermost last.
     package Column!(Local, LocalIndex) locals;
@@ -219,11 +276,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package uint numTests;
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
-    // How many instances are being made.
-    package uint numInProgress;
-    // Whether a template made instances that are in each other until the limit
-    // of D. D then refuses the program, whatever asked for the first of them.
-    package(snakebite.frontends) bool hasEndlessTemplate;
+    // The last expression that is not valid because it is a template, a module
+    // or a package that stands alone: see `stopAtTemplate`.
+    package NodeIndex loneTemplate;
+    // What dmd is reading.
+    package Nesting nesting;
+    // How many functions that are no templates the rules are reading, each of
+    // them for the one before it.
+    package uint numFunctionsRead;
+    // The most sizes that dmd can be reading for each other in the aggregate
+    // whose declaration the rules are reading: see `countSize`.
+    package uint numSizes;
+    // Whether the rules are reading the values that the declaration of an
+    // aggregate gives its fields.
+    package bool isReadingInitials;
     // The address of the stack where the compile started.
     private size_t _stackStart;
     // An expression of `addComparison`.
@@ -283,6 +349,41 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package void complete(Writer)(in FunctionIndex index, ref Writer writer) {
         _lookup.complete(this, _functions[index], writer);
+    }
+
+    // Takes back a writer whose code nothing needs any more.
+    package void putBack(Writer)(ref Writer writer) {
+        _lookup.putBack(writer);
+    }
+
+    // The expression whose code runs now, while the program compiles.
+    package(snakebite.frontends) struct Running {
+        package(snakebite.frontends) Scope scope_;
+        package(snakebite.frontends) NodeIndex node;
+        package(snakebite.frontends) Type type;
+    }
+
+    package(snakebite.frontends) Running running;
+
+    // What keeps the storage of one execution of the code of an expression.
+    package auto newRun() {
+        return _lookup.newRun(this);
+    }
+
+    // Executes the code of `writer`, which gives a value of `type`, in `run`.
+    // The value goes to `result`. False when D refuses it.
+    package bool execute(Run, Writer)(
+        ref Run run,
+        ref Writer writer,
+        in Type type,
+        scope void[] result,
+    ) {
+        return _lookup.execute(this, run, writer, type, result);
+    }
+
+    // The copy of the compiled function `index` that such a run calls.
+    package auto guardedCopyOf(in FunctionIndex index) {
+        return _lookup.guardedCopyOf(this, index);
     }
 
     package auto arguments(in size_t numArguments) {
@@ -345,14 +446,28 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // The address of the constant `value` in the function of `scope_`.
-    package auto constantOf(in Scope scope_, in Value value) {
-        import snakebite.frontends.rules.initials: writeConstant;
+    // `isExact` says whether each floating point number in it keeps its value.
+    package Address constantOf(
+        in Scope scope_,
+        in Value value,
+        out bool isExact,
+    ) {
+        import snakebite.frontends.rules.images: makeNative;
+        import snakebite.frontends.rules.initials: writeImage, writeWord;
         import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.meanings: TypedValue;
 
         return _lookup.constant(
             factsOf(this, scope_, value.type),
-            (scope ubyte[] bytes) =>
-                writeConstant(this, scope_, value, bytes),
+            (scope ubyte[] bytes) {
+                // Most constants are integers, so they get the short way.
+                isExact = true;
+                if (value.isInteger)
+                    return writeWord(value.constant, bytes);
+                const constant = TypedValue(value.type, value.constant);
+                writeImage(this, scope_, constant, bytes);
+                isExact = makeNative(this, scope_, value.type, bytes);
+            },
         );
     }
 
@@ -529,10 +644,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return Scope(syntax, variable.module_, variable.instance);
     }
 
+    // The instance stays where it is only until a new one comes.
     package(snakebite.frontends) ref const(Instance) instance(
         in InstanceIndex index,
-    ) const return @safe @nogc nothrow pure
-    {
+    ) const return @safe @nogc nothrow pure {
         return _instances.instance(index);
     }
 
@@ -553,6 +668,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             symbol.template_,
             symbol.isAlone,
         );
+    }
+
+    // Whether `symbol` stands for all the templates of its name and there is
+    // only one.
+    package bool hasOneTemplate(in Symbol symbol) {
+        return !symbol.isAlone && scopeOf(symbol.module_)
+            .template_(symbol.template_).nextOverload.isNone;
     }
 
     // The instance that has the slot of `use` in `scope_`.
@@ -585,17 +707,24 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // Instances and the requests for them: see `Instances`.
 
-    package InstanceIndex addInstance(Instance instance, in uint numSlots)
-        @safe nothrow pure
-    {
-        return _instances.addInstance(instance, numSlots);
+    package InstanceIndex addInstance(
+        Instance instance,
+        in uint numSlots,
+        in Origin origin,
+    ) @safe nothrow pure {
+        return _instances.addInstance(instance, numSlots, origin);
     }
 
-    // Says how long the chain of instances up to `index` is.
-    package void putInChain(in InstanceIndex index, in uint numInChain)
+    package Origin originOf(in InstanceIndex instance) const
         @safe @nogc nothrow pure
     {
-        _instances.putInChain(index, numInChain);
+        return _instances.originOf(instance);
+    }
+
+    package void setOrigin(in InstanceIndex instance, in Origin origin)
+        @safe @nogc nothrow pure
+    {
+        _instances.setOrigin(instance, origin);
     }
 
     package void extend(in InstanceIndex index, in uint numSlots)
@@ -632,16 +761,40 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             .addRequest(hash, symbol, heldFrom(first), instance);
     }
 
-    // Something asks at `node` for a new instance, for which the rules can ask
-    // for one more. Stops when the stack of the process has no room for that:
-    // dmd overflows its own one.
+    // Two imports of one module give the same name to the template `symbol`.
+    // For dmd the name is then a set of overloads, which has a size, and which
+    // is not the same as the template.
+    package void noteImportedTwice(in Meaning symbol) @safe nothrow pure {
+        _importedTwice.put(symbol);
+    }
+
+    package bool isImportedTwice(in Meaning meaning) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind;
+
+        return _importedTwice.items.canFind(meaning);
+    }
+
+    // Something asks at `node` for a new instance or for the meaning of a
+    // declaration, for which the rules can ask for one more. Stops when the
+    // stack of the process has no room for that: dmd overflows its own one, but
+    // at another depth.
     package void checkStack(in Scope scope_, in NodeIndex node) @safe {
+        checkStackAt(scope_, scope_.positionOf(node));
+    }
+
+    // As `checkStack`, for a use at the byte `position` of the text.
+    package void checkStackAt(in Scope scope_, in uint position) @safe {
         // The stack of a program has 8 MiB, and what comes between two calls
         // of this function needs less than the rest of it.
         enum size_t maxNumBytes = 6 * 1024 * 1024;
 
         if (_stackStart - stackAddress > maxNumBytes)
-            scope_.notImplemented(node, "so many templates in each other");
+            scope_.notImplementedAt(
+                position,
+                "so many declarations that need each other",
+            );
     }
 
     private static size_t stackAddress() @trusted @nogc nothrow pure {
@@ -667,6 +820,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _instances.argumentsOf(index);
     }
 
+    // The arguments in the source that made `instance`.
+    package const(Meaning)[] givenTo(in InstanceIndex instance) const return
+        @safe @nogc nothrow pure
+    {
+        return _instances.givenTo(instance);
+    }
+
     // What the rules at work hold.
 
     package uint numHeld() const @safe @nogc nothrow pure {
@@ -675,6 +835,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package void hold(in Meaning meaning) @safe nothrow pure {
         _held.put(meaning);
+    }
+
+    // Makes `meaning` what is held at the place `index`.
+    package void replaceHeld(in uint index, in Meaning meaning)
+        @safe @nogc nothrow pure
+    {
+        _held[index] = meaning;
     }
 
     // Holds `meaning`, or each item of it when it is a sequence.
@@ -692,6 +859,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     private void releaseFrom(in uint first) @safe @nogc nothrow pure {
         _held.truncate(first);
+    }
+
+    // The number of a new search through the fields of structs.
+    package uint newWalk() @safe @nogc nothrow pure {
+        return ++_numWalks;
     }
 
     // They stay where they are only until a rule holds more.
@@ -880,6 +1052,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.importedModule(module_, import_);
     }
 
+    // The analysis of dmd prints the message of the `pragma(msg)` at `node`.
+    package void noteMessage(in Scope scope_, in NodeIndex node) {
+        // An error in an argument can be the answer of the test.
+        if (numTests != 0)
+            scope_.notImplemented(node, "`pragma(msg)` in a test");
+        _lookup.onMessage;
+    }
+
     package bool hasImported(in ModuleIndex module_, in ImportIndex import_) {
         return _lookup.hasImported(module_, import_);
     }
@@ -904,6 +1084,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package bool isRoot(in ModuleIndex module_) const {
         return _lookup.isRoot(module_);
+    }
+
+    package IdentifierNumber numberOf(in char[] spelling) {
+        return _lookup.numberOf(spelling);
     }
 
     package bool isReserved(in IdentifierNumber identifier) const {
@@ -1006,9 +1190,15 @@ package struct Local {
     // Whether it is the variable of a `foreach` over numbers, which dmd takes
     // for one that it made.
     package bool isTemporary;
+    // Whether it is the `this` of a function.
+    package bool isThis;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
+    // The expression that gives such a variable another value, or none.
+    package NodeIndex initializer;
+    // The code that gives a variable its first value, or null for a parameter.
+    package Nullable!(CodeWriter.Part) declaration;
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;

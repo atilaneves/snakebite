@@ -4,7 +4,12 @@ module snakebite.frontends.rules.arrays;
 private:
 
 
+import snakebite.backends.bytecode.guarded: Guard;
+import snakebite.failure.report: internalFailure;
+import snakebite.frontends.rules.assignments: Kept;
 import snakebite.frontends.rules.entities: AssignedSlice;
+import snakebite.frontends.rules.evaluation:
+    refuseNext, stopNext, StoppedOperation;
 import snakebite.frontends.rules.expressions: implicitlyConverted;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
@@ -71,6 +76,7 @@ package imported!"std.typecons".Nullable!Value literalOf(Reading)(
 package Value elementsAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.assignments: canChange;
     import snakebite.frontends.rules.constructors: setsFirst;
@@ -96,7 +102,7 @@ package Value elementsAssignment(Reading)(
             node,
             "an assignment to elements that have a destructor or a postblit",
         );
-    assignElements(reading, target, parts.value, node);
+    assignElements(reading, target, parts.value, node, kept);
     if (reading.isInvalid)
         return Value.init;
     reading.addAssignment;
@@ -141,8 +147,14 @@ private ElementsTarget startElements(Reading)(
     const isSeen = isOrderSeen(reading, target, parts.value)
         || changesFirst(reading, target)
         || reading.node(reading.firstChild(target)).kind == Node.Kind.assign;
-    if (!isSeen)
-        return ElementsTarget(reading.settled(sliceToAssign(reading, target)));
+    if (!isSeen) {
+        const start = reading.mark;
+        const slice = reading.settled(sliceToAssign(reading, target));
+        // As for `assignedSlice`.
+        if (reading.runsOnceSince(start))
+            stopNext(reading, node, StoppedOperation.targetWithEffect);
+        return ElementsTarget(slice);
+    }
     scope safety = reading.keepSafety;
     // `auto`: the target keeps it and changes it.
     auto assigned = assignedSlice(reading, target);
@@ -193,13 +205,16 @@ private void assignElements(Reading)(
     ref ElementsTarget target,
     in NodeIndex valueNode,
     in NodeIndex node,
+    in Kept kept,
 ) {
     import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const element = elaboration.nextOf(target.slice.type);
-    void copy(in Value source) {
+    const targetNode = reading.parts!AssignParts(node).target;
+    void copy(in Value source, in bool isLiteral) {
         const isFill = false;
         const from = reading.settled(source);
         target.finish(reading, isFill);
@@ -208,18 +223,48 @@ private void assignElements(Reading)(
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
-        copyElements(reading, target.slice, from, node);
+        // dmd makes the elements that are arrays the ones of the source.
+        const isOfArrays =
+            elaboration.kindOf(element) == TypeTable.Kind.staticArray;
+        const areStructs = hasStructs(*elaboration, element);
+        if (isOfArrays && !areStructs)
+            stopNext(reading, node, StoppedOperation.sharedArray);
+        const isUsed = kept != Kept.none;
+        // The place is that of a variable, and not of the value alone.
+        if (isUsed && target.slice.isShared)
+            stopNext(reading, node, StoppedOperation.copiedElements);
+        // dmd gives the structs on the right as the value, and new elements for
+        // each other type.
+        const isSource = areStructs && !isLiteral;
+        const result = !isUsed
+            ? Guard.Result.none
+            : isSource ? Guard.Result.source : Guard.Result.copy;
+        const reference = wholeReference(reading, targetNode);
+        const start = reading.position;
+        copyElements(reading, target.slice, from, node, result);
+        if (!reference.isNull && !reading.isInvalid)
+            guardWholeReference(reading, reference.get, from, start);
     }
 
     if (reading.node(valueNode).kind == Node.Kind.arrayLiteral) {
         const literal = literalAsElements(reading, element, valueNode);
         if (!reading.isInvalid)
-            copy(literal);
+            copy(literal, /*isLiteral*/ true);
         return;
     }
     const value = reading.settled(anyOperand(reading, valueNode));
     if (reading.isInvalid)
         return;
+    const isNull = value.type.isAny(BasicType.null_)
+        && conversionOf(*elaboration, value.type, element) == Match.none;
+    if (isNull) {
+        // It is a slice with no elements. D compares the lengths when the
+        // assignment runs.
+        const type = elaboration.arrayOf(element);
+        const empty = reading.owned(Value.ofInitial(type));
+        copy(Value.ofPlace(empty.place, type), /*isLiteral*/ false);
+        return;
+    }
     if (isElement(reading, value, element)) {
         const each = reading.settled(
             implicitlyConverted(reading, value, element, valueNode),
@@ -233,6 +278,8 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        if (!wholeReference(reading, targetNode).isNull)
+            refuseNext(reading);
         reading.fillElements(
             reading.placeOf(target.slice),
             reading.placeOf(loaded),
@@ -252,7 +299,90 @@ private void assignElements(Reading)(
         == withNoQualifiers(*elaboration, element);
     if (!isSame || !canCopy(reading, source, element))
         reading.notImplemented(node, "this assignment of elements");
-    copy(source);
+    copy(source, /*isLiteral*/ false);
+}
+
+
+// The `ref` variable with a static array that the slice at `node`, the target
+// of an assignment, is all of, or null. While dmd compiles, it drops the `[]`
+// there: a copy makes the variable refer to the array on the right, and one
+// value for all the elements gives an unknown error.
+private Nullable!(imported!"snakebite.frontends.rules.meanings".LocalIndex)
+    wholeReference(Reading)(ref Reading reading, in NodeIndex node)
+{
+    import snakebite.frontends.rules.entities: hasBounds;
+    import snakebite.frontends.rules.meanings: LocalIndex;
+    import snakebite.frontends.rules.order: variableAt;
+
+    static if (!Reading.hasCode)
+        return Nullable!LocalIndex.init;
+    else {
+        if (hasBounds(reading, node))
+            return Nullable!LocalIndex.init;
+        const local = variableAt(reading, reading.firstChild(node));
+        if (local.isNull)
+            return local;
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const variable = elaboration.locals[local.get];
+        const isWhole = variable.isRef && elaboration.kindOf(variable.type)
+            == TypeTable.Kind.staticArray;
+        return isWhole ? local : Nullable!LocalIndex.init;
+    }
+}
+
+
+// The code since `start` copies the elements of the slice `source` to those of
+// the `ref` variable `index`.
+private void guardWholeReference(Reading, LocalIndex, Position)(
+    ref Reading reading,
+    in LocalIndex index,
+    in Value source,
+    in Position start,
+) {
+    static if (Reading.hasCode) {
+        import snakebite.backends.bytecode.writer: CodeWriter;
+
+        // `auto`: the rules change it.
+        auto elaboration = reading.elaboration;
+        const local = elaboration.locals[index];
+        const isVariable = false;
+        const isTargetVariable = true;
+        reading.guardShared(
+            start,
+            Guard.Array(
+                Guard.Source.slice,
+                hasStructs(*elaboration, local.type),
+                isVariable,
+                isTargetVariable,
+            ),
+            CodeWriter.placeBehind(local.place),
+            reading.placeOf(source),
+            reading.factsOf(local.type).size,
+            elaboration.lengthOf(local.type),
+        );
+    }
+}
+
+
+// Whether D gives each element of a variable of `type` the value at `node`,
+// which is known to be valid for it.
+package bool isForEachElement(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
+            || reading.node(node).kind == Node.Kind.arrayLiteral)
+        return false;
+    // Nothing runs it a second time. `Value.init` is never read.
+    Value value;
+    reading.readDropped({ value = anyOperand(reading, node); });
+    return isElement(reading, value, elaboration.nextOf(type));
 }
 
 
@@ -341,12 +471,15 @@ private Value literalAsElements(Reading)(
 
 
 // Copies the elements of `source` to those of `target`. The program ends with
-// an error when they do not have one length, or have common memory.
+// an error when they do not have one length, or have common memory. `result`
+// says what the slice at `target` is after the copy while the program compiles,
+// if the program uses the value of the assignment at `node`.
 private void copyElements(Reading)(
     ref Reading reading,
     in Value target,
     in Value source,
     in NodeIndex node,
+    in Guard.Result result,
 ) {
     if (!target.canHaveLengthOf(source)) {
         reading.invalid;
@@ -355,13 +488,21 @@ private void copyElements(Reading)(
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.writer: CodeWriter;
         import snakebite.frontends.rules.entities: failBounds;
+        import snakebite.frontends.rules.layouts: innermost;
         import snakebite.language.call.druntimehook: DruntimeHook;
 
-        const size =
-            reading.factsOf(reading.elaboration.nextOf(target.type)).size;
+        const element = reading.elaboration.nextOf(target.type);
+        const size = reading.factsOf(element).size;
         const to = reading.placeOf(target);
         const from = reading.placeOf(source);
         const conforms = reading.temporary(target.type);
+        if (result != Guard.Result.none)
+            reading.stopIfEmpty(
+                to,
+                node.value,
+                StoppedOperation.emptyTarget,
+            );
+        const start = reading.position;
         reading.copyConformingElements(to, from, size, conforms, () {
             CodeWriter.PendingJumps valid;
             const isWhenValid = true;
@@ -373,6 +514,13 @@ private void copyElements(Reading)(
             failBounds(reading, DruntimeHook.rangeError, noPlaces, node);
             reading.resolveHere(valid);
         });
+        reading.skipIfEmpty(start, to);
+        // dmd copies structs one by one while it compiles, in the order that
+        // reads each one before it changes.
+        const inner = innermost(reading.elaboration.types, element);
+        const isOfStructs = reading.elaboration.kindOf(inner).isAggregate;
+        if (isOfStructs || result != Guard.Result.none)
+            reading.guardMove(start, to, from, size, isOfStructs, result);
     }
 }
 
@@ -393,6 +541,8 @@ package Value valueFor(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    if (type.isBasic)
+        return converted(reading, node, type);
     if (isInitial && elaboration.kindOf(type).isAggregate)
         return structFor(reading, node, type);
     if (elaboration.kindOf(type) != TypeTable.Kind.staticArray
@@ -403,6 +553,14 @@ package Value valueFor(Reading)(
     const value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return Value.init;
+    // Such a value can be a slice.
+    const kind = elaboration.kindOf(value.type);
+    const canBeSlice = value.type.isAny(BasicType.null_)
+        || (kind == TypeTable.Kind.enum_
+            && !elaboration.valuesOf(value.type).isBasic);
+    if (canBeSlice && value.type != type
+            && value.type != elaboration.nextOf(type))
+        reading.notImplemented(node, "this value for a static array");
     const filled = filledElement(reading, value, type, isInitial, node);
     if (filled.isNull) {
         const isSlice = !value.isText
@@ -548,6 +706,41 @@ package Value innerSlice(Reading)(
 }
 
 
+// Whether dmd knows the length of the slice that the expression at `node` is
+// and makes a static array of it: the array is then the elements. If not, it
+// copies them. The next instruction stops a run when this frontend does not
+// know what dmd does.
+private bool isStaticSlice(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: hasBounds;
+    import snakebite.frontends.rules.expressions: anyOperand;
+
+    if (reading.node(node).kind != Node.Kind.slice)
+        return false;
+    const parts = reading.parts!SliceParts(node);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    Type base;
+    // Only its type counts, and nothing runs it a second time.
+    reading.readDropped({ base = anyOperand(reading, parts.base).type; });
+    const isOfArray =
+        elaboration.kindOf(base) == TypeTable.Kind.staticArray;
+    if (!hasBounds(reading, node))
+        return isOfArray;
+    bool isFixed(in NodeIndex bound) {
+        const kind = reading.node(bound).kind;
+        return kind == Node.Kind.integer
+            || (isOfArray && kind == Node.Kind.dollar);
+    }
+    if (isFixed(parts.first) && isFixed(parts.end))
+        return true;
+    stopNext(reading, node, StoppedOperation.sharedArray);
+    return false;
+}
+
+
 // A new static array of the type `type` with the elements of the slice `value`.
 private Value arrayOfSlice(Reading)(
     ref Reading reading,
@@ -571,11 +764,214 @@ private Value arrayOfSlice(Reading)(
     auto array =
         Value.ofNew(reading.reserveVariable(reading.factsOf(type)), type);
     array.points = source.points;
-    copyElements(reading, wholeSlice(reading, array, type, node), source, node);
+    const elements = wholeSlice(reading, array, type, node);
+    const start = reading.position;
+    copyElements(reading, elements, source, node, Guard.Result.none);
     if (reading.isInvalid)
         return Value.init;
+    // dmd copies structs to a new variable.
+    if (Reading.hasCode && !hasStructs(*elaboration, type)
+            && isStaticSlice(reading, node))
+        shareElements(reading, start, array, source);
     if (hasLifetime(reading, type))
         finishCopy(reading, StoredValue(type, array.place, node));
     addUnowned(reading, array, node);
     return array;
+}
+
+
+// The code from `start` on copies the elements of the slice `source` to the new
+// static array `array`, which has the same elements in dmd while it compiles.
+private void shareElements(Reading)(
+    ref Reading reading,
+    in imported!"snakebite.backends.bytecode.writer".CodeWriter.Position start,
+    in Value array,
+    in Value source,
+) {
+    const isVariable = false;
+    const isTargetVariable = true;
+    const shared_ = Guard.Array(
+        Guard.Source.slice,
+        /*hasStructs*/ false,
+        isVariable,
+        isTargetVariable,
+    );
+    reading.guardShared(
+        start,
+        shared_,
+        array.place,
+        source.place,
+        reading.factsOf(array.type).size,
+        reading.elaboration.lengthOf(array.type),
+    );
+}
+
+
+// Whether the elements of the innermost array of `type` are structs.
+package bool hasStructs(ref TypeTable types, in Type type) @safe nothrow pure {
+    import snakebite.frontends.rules.layouts: innermost;
+
+    return types.kindOf(innermost(types, type)).isAggregate;
+}
+
+
+// Where the static array `value` of the expression at `node` is, for a copy of
+// it while the program compiles. Null, and the next instruction stops a run,
+// when this frontend does not know what else has the array.
+private Nullable!(Guard.Array) arrayAt(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.order: isStorage, variableAt;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const structs = hasStructs(*elaboration, value.type);
+    if (value.isConstant || value.isNew)
+        return Guard.Array(Guard.Source.new_, structs).nullable;
+    const kind = reading.node(node).kind;
+    // An array and its only element are at one address.
+    const inner = elaboration.nextOf(value.type);
+    const isAmbiguous = elaboration.lengthOf(value.type) == 1
+        && elaboration.kindOf(inner) == TypeTable.Kind.staticArray;
+    const isResult = kind == Node.Kind.call && !value.hasAddress;
+    // The temporary of a result is as a variable.
+    if (isResult && !isAmbiguous) {
+        const source =
+            value.isResult ? Guard.Source.call : Guard.Source.place;
+        const isVariable = true;
+        return Guard.Array(source, structs, isVariable).nullable;
+    }
+    const isKnown = value.hasAddress && isStorage(reading, node);
+    if (isKnown && !isAmbiguous) {
+        const isVariable = !variableAt(reading, node).isNull;
+        return Guard.Array(Guard.Source.place, structs, isVariable).nullable;
+    }
+    stopNext(reading, node, StoppedOperation.sharedArray);
+    return Nullable!(Guard.Array).init;
+}
+
+
+// The storage at `place` of the expression at `node` has a part in a copy of a
+// static array. If it is in a variable, the function has to know which one.
+private void noteHolderOf(Reading)(
+    ref Reading reading,
+    in size_t place,
+    in NodeIndex node,
+) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.order: holderOf;
+
+    if (!CodeWriter.isInFrame(place) && !reading.isInReturnPlace(place))
+        return;
+    const holder = holderOf(reading, node);
+    if (holder.isNull) {
+        // It can be a field of the subject of a `with`.
+        stopNext(reading, node, StoppedOperation.sharedArray);
+        return;
+    }
+    const local = reading.elaboration.locals[holder.get];
+    reading.noteHolder(local.place, reading.factsOf(local.type).size);
+}
+
+
+// What a copy of a static array changes.
+package struct ArrayTarget {
+    package size_t place;
+    // The expression that is the target, or none for a new variable and for an
+    // argument.
+    package NodeIndex node;
+    // Whether the target is a new variable, which gets a copy of an array of
+    // structs. An argument does not.
+    package bool isInitial;
+}
+
+
+// Copies the static array `value` of the expression at `valueNode` to `target`.
+// The two are one array in dmd while it compiles.
+package void storeArray(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex valueNode,
+    in ArrayTarget target,
+) {
+    static if (!Reading.hasCode)
+        reading.store(value, target.place);
+    else {
+        import snakebite.frontends.rules.order: isStorage, variableAt;
+
+        // Nothing else has either of the two arrays.
+        if (target.node.isNone && (value.isConstant || value.isNew)) {
+            reading.store(value, target.place);
+            return;
+        }
+        const isNamed = !target.node.isNone
+            && !variableAt(reading, target.node).isNull;
+        const isPointee = !target.node.isNone
+            && reading.node(target.node).kind == Node.Kind.dereference;
+        const isStruct = hasStructs(reading.elaboration.types, value.type);
+        // dmd copies the elements for these.
+        if ((target.isInitial && isStruct) || (isPointee && !isStruct)) {
+            reading.store(value, target.place);
+            return;
+        }
+        if (target.isInitial && value.isResult) {
+            reading.storeNew(value, target.place);
+            return;
+        }
+        const isKnown = target.node.isNone
+            || (!isPointee && isStorage(reading, target.node));
+        if (!isKnown)
+            stopNext(reading, target.node, StoppedOperation.sharedArray);
+        const settled = reading.settled(value);
+        // `auto`: it gets what the target is.
+        auto array = arrayAt(reading, settled, valueNode);
+        const start = reading.position;
+        reading.store(settled, target.place);
+        const isNew = !array.isNull && array.get.source == Guard.Source.new_;
+        if (array.isNull || reading.position == start)
+            return;
+        array.get.isTargetVariable = target.isInitial || isNamed;
+        if (!isNew && !array.get.isVariable)
+            noteHolderOf(reading, settled.place, valueNode);
+        if (!target.node.isNone && !isNamed)
+            noteHolderOf(reading, target.place, target.node);
+        reading.guardShared(
+            start,
+            array.get,
+            target.place,
+            isNew ? 0 : settled.place,
+            reading.factsOf(value.type).size,
+            /*numElements*/ 0,
+        );
+    }
+}
+
+
+// The function returns the static array `value` of the expression at `node`
+// next.
+package void noteReturnedArray(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    static if (Reading.hasCode) {
+        const array = arrayAt(reading, value, node);
+        if (array.isNull)
+            return;
+        const size = reading.factsOf(value.type).size;
+        final switch (array.get.source) with (Guard.Source) {
+            case new_:
+                return;
+            case call:
+                reading.guardReturnedResult(value.instruction, size);
+                return;
+            case place:
+                reading.guardReturned(array.get, value.place, size);
+                return;
+            case slice:
+                internalFailure("a slice is no static array");
+        }
+    }
 }

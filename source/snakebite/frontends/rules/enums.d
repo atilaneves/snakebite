@@ -4,9 +4,11 @@ module snakebite.frontends.rules.enums;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.syntax.declarations: emptyEnum;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, EnumMemberParts, EnumTypeParts, isFloating,
@@ -68,13 +70,12 @@ private Nullable!Type baseOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.checking: stopAtFunction;
-    import snakebite.frontends.rules.compiletime: meaningOf, typeAt;
+    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
 
     const typeNode = scope_.parts!EnumTypeParts(node).type;
     const members = scope_.childrenAfter(node, typeNode);
     if (members.empty)
-        scope_.notImplemented(node, "an enum with no members");
+        scope_.notImplemented(node, emptyEnum);
     if (!scope_.isAbsent(typeNode)) {
         const type = typeAt(elaboration, scope_, typeNode);
         // dmd: "enum base type must not be `void`".
@@ -87,8 +88,7 @@ private Nullable!Type baseOf(Lookup)(
     if (scope_.isAbsent(first.value))
         return Type(BasicType.int_).nullable;
     checkNames(elaboration, scope_, members, first.value);
-    const value = meaningOf(elaboration, scope_, first.value);
-    stopAtFunction(elaboration, scope_, value, first.value);
+    const value = valueMeaningOf(elaboration, scope_, first.value);
     return value.isValue
         ? elaboration.valueOf(value).type.nullable
         : Nullable!Type.init;
@@ -200,6 +200,15 @@ package bool hasValidMembers(Lookup)(
         memberOfName.add(member.name, member.node);
     }
     return demandMembers(elaboration, enum_);
+}
+
+
+// The names of the members of `enum_`.
+package auto namesOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type enum_,
+) {
+    return elaboration.enumMembersOf(enum_).map!(member => member.name);
 }
 
 

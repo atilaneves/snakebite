@@ -5,11 +5,13 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.meanings: FunctionIndex;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
-import snakebite.frontends.syntax.representation: Declaration, Node;
+import snakebite.frontends.syntax.representation:
+    Declaration, Node, Template;
 
 
 // Checks a module of the program: D checks each declaration of one, also when
@@ -55,8 +57,8 @@ package(snakebite.frontends) Validity checkModule(Lookup)(
 }
 
 
-// Checks the body of each function of the module that is no template, and then
-// each body that something asked for. The result says whether all are valid.
+// Checks the body of each function of the module that is no template, and each
+// body that something asks for. The result says whether all are valid.
 private bool checkFunctions(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -64,7 +66,6 @@ private bool checkFunctions(Lookup)(
     import snakebite.frontends.rules.functions: readNow;
     import snakebite.frontends.rules.names: moduleMeaning;
     import snakebite.frontends.rules.requests: demandPlain;
-    import snakebite.frontends.syntax.representation: Template;
 
     foreach (i; 0 .. scope_.numTemplates) {
         const template_ = TemplateIndex(i);
@@ -85,14 +86,42 @@ private bool checkFunctions(Lookup)(
                 record.nameNode,
                 "an alias and a function with one name",
             );
-        if (!demandPlain(elaboration, scope_, symbol, template_))
+        const function_ = demandPlain(elaboration, scope_, symbol, template_);
+        if (!function_.isValid)
+            return false;
+        if (!record.block.isNone && !readNow(elaboration, function_.function_))
+            return false;
+        // dmd reads what the body asks for before the next function: what asks
+        // for an instance first counts for the limit of `Nesting`.
+        if (!checkAsked(elaboration, scope_))
             return false;
     }
+    return checkAsked(elaboration, scope_);
+}
+
+
+// Checks each body that something asked for. The result says whether all are
+// valid.
+private bool checkAsked(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    import snakebite.frontends.rules.functions: isInferred, readNow;
+
+    // dmd reads such a function in the order of the text.
+    bool hasOwnTurn(in FunctionIndex index) {
+        const instance = elaboration.functionAt(index).instance;
+        return elaboration.instance(instance).module_ == scope_.module_
+            && elaboration.instance(instance).outer.isNone
+            && elaboration.templateOf(instance).form == Template.Form.function_
+            && !isInferred(elaboration, index);
+    }
+
     while (true) {
         const next = elaboration.dequeue;
         if (next.isNone)
             return true;
-        if (!readNow(elaboration, next))
+        if (!hasOwnTurn(next) && !readNow(elaboration, next))
             return false;
     }
 }
@@ -216,19 +245,20 @@ private bool isValidNow(Lookup)(
         case alias_, enumConstant, importedName:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
-                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                plainName, null_, floating_, string_, dollar, obsoleteType,
-                typeKeyword, templateRecord, functionLiteral, foreachForm,
-                variableRecord, namedArgument, with_, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, index, slice, arrayLiteral, qualified, pointer,
-                functionType, parameterType, typeof_, vector, is_, traits,
-                enumMember, successor, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_:
+                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                    plainName, null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, functionLiteral, foreachForm,
+                    variableRecord, namedArgument, with_, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                    label, foreach_, return_, comma, assign, conditional,
+                    andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                    cast_, call, addressOf, dereference, moduleScope, dot,
+                    instance, index, slice, arrayLiteral, qualified, pointer,
+                    functionType, parameterType, typeof_, vector, is_, traits,
+                    enumMember, successor, field, templateParameter,
+                    aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                    fullImport, message:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -243,7 +273,6 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
     import snakebite.frontends.rules.meanings: FunctionIndex;
     import snakebite.frontends.rules.names: moduleMeaningAt;
     import snakebite.frontends.rules.requests: plainFunction;
-    import snakebite.frontends.syntax.representation: Template;
 
     const scope_ = elaboration.scopeOf(module_);
     const index = scope_.declarationOf(Identifiers.WellKnown.main_);

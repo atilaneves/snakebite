@@ -210,7 +210,14 @@ package struct TemplateScope {
         in uint start,
     ) {
         const slot = MemberSlot(_position.numSlots++);
-        put(TemplateName(identifier, slot, _position.level, kind, start));
+        const TemplateName name = {
+            identifier: identifier,
+            slot: slot,
+            level: _position.level,
+            kind: kind,
+            start: start,
+        };
+        put(name);
         return slot;
     }
 
@@ -221,6 +228,14 @@ package struct TemplateScope {
                 name.end = end;
                 return;
             }
+    }
+
+    // Only the module can use the names of the template that the text is in
+    // whose slots are `first` or after it.
+    package void makePrivate(in uint first) @nogc {
+        foreach (ref name; _names.items[ownStart.value .. $])
+            if (name.slot.value >= first)
+                name.isPrivate = true;
     }
 
     // The text from the byte `start` on, and no text before it, can use the

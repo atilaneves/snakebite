@@ -9,9 +9,9 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: EnumTarget;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    ModuleIndex, Number, TemplateIndex, TextIndex;
+    ImportIndex, ModuleIndex, Number, TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.reals: RealBits;
-import snakebite.frontends.syntax.representation: BasicType;
+import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
 
 
 // The place of an instance in `Instances`.
@@ -58,13 +58,19 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
-        // A field of a struct or a union.
+        // Something that only has members with names: an instance of a
+        // template that has no member with its own name.
+        container,
+        // A field of a struct or of a union, with no value that has it.
         field,
         // A variable that is not in the frame of a function.
         variable,
         // As `runtime`, for an expression that D converts to an enum although
         // it has another type: see `EnumTarget`. It has no address.
         runtimeOfEnum,
+        module_,
+        // The start of the names of modules, such as `std`.
+        package_,
     }
 
     private enum Absence : uint {
@@ -132,20 +138,6 @@ package(snakebite.frontends) struct Meaning {
         this(Kind.local, local.value);
     }
 
-    package this(in FieldIndex field) @safe @nogc nothrow pure {
-        this(Kind.field, field.value);
-    }
-
-    package bool isField() const @safe @nogc nothrow pure {
-        return kind == Kind.field;
-    }
-
-    package FieldIndex field() const @safe @nogc nothrow pure
-    in (isField)
-    {
-        return FieldIndex(index);
-    }
-
     package this(in VariableIndex variable) @safe @nogc nothrow pure {
         this(Kind.variable, variable.value);
     }
@@ -176,6 +168,65 @@ package(snakebite.frontends) struct Meaning {
 
     package bool isRuntime() const @safe @nogc nothrow pure {
         return kind == Kind.runtime;
+    }
+
+    package this(in InstanceIndex instance) @safe @nogc nothrow pure {
+        this(Kind.container, instance.value);
+    }
+
+    package bool isContainer() const @safe @nogc nothrow pure {
+        return kind == Kind.container;
+    }
+
+    package this(
+        in FieldIndex field,
+        in Qualifiers qualifiers = Qualifiers.none,
+    ) @safe @nogc nothrow pure {
+        this(Kind.field, field.value << numQualifierBits | qualifiers);
+    }
+
+    private enum numQualifierBits = 4;
+    static assert(Qualifiers.max < 1 << numQualifierBits);
+
+    package static Meaning ofModule(in ModuleIndex module_)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.module_, module_.value);
+    }
+
+    package ModuleIndex module_() const @safe @nogc nothrow pure
+    in (kind == Kind.module_)
+    {
+        return ModuleIndex(index);
+    }
+
+    package bool isPackage() const @safe @nogc nothrow pure {
+        return kind == Kind.package_;
+    }
+
+    package bool isField() const @safe @nogc nothrow pure {
+        return kind == Kind.field;
+    }
+
+    package FieldIndex field() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        return FieldIndex(index >> numQualifierBits);
+    }
+
+    // The qualifiers of the struct or the union that the source names the
+    // field with.
+    package Qualifiers fieldQualifiers() const @safe @nogc nothrow pure
+    in (isField)
+    {
+        return cast(Qualifiers) (index & ((1 << numQualifierBits) - 1));
+    }
+
+    // The instance that the container is.
+    package InstanceIndex instance() const @safe @nogc nothrow pure
+    in (isContainer)
+    {
+        return InstanceIndex(index);
     }
 
     package FunctionIndex function_() const @safe @nogc nothrow pure
@@ -262,6 +313,15 @@ package struct Symbol {
 }
 
 
+// The first parts of the name of a module that a module imports.
+package struct PackageName {
+    // The module with the import.
+    package ModuleIndex module_;
+    package ImportIndex import_;
+    package uint numParts;
+}
+
+
 // The values, symbols and sequences of a compile, each of them one time, and
 // the types.
 package struct Meanings {
@@ -271,6 +331,7 @@ package struct Meanings {
     alias types this;
     private Table!TypedValue _values;
     private Table!Symbol _symbols;
+    private Table!PackageName _packages;
     private Sequences!Meaning _sequences;
     // The texts of string values.
     private Sequences!char _texts;
@@ -290,6 +351,8 @@ package struct Meanings {
         types = TypeTable(numExpected);
         _values = Table!TypedValue(numExpectedOthers);
         _symbols = Table!Symbol(numExpectedOthers);
+        // Few programs use such a name.
+        _packages = Table!PackageName(/*numExpected*/ 1);
         _sequences = Sequences!Meaning(numExpectedOthers);
         _texts = Sequences!char(numExpectedOthers);
         _reals = Table!RealBits(numExpectedOthers);
@@ -341,6 +404,9 @@ package struct Meanings {
     // The bits of a constant of a floating point type with the value `value`:
     // see `isZeroOfBits`.
     package ulong bitsOf(in RealBits value) {
+        // It is the initial value.
+        if (value == RealBits.of(real.nan))
+            return 0;
         const index = ulong(_reals.intern(value));
         const isZero = value.value == 0;
         return (index + 1) << 1 | isZero;
@@ -351,6 +417,16 @@ package struct Meanings {
         return bits == 0
             ? real.nan
             : _reals[cast(uint) ((bits >> 1) - 1)].value;
+    }
+
+    package Meaning ofPackage(in PackageName name) {
+        return Meaning(Meaning.Kind.package_, _packages.intern(name));
+    }
+
+    package PackageName packageOf(in Meaning meaning) const @nogc
+    in (meaning.isPackage)
+    {
+        return _packages[meaning.index];
     }
 
     // The place of the text of a string constant whose characters have the

@@ -47,21 +47,22 @@ package bool isMerged(
                 scope_.notImplemented(node, "an array with such a length");
             return false;
         }
-        case name, parameter, integer, boolean, absent, break_, continue_,
-                breakTo, continueTo, goto_, gotoDefault, slot, plainName, null_,
-                floating_, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                variableRecord, namedArgument, with_, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, arrayLiteral, typeof_, functionType,
-                parameterType, vector, is_, traits, alias_, enumConstant,
-                enumType, enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+            case name, parameter, integer, boolean, absent, break_, continue_,
+                    breakTo, continueTo, goto_, gotoDefault, slot, plainName,
+                    null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, arrayLiteral, typeof_,
+                    functionType, parameterType, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, template_, templateParameter, aliasAssign,
+                    staticVariable, staticIf, staticForeach, staticAssert,
+                    assert_, fullImport, message:
             return false;
     }
 }
@@ -129,21 +130,22 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 return false;
             stopAtKeys(scope_, node);
         }
-        case name, parameter, integer, boolean, absent, break_, continue_,
-                breakTo, continueTo, goto_, gotoDefault, slot, plainName, null_,
-                floating_, string_, dollar, obsoleteType, typeKeyword,
-                templateRecord, importedName, functionLiteral, foreachForm,
-                variableRecord, namedArgument, with_, missing, variable,
-                uninitialized, compound, expression, if_, while_, do_, for_,
-                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, foreachReverse, return_, comma, assign,
-                conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                postfixStep, cast_, call, addressOf, dereference, moduleScope,
-                dot, instance, arrayLiteral, typeof_, functionType,
-                parameterType, vector, is_, traits, alias_, enumConstant,
-                enumType, enumMember, successor, aggregate, field, template_,
-                templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_:
+            case name, parameter, integer, boolean, absent, break_, continue_,
+                    breakTo, continueTo, goto_, gotoDefault, slot, plainName,
+                    null_, floating_, string_, dollar, obsoleteType,
+                    typeKeyword, templateRecord, importedName, functionLiteral,
+                    foreachForm, variableRecord, namedArgument, with_, missing,
+                    variable, uninitialized, compound, expression, if_, while_,
+                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
+                    gotoCase, label, foreach_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, arrayLiteral, typeof_,
+                    functionType, parameterType, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, template_, templateParameter, aliasAssign,
+                    staticVariable, staticIf, staticForeach, staticAssert,
+                    assert_, fullImport, message:
             return false;
     }
 }
@@ -163,7 +165,6 @@ private noreturn stopAtKeys(in Scope scope_, in NodeIndex node) @safe {
 // Stops when the type at `part`, which has a qualifier, has an associative
 // array in it whose keys dmd does not change: see `stopAtKeys`.
 package void checkTables(in Scope scope_, NodeIndex part) @safe {
-    // Not `auto`, which is `const` here: the inner types change it.
     Qualifiers outer;
     bool isInside;
     while (true) {
@@ -187,15 +188,15 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     foreachForm, variableRecord, namedArgument, with_, missing,
                     variable, uninitialized, compound, expression, if_, while_,
                     do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, foreachReverse, return_, comma,
-                    assign, conditional, andAnd, orOr, binary, unary, not,
-                    prefixStep, postfixStep, cast_, call, addressOf,
-                    dereference, moduleScope, dot, instance, arrayLiteral,
-                    typeof_, functionType, parameterType, vector, is_, traits,
-                    alias_, enumConstant, enumType, enumMember, successor,
-                    aggregate, field, template_, templateParameter, aliasAssign,
+                    gotoCase, label, foreach_, return_, comma, assign,
+                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
+                    postfixStep, cast_, call, addressOf, dereference,
+                    moduleScope, dot, instance, arrayLiteral, typeof_,
+                    functionType, parameterType, vector, is_, traits, alias_,
+                    enumConstant, enumType, enumMember, successor, aggregate,
+                    field, template_, templateParameter, aliasAssign,
                     staticVariable, staticIf, staticForeach, staticAssert,
-                    assert_:
+                    assert_, fullImport, message:
                 return;
         }
         part = scope_.firstChild(part);

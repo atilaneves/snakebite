@@ -18,13 +18,19 @@ import snakebite.native.value: TypeFacts;
 // Compiles the program whose one source file is `path` into `program`, which
 // `runner` runs. `fileName` is the name of that file as the program sees it.
 // The files of the modules that it imports are in `importPaths`, and
-// `versionIdentifiers` are the ones that the compile defines. The result says
-// whether the program is valid; `program` is complete only when it is.
+// `versionIdentifiers` are the ones that the compile defines. It calls
+// `onImportedFile` with the name of the file of each imported module before it
+// reads the file, or with null when no file has the module. It calls
+// `onMessage` when it finds a `pragma(msg)`, to print what dmd prints for
+// the program. The result says whether the program is valid; `program` is
+// complete only when it is.
 package(snakebite) Validity compile(
     in string path,
     in string fileName,
     in string[] importPaths,
     in string[] versionIdentifiers,
+    void delegate(string) onImportedFile,
+    void delegate() onMessage,
     ref Program program,
     ref Runner runner,
 ) {
@@ -37,6 +43,8 @@ package(snakebite) Validity compile(
         path,
         importPaths,
         versionIdentifiers,
+        onImportedFile,
+        onMessage,
     );
     return Compilation(modules, fileName, &program, &runner)
         .compileProgram;
@@ -49,13 +57,18 @@ private struct Compilation {
     import snakebite.backends.bytecode.program: Module;
     import snakebite.ffi.callplan: NativeSignature;
     import snakebite.ffi.plan: PlanCache;
+    import snakebite.backends.bytecode.guarded:
+        Guard, GuardedFunction, GuardedHost, Run;
     import snakebite.backends.bytecode.vm: Arg, Function;
     import snakebite.backends.bytecode.writer: CodeWriter, FunctionArrays;
     import snakebite.frontends.rules.elaboration: Elaboration, Scope;
     import snakebite.frontends.rules.functions: DeclaredFunction;
     import snakebite.frontends.rules.variables: DeclaredVariable;
     import snakebite.frontends.syntax.column: Column;
-    import snakebite.frontends.syntax.numbers: ModuleIndex, TextIndex;
+    import snakebite.frontends.rules.meanings: FunctionIndex;
+    import snakebite.frontends.rules.typetable: Type;
+    import snakebite.frontends.syntax.numbers:
+        ModuleIndex, NodeIndex, TextIndex;
     import snakebite.memory.arrays: Arrays;
     import snakebite.native.signature: Shape;
     import snakebite.stack.hostcall: HostCallLayout;
@@ -88,6 +101,13 @@ private struct Compilation {
     // Whether the code has one of them at more than one place.
     private bool _isTextRepeated;
 
+    // The guards of each function that has one. Few functions do.
+    private const(Guard)[][const(Function)*] _guards;
+    // The copies of the functions that ran while the program compiled, or
+    // null.
+    private Column!(GuardedFunction*, FunctionIndex) _guardedFunctions;
+    private GuardedHost _host;
+
     // The name of the source file of the program as the program sees it.
     private string _fileName;
 
@@ -116,10 +136,7 @@ private struct Compilation {
             return Validity.invalid;
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
-        const isInvalid =
-            checkModule(elaboration, Modules.root) == Validity.invalid
-            || elaboration.hasEndlessTemplate;
-        if (isInvalid)
+        if (checkModule(elaboration, Modules.root) == Validity.invalid)
             return Validity.invalid;
         if (canForgetText)
             elaboration.stopAtComparison(
@@ -237,7 +254,7 @@ private struct Compilation {
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, scope_, type));
-        writer.completeInto(
+        const guards = writer.completeInto(
             function_.code,
             returnFacts,
             signatureOf(elaboration, scope_, function_),
@@ -245,8 +262,181 @@ private struct Compilation {
             *_runner,
             _functionArrays,
         );
+        if (guards.length != 0)
+            _guards[function_.code] = guards;
+        putBack(writer);
+    }
+
+    package(snakebite.frontends) void putBack(ref CodeWriter writer) {
         writer.clear;
         _writers.put(writer);
+    }
+
+    // Functions that run while the program compiles.
+
+    package(snakebite.frontends) GuardedFunction* guardedCopyOf(
+        ref Elaboration!Compilation elaboration,
+        in FunctionIndex index,
+    ) {
+        while (_guardedFunctions.length <= index.value)
+            _guardedFunctions.put(null);
+        // `auto`: the run changes it.
+        auto known = _guardedFunctions[index];
+        if (known !is null)
+            return known;
+        const function_ = elaboration.functionAt(index);
+        const facts = factsForRun(
+            elaboration,
+            index,
+            _guards.get(function_.code, null),
+            function_.returnsPlace ? Type.init : function_.returnType,
+        );
+        // `auto`: as above.
+        auto made = GuardedFunction.copyOf(function_.code, facts, &_host);
+        _guardedFunctions[index] = made;
+        return made;
+    }
+
+    // What a run needs to know of the function `index`, or of an expression for
+    // none, that has the guards `guards` and gives a value of `type`.
+    private GuardedFunction.Facts factsForRun(
+        ref Elaboration!Compilation elaboration,
+        in FunctionIndex index,
+        const(Guard)[] guards,
+        in Type type,
+    ) {
+        import snakebite.frontends.rules.layouts: canHoldAddress, factsOf;
+        import snakebite.frontends.rules.typetable: TypeTable;
+        import std.algorithm.iteration: map;
+        import std.array: array;
+
+        if (index.isNone)
+            return GuardedFunction.Facts(
+                guards: guards,
+                key: index.value,
+                givesPointers: canHoldAddress(elaboration, type),
+                isExpression: true,
+            );
+        // `auto`: a range of them has no other name.
+        auto parameters =
+            elaboration.parametersOf(elaboration.functionAt(index));
+        const scope_ =
+            elaboration.scopeOf(elaboration.functionAt(index).instance);
+        uint sizeOfArray(Parameter)(in Parameter parameter) {
+            const isArray = !parameter.isRef
+                && elaboration.kindOf(parameter.type)
+                    == TypeTable.Kind.staticArray;
+            return isArray
+                ? cast(uint) factsOf(elaboration, scope_, parameter.type).size
+                : 0;
+        }
+        return GuardedFunction.Facts(
+            guards,
+            index.value,
+            canHoldAddress(elaboration, type),
+            parameters.map!(parameter => parameter.isRef).array,
+            parameters.map!(parameter => sizeOfArray(parameter)).array,
+        );
+    }
+
+    package(snakebite.frontends) Run newRun(
+        ref Elaboration!Compilation elaboration,
+    ) {
+        if (_host.functionFor is null)
+            _host = hostOf(elaboration);
+        return Run(&_host, *_runner);
+    }
+
+    // Executes the code of `writer`, which is that of an expression with a
+    // value of `type`, in `run`. The value goes to `result`. False when D
+    // refuses it.
+    package(snakebite.frontends) bool execute(
+        ref Elaboration!Compilation elaboration,
+        ref Run run,
+        ref CodeWriter writer,
+        in Type type,
+        scope void[] result,
+    ) {
+        import snakebite.frontends.rules.layouts: factsOf;
+
+        Function code;
+        const guards = writer.completeInto(
+            &code,
+            factsOf(elaboration, elaboration.running.scope_, type),
+            _program.signatureOf(/*parameters*/ null),
+            HostCallLayout.init,
+            *_runner,
+            _functionArrays,
+        );
+        // `auto`: the run changes it.
+        auto guarded = GuardedFunction(
+            code,
+            factsForRun(elaboration, FunctionIndex.init, guards, type),
+            &_host,
+        );
+        return run.execute(guarded, result);
+    }
+
+    // What a run asks this compile for.
+    private GuardedHost hostOf(ref Elaboration!Compilation elaboration)
+        return
+    {
+        import snakebite.frontends.rules.evaluation:
+            areIdentical, eachPointer, guardedFunction, stopAt, stopIn,
+            StoppedOperation;
+
+        // `auto`: the rules change it.
+        auto rules = &elaboration;
+        Scope scopeOf(in uint key) {
+            const index = FunctionIndex(key);
+            return index.isNone
+                ? rules.running.scope_
+                : rules.scopeOf(rules.functionAt(index).instance);
+        }
+        GuardedHost host;
+        host.functionFor = (in uint callee) =>
+            guardedFunction(*rules, FunctionIndex(callee));
+        host.stopAt = (in uint key, in uint node, in ubyte operation) {
+            scopeOf(key).stopAt(
+                NodeIndex(node),
+                cast(StoppedOperation) operation,
+            );
+        };
+        host.stop = (in uint key, in string construct) =>
+            stopIn(*rules, FunctionIndex(key), construct);
+        host.eachPointer = (
+            in uint key,
+            ref const Run run,
+            const(ubyte)* value,
+            scope GuardedHost.PointerVisitor visit,
+        ) {
+            const index = FunctionIndex(key);
+            const type = index.isNone
+                ? rules.running.type
+                : rules.functionAt(index).returnType;
+            eachPointer(
+                *rules,
+                run,
+                scopeOf(key),
+                type,
+                value,
+                /*isElement*/ false,
+                visit,
+            );
+        };
+        host.areIdentical = (
+            in uint key,
+            in uint type,
+            const(ubyte)* left,
+            const(ubyte)* right,
+        ) => areIdentical(
+            *rules,
+            scopeOf(key),
+            type,
+            left,
+            right,
+        );
+        return host;
     }
 
     // The name of the function. It is a copy: the storage of the identifiers
@@ -260,7 +450,9 @@ private struct Compilation {
         const instance = elaboration.instance(function_.instance);
         const syntax = modules.syntaxOf(instance.module_);
         const name = syntax.template_(instance.template_).name;
-        const spelling = modules.spellingOf(syntax.identifierOf(name));
+        const spelling = name.isNone
+            ? "function literal"
+            : modules.spellingOf(syntax.identifierOf(name));
         return _functionNames.keep(spelling).assumeUnique;
     }
 

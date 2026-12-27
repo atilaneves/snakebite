@@ -271,35 +271,41 @@ private Meaning valueAt(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.arrays: IsInitial, valueFor;
-    import snakebite.frontends.rules.checking: checkingOf, ofValue;
+    import snakebite.frontends.rules.checking:
+        checkingOf, convertedMeaning, ofValue;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
     const value = valueFor(reading, node, type, IsInitial.yes);
     if (reading.isInvalid)
         return Meaning.invalid;
-    return value.isConstant
-        ? ofValue(elaboration, value)
-        : withNoValue(elaboration, scope_, node);
+    if (value.isConstant)
+        return ofValue(elaboration, value);
+    const result = valueOfRun(elaboration, scope_, node, type);
+    return result.isValid
+        ? convertedMeaning(elaboration, scope_, result, type, node)
+        : Meaning.invalid;
 }
 
 
-// The meaning of the expression at `node`, which is valid and no constant, as
-// the value of a variable: the program is not valid, or the compile stops.
-private Meaning withNoValue(Lookup)(
+// The value of the expression at `node`, which is valid and no constant, for a
+// variable of `type`.
+private Meaning valueOfRun(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in Type type,
 ) {
-    import snakebite.frontends.rules.checking: stopAtRuntime;
     import snakebite.frontends.rules.compiletime: oneMeaningOf;
+    import snakebite.frontends.rules.evaluation: evaluated;
+    import std.typecons: Nullable;
 
     const kind = scope_.node(node).kind;
     const isName = kind == Node.Kind.slot || kind == Node.Kind.name;
     // Another variable, which can change, has no value now.
     if (isName && !oneMeaningOf(elaboration, scope_, node).isValid)
         return Meaning.invalid;
-    stopAtRuntime(scope_, node);
+    return evaluated(elaboration, scope_, node, Nullable!Type(type));
 }
 
 
@@ -383,6 +389,7 @@ package Value storedVariable(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.value: Access;
     import snakebite.native.value: TypeFacts;
@@ -395,6 +402,7 @@ package Value storedVariable(Reading)(
         Value.ofStorage(CodeWriter.placeBehind(place), variable.type);
     value.access = Access.behindPointer;
     checkRunnable(reading, value, node);
+    stopNext(reading, node, StoppedOperation.moduleVariable);
     static if (Reading.hasCode) {
         if (!demandAddress(*reading.elaboration, index))
             return reading.invalid;
@@ -502,6 +510,7 @@ private bool writeInitialOf(Lookup)(
     in VariableIndex index,
     scope ubyte[] bytes,
 ) {
+    import snakebite.frontends.rules.images: placeInData, writeToData;
     import snakebite.frontends.rules.initials: writeInitial;
 
     const variable = elaboration.variableAt(index);
@@ -510,11 +519,13 @@ private bool writeInitialOf(Lookup)(
         return true;
     const scope_ = elaboration.scopeOf(variable);
     if (variable.initial.isValue) {
-        writeMeaning(elaboration, scope_, variable.initial, bytes);
+        const value = elaboration.valueOf(variable.initial);
+        writeToData(elaboration, scope_, value, bytes);
         return true;
     }
     if (!hasInitializer(elaboration, variable)) {
         writeInitial(elaboration, scope_, variable.type, bytes);
+        placeInData(elaboration, scope_, variable.type, bytes);
         return true;
     }
     // `auto`: the rules change it.
@@ -528,20 +539,6 @@ private bool writeInitialOf(Lookup)(
         IsPart.no,
         bytes,
     );
-}
-
-
-private void writeMeaning(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in Meaning meaning,
-    scope ubyte[] bytes,
-) {
-    import snakebite.frontends.rules.initials: writeConstant;
-    import snakebite.frontends.rules.checking: valueOfTyped;
-
-    const value = valueOfTyped(elaboration.valueOf(meaning));
-    writeConstant(elaboration, scope_, value, bytes);
 }
 
 
@@ -563,6 +560,8 @@ private bool writeValue(Lookup)(
     in IsPart isPart,
     scope ubyte[] bytes,
 ) {
+    import snakebite.frontends.rules.images: writeToData;
+
     const isArrayLiteral =
         scope_.node(node).kind == Node.Kind.arrayLiteral;
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
@@ -597,7 +596,7 @@ private bool writeValue(Lookup)(
     }
     const meaning = valueAt(elaboration, scope_, node, type);
     if (meaning.isValue)
-        writeMeaning(elaboration, scope_, meaning, bytes);
+        writeToData(elaboration, scope_, elaboration.valueOf(meaning), bytes);
     return meaning.isValid;
 }
 
@@ -612,6 +611,7 @@ private bool writeArray(Lookup)(
     scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.aggregates: hasDefault;
+    import snakebite.frontends.rules.images: placeInData;
     import snakebite.frontends.rules.initials: writeInitial;
     import snakebite.frontends.rules.layouts: factsOf;
     import std.range: walkLength;
@@ -634,13 +634,12 @@ private bool writeArray(Lookup)(
             bytes[0 .. end],
         ))
         return false;
-    foreach (i; numElements .. length)
-        writeInitial(
-            elaboration,
-            scope_,
-            element,
-            bytes[i * size .. (i + 1) * size],
-        );
+    foreach (i; numElements .. length) {
+        // `auto`: it gets the value.
+        auto own = bytes[i * size .. (i + 1) * size];
+        writeInitial(elaboration, scope_, element, own);
+        placeInData(elaboration, scope_, element, own);
+    }
     return true;
 }
 
@@ -654,7 +653,8 @@ private bool writeSlice(Lookup)(
     in IsPart isPart,
     scope ubyte[] bytes,
 ) {
-    import snakebite.frontends.rules.initials: wordAt, writeWord;
+    import snakebite.frontends.rules.images: wordAt;
+    import snakebite.frontends.rules.initials: writeWord;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.native.value:
         arrayLengthOffset, arrayPointerOffset, TypeFacts;
@@ -731,19 +731,26 @@ private bool fillArray(Lookup)(
     scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.arrays: filledElement, IsInitial;
-    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.checking:
+        checkingOf, stopAtRuntime, valueOfTyped;
     import snakebite.frontends.rules.expressions:
         anyOperand, implicitlyConverted;
-    import snakebite.frontends.rules.initials: writeConstant;
+    import snakebite.frontends.rules.images: writeToData;
     import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.meanings: TypedValue;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
-    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    // `auto`: a run can give it.
+    auto value = reading.readFolded(node, () => anyOperand(reading, node));
     if (reading.isInvalid)
         return false;
-    if (!value.isConstant)
-        return withNoValue(elaboration, scope_, node).isValid;
+    if (!value.isConstant) {
+        const result = valueOfRun(elaboration, scope_, node, type);
+        if (!result.isValid)
+            return false;
+        value = valueOfTyped(elaboration.valueOf(result));
+    }
     const element = filledElement(reading, value, type, IsInitial.yes, node);
     if (isPart && !element.isNull)
         scope_.notImplemented(
@@ -755,11 +762,12 @@ private bool fillArray(Lookup)(
     if (reading.isInvalid)
         return false;
     if (!converted.isConstant)
-        return withNoValue(elaboration, scope_, node).isValid;
+        stopAtRuntime(scope_, node);
+    const constant = TypedValue(converted.type, converted.constant);
     const size = factsOf(elaboration, scope_, target).size;
     // `auto`: the loop makes it shorter.
     for (auto rest = bytes; rest.length != 0; rest = rest[size .. $])
-        writeConstant(elaboration, scope_, converted, rest[0 .. size]);
+        writeToData(elaboration, scope_, constant, rest[0 .. size]);
     return true;
 }
 
@@ -802,6 +810,7 @@ private bool writeStruct(Lookup)(
 ) {
     import snakebite.frontends.rules.aggregates:
         canBeAbsent, demandFields, hasDefault;
+    import snakebite.frontends.rules.images: placeInData;
     import snakebite.frontends.rules.initials: bytesOfField, writeField;
     import std.range: walkLength;
 
@@ -847,6 +856,12 @@ private bool writeStruct(Lookup)(
         if (!canBeAbsent(elaboration, type, index))
             return false;
         writeField(elaboration, scope_, type, index, bytes);
+        placeInData(
+            elaboration,
+            scope_,
+            elaboration.field(index).type,
+            bytesOfField(elaboration, scope_, index, bytes),
+        );
         if (isUnion)
             break;
     }
@@ -865,7 +880,8 @@ private bool writePointer(Lookup)(
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.expressions:
         anyOperand, implicitlyConverted;
-    import snakebite.frontends.rules.initials: addressInData, writeWord;
+    import snakebite.frontends.rules.images: addressInData;
+    import snakebite.frontends.rules.initials: writeWord;
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
@@ -878,7 +894,10 @@ private bool writePointer(Lookup)(
         == character.unqualified;
     if (!isSameCharacter)
         scope_.notImplemented(node, "a string with other characters");
-    writeWord(addressInData(elaboration, value.text, character), bytes);
+    writeWord(
+        addressInData(elaboration, scope_, value.text, character),
+        bytes,
+    );
     return true;
 }
 

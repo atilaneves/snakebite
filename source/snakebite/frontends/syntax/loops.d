@@ -6,16 +6,22 @@ private:
 
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
-import snakebite.frontends.syntax.representation: Node;
+import snakebite.frontends.syntax.representation: ForeachUse, Node;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
 // `foreach (a, b; c) statement`, or a loop over `c .. d`, at the keyword.
-package void foreachStatement(ref Parser parser, in Node.Kind kind) @safe {
-    const loop = parser.open(kind);
+package void foreachStatement(ref Parser parser) @safe {
+    const loop = parser.open(Node.Kind.foreach_);
+    const isReverse = parser.token == Keyword.foreach_reverse_;
     const outer = parser.enterBlock;
     parser.advance;
     parser.expect(Token.Kind.parenOpen);
+    const form = parser.nextNode;
+    parser.add(
+        Node.ofForeach(ForeachUse.init, /*slotsEnd*/ 0),
+        parser.token.start,
+    );
     const first = loopVariable(parser);
     // `auto`: there can be one.
     auto second = LoopVariable.init;
@@ -42,6 +48,12 @@ package void foreachStatement(ref Parser parser, in Node.Kind kind) @safe {
     if (!second.node.isNone)
         declare(parser, second);
     parser.bodyOfLoop;
+    const use =
+        ForeachUse(hasIndex: !second.node.isNone, isReverse: isReverse);
+    parser.setNode(
+        form,
+        Node.ofForeach(use, parser.templatePosition.numSlots),
+    );
     parser.leaveBlock(outer);
     parser.close(loop);
 }
