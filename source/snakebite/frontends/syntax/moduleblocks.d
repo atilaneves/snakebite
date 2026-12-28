@@ -9,7 +9,8 @@ private:
 import snakebite.frontends.syntax.mixins: startWaiting;
 import snakebite.frontends.syntax.numbers: ConditionIndex, NameIndex;
 import snakebite.frontends.syntax.parser: Parser;
-import snakebite.frontends.syntax.representation: Condition, Node, Template;
+import snakebite.frontends.syntax.representation:
+    Condition, Node, Representation, Template;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.versions: Versions;
@@ -64,7 +65,7 @@ package void moduleStaticIf(ref Parser parser) @safe {
     if (!hasElse)
         parser.absent;
     parser.close(staticIf);
-    startWaiting(parser, /*isMixin*/ false);
+    startWaiting(parser, Representation.Waiting.staticIf);
 }
 
 
@@ -173,5 +174,5 @@ package void moduleStaticForeach(ref Parser parser) @safe {
     parser.add(Node.ofRecord(template_), parser.token.start);
     blockOf!staticForeach(parser, template_);
     parser.close(mixin_);
-    startWaiting(parser, /*isMixin*/ false);
+    startWaiting(parser, Representation.Waiting.staticForeach);
 }

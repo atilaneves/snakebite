@@ -2113,9 +2113,8 @@ package(snakebite.frontends) struct Representation {
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
     // How many parts of the module can declare names and still wait: the rules
-    // did not come to them. The first number is that of the mixins.
-    private uint _numWaitingMixins;
-    private uint _numWaitingBlocks;
+    // did not come to them.
+    private uint[Waiting.max + 1] _numWaiting;
 
     // The representation of `source`, with nothing read. `versions` are the
     // version identifiers of the compile.
@@ -2126,32 +2125,53 @@ package(snakebite.frontends) struct Representation {
         _versions = versions;
     }
 
-    // A mixin of the module, or a block of it such as a `static if`, waits for
-    // the rules.
-    package(snakebite.frontends) void startWaiting(in bool isMixin)
+    // A part of the module that can declare names.
+    package(snakebite.frontends) enum Waiting : ubyte {
+        mixin_,
+        staticIf,
+        staticForeach,
+    }
+
+    // A part of the module waits for the rules.
+    package(snakebite.frontends) void startWaiting(in Waiting part)
         @safe @nogc nothrow pure
     {
-        ++(isMixin ? _numWaitingMixins : _numWaitingBlocks);
+        ++_numWaiting[part];
     }
 
     // The rules came to one.
-    package(snakebite.frontends) void endWaiting(in bool isMixin)
+    package(snakebite.frontends) void endWaiting(in Waiting part)
         @safe @nogc nothrow pure
     {
-        --(isMixin ? _numWaitingMixins : _numWaitingBlocks);
+        --_numWaiting[part];
     }
 
     // Whether a part of the module that can declare names waits.
     package(snakebite.frontends) bool isWaiting() const
         @safe @nogc nothrow pure
     {
-        return _numWaitingMixins != 0 || _numWaitingBlocks != 0;
+        return _numWaiting != _numWaiting.init;
     }
 
     package(snakebite.frontends) bool hasWaitingMixin() const
         @safe @nogc nothrow pure
     {
-        return _numWaitingMixins != 0;
+        return _numWaiting[Waiting.mixin_] != 0;
+    }
+
+    // Whether a part of the module that waits can give it names for other
+    // modules that nothing here has.
+    package(snakebite.frontends) bool canGetHiddenNames() const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: any;
+
+        return hasWaitingMixin || _numWaiting[Waiting.staticForeach] != 0
+            || (_numWaiting[Waiting.staticIf] != 0 && _imports.items
+                .any!(import_ => import_.isOpen && import_.isPublic
+                    && !import_.isLocal && !import_.condition.isNone
+                    && _conditions[import_.condition].state
+                        == Condition.State.waiting));
     }
 
     // Adds the text of the mixin at the node `place`. Returns its first byte.

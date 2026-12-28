@@ -8,7 +8,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    Block, Extent, FunctionAttributes, Node, Template;
+    Block, Extent, FunctionAttributes, Node, Representation, Template;
 import snakebite.frontends.syntax.templates: newSlot;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
@@ -55,7 +55,7 @@ package bool readsMixedText(ref Parser parser) @safe {
     parser.close(mixin_);
     checkAttributes(parser);
     if (!parser.isInTemplate) {
-        startWaiting(parser, /*isMixin*/ true);
+        startWaiting(parser, Representation.Waiting.mixin_);
         if (!parser.outerVisibility.isNull)
             parser.setMixedVisibility(mixin_, parser.outerVisibility.get);
         return true;
@@ -79,9 +79,12 @@ private void checkAttributes(ref Parser parser) @safe {
 
 // The module has a mixin, or a block, that can declare names. The one in a
 // branch of a condition waits only when the rules come to the branch.
-package void startWaiting(ref Parser parser, in bool isMixin) @safe {
+package void startWaiting(
+    ref Parser parser,
+    in Representation.Waiting part,
+) @safe {
     if (parser.moduleCondition.isNone && !parser.isDiscarded)
-        parser.syntax.startWaiting(isMixin);
+        parser.syntax.startWaiting(part);
 }
 
 
@@ -118,7 +121,7 @@ package NameIndex templateMixin(ref Parser parser) @safe {
         return name;
     checkAttributes(parser);
     if (!parser.isInTemplate) {
-        startWaiting(parser, /*isMixin*/ true);
+        startWaiting(parser, Representation.Waiting.mixin_);
         return name;
     }
     // For D, the name is that of the mixin in the arguments too.
@@ -203,7 +206,7 @@ private MixedText declarationsOf(ref Parser parser, in TemplateIndex around)
 
     if (around.isNone) {
         const first = parser.nextNode;
-        parser.syntax.endWaiting(/*isMixin*/ true);
+        parser.syntax.endWaiting(Representation.Waiting.mixin_);
         parser.declarationsOfModule;
         return MixedText(first);
     }

@@ -190,9 +190,14 @@ package Meaning constantMeaning(Lookup)(
     const type = typeAt(elaboration, scope_, typeNode);
     if (type.isNull || elaboration.hasInout(type.get))
         return Meaning.invalid;
-    return scope_.isAbsent(valueNode)
-        ? firstOfType(elaboration, type.get)
-        : convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+    if (scope_.isAbsent(valueNode))
+        return firstOfType(elaboration, type.get);
+    // dmd reads the value of a constant of an aggregate after its declarations,
+    // or when something asks for it.
+    const isOfAggregate = !scope_.instance.isNone
+        && elaboration.templateOf(scope_.instance).hasMembers;
+    const later = elaboration.readLater(/*isLater*/ isOfAggregate);
+    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
 }
 
 
@@ -716,7 +721,8 @@ package Meaning demandMember(Lookup)(
     in MemberSlot slot,
 ) {
     import snakebite.frontends.rules.aggregates:
-        aggregateOfMembers, readDeclarations, readFields;
+        Aggregate, aggregateOfMembers, demandFields, readDeclarations,
+        readFields;
 
     const node = memberAt(elaboration, scope_, slot);
     if (!node.isNone) {
@@ -728,10 +734,27 @@ package Meaning demandMember(Lookup)(
     // It can be in a `static if`.
     if (aggregate.isNull)
         return Meaning.unset;
-    readFields(elaboration, aggregate.get);
+    const fields = readFields(elaboration, aggregate.get);
+    if (fields == Aggregate.State.inProgress
+            && isField(elaboration, scope_, slot))
+        demandFields(elaboration, aggregate.get);
     if (elaboration.meaningIn(scope_, slot) == Meaning.unset)
         readDeclarations(elaboration, aggregate.get);
     return elaboration.meaningIn(scope_, slot);
+}
+
+
+// Whether a field in the block of the instance of `scope_` has `slot`.
+private bool isField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in MemberSlot slot,
+) {
+    import std.algorithm.searching: any;
+
+    const template_ = elaboration.instance(scope_.instance).template_;
+    return scope_.tree(scope_.bodyOf(template_))
+        .any!(item => item.kind == Node.Kind.field && item.memberSlot == slot);
 }
 
 

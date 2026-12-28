@@ -13,8 +13,8 @@ import snakebite.frontends.syntax.numbers:
     TemplateIndex;
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation:
-    Children, Condition, Declaration, Extent, Node, StaticIfParts, Template,
-    TemplateParts;
+    Children, Condition, Declaration, Extent, Node, Representation,
+    StaticIfParts, Template, TemplateParts;
 
 
 // The position after each byte of the text of a module.
@@ -376,6 +376,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
     ref Declarations declarations,
 ) {
     import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.rules.mixins: waitingPartAt;
     import std.algorithm.iteration: filter;
 
     const parts = scope_.parts!StaticIfParts(node);
@@ -385,13 +386,19 @@ private bool isValidStaticIf(Declarations, Lookup)(
     const first = scope_.conditionAt(node);
     const taken = truth.get ? first : ConditionIndex(first.value + 1);
     elaboration.decide(scope_.module_, first, truth.get);
-    elaboration.endWaiting(scope_.module_, /*isMixin*/ false);
+    elaboration.endWaiting(
+        scope_.module_,
+        Representation.Waiting.staticIf,
+    );
     const branch = truth.get ? parts.body_ : parts.else_;
     if (scope_.isAbsent(branch))
         return true;
     foreach (inner; scope_.children(branch))
         if (scope_.node(inner).addsNames)
-            elaboration.startWaiting(scope_.module_, isMixin(scope_, inner));
+            elaboration.startWaiting(
+                scope_.module_,
+                waitingPartAt(scope_, inner),
+            );
     // `auto`: a range.
     auto imports = scope_.importIndices
         .filter!(index => scope_.import_(index).condition == taken);
@@ -408,14 +415,6 @@ private bool isValidStaticIf(Declarations, Lookup)(
             scope_.children(branch),
             declarations,
         );
-}
-
-
-// Whether the node at `node`, which adds names to the module, is a mixin.
-private bool isMixin(in Scope scope_, in NodeIndex node) @safe {
-    return scope_.node(node).kind == Node.Kind.templateMixin
-        || (scope_.node(node).kind == Node.Kind.expansion
-            && !isOfTemplate(scope_, node));
 }
 
 
@@ -672,6 +671,7 @@ private bool hasConflict(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
+    import snakebite.frontends.rules.analysisorder: NameUse;
     import snakebite.frontends.rules.importedmodules: OnlyPublic;
     import snakebite.frontends.rules.names: isActive, startsImport;
 
@@ -687,8 +687,13 @@ private bool hasConflict(Lookup)(
         const identifier = scope_.identifierOf(declaration.name);
         const isObject = !isRenaming
             && identifier == Identifiers.WellKnown.object_;
-        const isOfImport =
-            startsImport(elaboration, scope_, identifier, OnlyPublic.no);
+        const isOfImport = startsImport(
+            elaboration,
+            scope_,
+            identifier,
+            OnlyPublic.no,
+            NameUse(scope_.module_, declaration.start),
+        );
         if (isSecond || isObject || isOfImport)
             return true;
     }

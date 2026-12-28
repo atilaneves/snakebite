@@ -4,6 +4,7 @@ module snakebite.frontends.rules.importedmodules;
 private:
 
 
+import snakebite.frontends.rules.analysisorder: NameUse;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.modulepaths: ModulePath;
@@ -11,6 +12,7 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, Number;
 import snakebite.frontends.syntax.numbertable: NumberTable;
+import snakebite.frontends.syntax.representation: Import;
 
 
 package(snakebite.frontends) enum OnlyPublic : bool {
@@ -35,10 +37,11 @@ package struct ImportedModules {
     private State _state;
     private Column!(ModuleIndex, Place) _modules;
     private NumberTable!(ModuleIndex, Place) _placeOf;
-    // The modules before this place are there whatever the conditions of the
-    // `static if` around some imports are.
+    // The modules before this place are there whatever the `static if` and the
+    // mixins with other imports give.
     private Place _firstConditional;
-    // The modules that have an import in a `static if` that counts here.
+    // The modules that have an import in a `static if` or in a mixin that
+    // counts here.
     private Column!ModuleIndex _withConditionalImport;
     // Whether one of the modules can declare names that nothing here has.
     package bool haveHiddenNames;
@@ -116,7 +119,14 @@ package ImportedModules* importedModulesOf(Lookup)(
 }
 
 
-// Adds the modules that the open imports in no `static if` name.
+// Whether dmd has `import_` only when it comes to a `static if` or a mixin.
+private bool isAdded(in Scope scope_, in Import import_) @safe {
+    return !import_.condition.isNone || scope_.source.isMixed(import_.start);
+}
+
+
+// Adds the modules that the open imports in no `static if` and in no mixin
+// name.
 private void addImports(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -129,7 +139,7 @@ private void addImports(Lookup)(
         const import_ = scope_.import_(index);
         if (import_.isLocal || (onlyPublic && !import_.isPublic))
             continue;
-        if (!import_.condition.isNone)
+        if (isAdded(scope_, import_))
             hasConditional = true;
         else if (import_.isOpen)
             modules.add(elaboration.importedModule(scope_.module_, index));
@@ -152,7 +162,7 @@ private void addConditionalImports(Lookup)(
     const firstNew = modules._modules.length;
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
-        const counts = !import_.condition.isNone && import_.isOpen
+        const counts = isAdded(scope_, import_) && import_.isOpen
             && !import_.isLocal && (!onlyPublic || import_.isPublic);
         if (counts && isActive(elaboration, scope_, import_.condition))
             modules.add(elaboration.importedModule(scope_.module_, index));
@@ -169,24 +179,32 @@ private void addConditionalImports(Lookup)(
 }
 
 
-// Stops when dmd can read a use of an imported name in the module `user` before
-// it reads the imports in a `static if`.
+// Stops when dmd can read `use`, that of an imported name for the module
+// `user`, before it reads the imports in a `static if` or in a mixin.
 package void checkConditionalImports(Lookup)(
     ref Elaboration!Lookup elaboration,
     ref const ImportedModules modules,
     in ModuleIndex user,
+    in NameUse use,
 ) {
-    import snakebite.frontends.rules.analysisorder: checkIsAnalysed;
+    import snakebite.frontends.rules.analysisorder:
+        checkIsAdded, checkIsReached;
+    import snakebite.frontends.rules.names: isActive;
 
     foreach (module_; modules._withConditionalImport.items) {
         const scope_ = elaboration.scopeOf(module_);
-        foreach (index; scope_.importIndices)
-            checkIsAnalysed(
+        foreach (index; scope_.importIndices) {
+            const import_ = scope_.import_(index);
+            checkIsAdded(
                 elaboration,
                 user,
-                module_,
-                scope_.import_(index).condition,
+                scope_,
+                import_.condition,
+                import_.start,
             );
+            if (isActive(elaboration, scope_, import_.condition))
+                checkIsReached(elaboration, scope_, use, import_.condition);
+        }
     }
 }
 
@@ -197,7 +215,7 @@ package struct Naming {
     // None when no module has the name.
     package ModuleIndex module_;
     package bool isMoreThanOne;
-    // Whether an import in a `static if` gives one of them.
+    // Whether an import in a `static if` or in a mixin gives one of them.
     package bool isConditional;
 }
 
@@ -248,6 +266,7 @@ package bool importsPath(Lookup)(
     in Scope scope_,
     in ModulePath path,
     in bool isPackage,
+    in NameUse use,
 ) {
     // `auto`: it gets the paths.
     auto modules = importedModulesOf(elaboration, scope_, OnlyPublic.no);
@@ -265,7 +284,7 @@ package bool importsPath(Lookup)(
     const known = isPackage ? &modules._packagePaths : &modules._modulePaths;
     if (known.find(path).isNone)
         return false;
-    checkConditionalImports(elaboration, *modules, scope_.module_);
+    checkConditionalImports(elaboration, *modules, scope_.module_, use);
     return true;
 }
 

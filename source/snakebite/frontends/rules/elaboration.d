@@ -254,6 +254,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
     private AnalysisPlace _analysisPlace;
+    private uint _numOrderedUses;
+    private uint _numHiddenImports;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
@@ -957,11 +959,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // Until the result goes, the rules read something that D reads after the
-    // declarations around it, such as the body of a function.
-    package auto readLater() return @safe @nogc nothrow pure {
+    // declarations around it, such as the body of a function. Nothing changes
+    // when `isLater` is false.
+    package auto readLater(in bool isLater = true)
+        return @safe @nogc nothrow pure
+    {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
-        return _numBlocksOutside.setUntilEnd(_openBlocks.length);
+        return _numBlocksOutside
+            .setUntilEnd(isLater ? _openBlocks.length : _numBlocksOutside);
     }
 
     // The rules came to the declaration at `node` of the innermost open block.
@@ -1089,12 +1095,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The parts of a module that can declare names and that the rules did not
     // come to: see `Representation.startWaiting`.
 
-    package void startWaiting(in ModuleIndex module_, in bool isMixin) {
-        _lookup.syntaxOf(module_).startWaiting(isMixin);
+    package void startWaiting(
+        in ModuleIndex module_,
+        in Representation.Waiting part,
+    ) {
+        _lookup.syntaxOf(module_).startWaiting(part);
     }
 
-    package void endWaiting(in ModuleIndex module_, in bool isMixin) {
-        _lookup.syntaxOf(module_).endWaiting(isMixin);
+    package void endWaiting(
+        in ModuleIndex module_,
+        in Representation.Waiting part,
+    ) {
+        _lookup.syntaxOf(module_).endWaiting(part);
     }
 
     // The condition of the `static if` whose first branch has the condition
@@ -1478,6 +1490,26 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         @safe @nogc nothrow pure
     {
         _analysisPlace = place;
+    }
+
+    // A use found a name whose meaning is not the same for each use of it: see
+    // `checkIsReached`.
+    package void noteOrderedUse() @safe @nogc nothrow pure {
+        ++_numOrderedUses;
+    }
+
+    package uint numOrderedUses() const @safe @nogc nothrow pure {
+        return _numOrderedUses;
+    }
+
+    // A lookup came to a name that an import binds in a module and that the
+    // module that asks does not see: see `checkIsHidden`.
+    package void noteHiddenImport() @safe @nogc nothrow pure {
+        ++_numHiddenImports;
+    }
+
+    package uint numHiddenImports() const @safe @nogc nothrow pure {
+        return _numHiddenImports;
     }
 
     // Records that the public imports of the module are being searched, or

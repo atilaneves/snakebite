@@ -232,10 +232,34 @@ private bool readInitial(Lookup)(
         scope_.notImplemented(variable.node, "a variable of this type");
     if (isInParts(elaboration, scope_, parts.initializer, variable.type))
         return true;
+    const later =
+        elaboration.readLater(isInitialReadLater(elaboration, variable));
     const meaning =
         valueAt(elaboration, scope_, parts.initializer, variable.type);
     elaboration.variableAt(index).initial = meaning;
     return meaning.isValid;
+}
+
+
+// Whether dmd reads the value of `variable` after the declarations around the
+// variable, or when something asks for it. It reads the value of a constant of
+// a module, and one that gives the variable its type, at the declaration.
+private bool isInitialReadLater(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+) {
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+
+    const scope_ = elaboration.scopeOf(variable);
+    const parts = scope_.parts!StaticVariableParts(variable.node);
+    if (scope_.isAbsent(parts.type))
+        return false;
+    if (scope_.instance.isNone)
+        return !(variable.type.qualifiers & fixed);
+    const around = &elaboration.templateOf(scope_.instance);
+    // The text of a function has no later names.
+    return around.hasMembers
+        || (!around.isFunction && !(variable.type.qualifiers & fixed));
 }
 
 
@@ -559,6 +583,8 @@ private bool writeInitialOf(Lookup)(
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
     const node = scope_.parts!StaticVariableParts(variable.node).initializer;
+    const later =
+        elaboration.readLater(isInitialReadLater(elaboration, variable));
     return writeValue(
         elaboration,
         scope_,

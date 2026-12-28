@@ -10017,6 +10017,129 @@ def test_edit_after_a_saved_check_is_as_with_dmd(
         assert not did_dmd_run
 
 
+# The declarations of the modules `ma` and `mb`. The program ends with the value
+# of `v`, which says if `aa` is there where the constant asks.
+@dataclass(frozen=True)
+class OrderCase:
+    ma: str
+    mb: str = ""
+    # Whether the modules are of the program, and not imported from elsewhere.
+    is_root: bool = False
+    # The fused frontend does not stop at the case.
+    is_exact: bool = False
+
+
+ASK = "enum v = is(typeof(aa)) ? 2 : 1;\n"
+ASK_IN_STATIC_IF = (
+    "static if (is(typeof(aa))) enum v = 2; else enum v = 1;\n"
+)
+
+# dmd evaluates each declaration of a module at its place in the text, or at the
+# first use before that. It adds what a `static if`, a mixin or a `static
+# foreach` declares only when it comes to that.
+ORDER_CASES = {
+    "later_static_if": OrderCase(
+        ASK_IN_STATIC_IF + "static if (true) enum aa = 1;\n"
+    ),
+    "earlier_static_if": OrderCase(
+        "static if (true) enum aa = 1;\n" + ASK_IN_STATIC_IF
+    ),
+    "same_static_if": OrderCase(
+        "static if (true) {\n" + ASK + "enum aa = 1;\n}\n", is_exact=True
+    ),
+    "static_if_that_is_not_taken": OrderCase(
+        ASK + "static if (false) enum aa = 1;\n", is_exact=True
+    ),
+    "later_declaration": OrderCase(ASK + "enum aa = 1;\n", is_exact=True),
+    "later_version": OrderCase(
+        ASK + "version (all) enum aa = 1;\n", is_exact=True
+    ),
+    "template_that_the_module_uses_before": OrderCase(
+        "enum has(T) = is(typeof(aa));\nalias early = has!int;\n"
+        "enum w = has!int;\nstatic if (true) enum aa = 1;\n"
+        "enum v = has!int ? 2 : 1;\n"
+    ),
+    "later_import_in_a_static_if": OrderCase(
+        ASK + "static if (true) import mb;\n", "enum aa = 1;\n"
+    ),
+    "name_that_a_later_static_if_hides": OrderCase(
+        "import mb;\nenum v = aa;\nstatic if (true) enum aa = 2;\n",
+        "enum aa = 1;\n",
+    ),
+    "import_after_the_use": OrderCase(
+        ASK + "import mb;\n", "static if (true) enum aa = 1;\n"
+    ),
+    "private_name_before_its_analysis": OrderCase(
+        ASK + "import mb;\n", "private int aa;\n"
+    ),
+    "private_import_before_its_analysis": OrderCase(
+        ASK + "import mb;\n", "import mc : aa;\n"
+    ),
+    "private_name": OrderCase("import mb;\n" + ASK, "private int aa;\n"),
+    "cycle": OrderCase(
+        "import mb;\npublic import mb : v;\nstatic if (true) enum aa = 1;\n",
+        "import ma;\n" + ASK,
+    ),
+    "mixin_of_a_module_that_a_later_import_names": OrderCase(
+        ASK + "import mb;\n", 'mixin("enum aa = 1;");\n', is_root=True
+    ),
+    "static_foreach_in_a_cycle": OrderCase(
+        "static foreach (i; 0 .. 1) enum aa = 1;\npublic import mb;\n",
+        "import ma;\n" + ASK,
+        is_root=True,
+    ),
+    "import_in_a_static_if_in_a_cycle": OrderCase(
+        "static if (true) public import mc;\npublic import mb;\n",
+        "import ma;\n" + ASK,
+        is_root=True,
+    ),
+    "typed_constant_of_a_struct": OrderCase(
+        "struct S(T) {\nenum int v = is(typeof(aa)) ? 2 : 1;\n"
+        "static if (true) enum aa = 1;\n}\nenum v = S!int.v;\n",
+        is_root=True,
+    ),
+    "constant_of_a_struct_before_a_field": OrderCase(
+        "struct S {\nenum v = __traits(compiles, aa) ? 2 : 1;\n"
+        "static if (true) int aa;\n}\nenum v = S.v;\n",
+        is_root=True,
+    ),
+    "static_if_after_a_field_of_a_static_if": OrderCase(
+        "struct S {\nstatic if (true) int aa;\n"
+        "static if (__traits(compiles, aa)) enum v = 2; else enum v = 1;\n}\n"
+        "enum v = S.v;\n",
+        is_root=True,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ORDER_CASES)
+def test_constant_sees_the_declarations_that_dmd_has(
+    tmp_path: Path, name: str
+) -> None:
+    case = ORDER_CASES[name]
+    directory = tmp_path / ("app" if case.is_root else "lib")
+    write(directory / "ma.d", "module ma;\n" + case.ma)
+    write(directory / "mb.d", "module mb;\n" + case.mb)
+    write(directory / "mc.d", "module mc;\nenum aa = 1;\n")
+    write(
+        tmp_path / "app" / "app.d",
+        "module app;\nimport ma;\nint main() { return v; }\n",
+    )
+
+    def run(frontend: str) -> subprocess.CompletedProcess[str]:
+        return run_sb(
+            f"--frontend={frontend}", "-I", "lib", "app", cwd=tmp_path
+        )
+
+    dmd = run("dmd")
+    fused = run("fused")
+
+    assert dmd.returncode in (1, 2), output(dmd)
+    if case.is_exact or NOT_IMPLEMENTED not in output(fused):
+        assert fused.returncode == dmd.returncode, output(fused)
+        assert guest_lines(fused) == guest_lines(dmd)
+
+
 # dmd counts some names while it parses, first those of the root modules. So each
 # of these changes the name of the class in the imported module, also when
 # nothing uses the function that has it.

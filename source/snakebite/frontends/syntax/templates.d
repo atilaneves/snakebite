@@ -154,15 +154,16 @@ private Node boundUse(
     const slot = parser.ownSlotOf(identifier);
     if (slot.isNone)
         return use;
-    if (use.kind == Node.Kind.name && !canRepeat)
-        return useOf(SlotUse(depth, slot), use.name);
     // D may not have the declaration in a `static if` yet when it reads the
     // use, and only the rules know.
     const name = parser.templateNameOf(identifier).get;
+    const isAfter = name.isDeclaredAfter(parser.syntax.positionOf(node));
+    // The rules know the fields before they read anything else.
+    const canBeField = name.isAhead && isAfter;
+    if (use.kind == Node.Kind.name && !canRepeat && !canBeField)
+        return useOf(SlotUse(depth, slot), use.name);
     const isAhead = name.kind == TemplateName.Kind.conditional
-        && !parser.templatePosition.isFunction
-        && (name.isAhead
-            || name.isDeclaredAfter(parser.syntax.positionOf(node)));
+        && !parser.templatePosition.isFunction && (name.isAhead || isAfter);
     return isAhead
         ? Node.ofLateName(use.name)
         : useOf(SlotUse(depth, slot), use.name);

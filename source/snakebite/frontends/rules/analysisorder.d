@@ -4,9 +4,11 @@ module snakebite.frontends.rules.analysisorder;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, ImportIndex, ModuleIndex;
+    ConditionIndex, DeclarationIndex, ImportIndex, ModuleIndex;
+import snakebite.frontends.syntax.representation: Declaration;
+import std.algorithm.searching: any;
 
 
 // Where the check of the declarations of the program is. dmd analyses a module
@@ -64,7 +66,6 @@ private bool isImportedAt(Lookup)(
     in ModuleIndex from,
 ) {
     import snakebite.frontends.rules.names: isActive;
-    import std.algorithm.searching: any;
 
     const scope_ = elaboration.scopeOf(place.module_);
     bool isAfter(in ImportIndex index) {
@@ -94,10 +95,10 @@ private bool isImportedAt(Lookup)(
 
 
 // Whether the module `from`, which can be none, is `wanted` or imports it. An
-// import in a `static if` does not count, and no import of a module that
-// imports `current`: dmd is in `current`, and can be in such a module too. This
-// gives a stop and no wrong answer. `searched` has the modules that need no
-// other search.
+// import in a `static if` or in a mixin does not count, and no import of a
+// module that imports `current`: dmd is in `current`, and can be in such a
+// module too. This gives a stop and no wrong answer. `searched` has the modules
+// that need no other search.
 private bool leadsTo(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex from,
@@ -115,7 +116,9 @@ private bool leadsTo(Lookup)(
     const scope_ = elaboration.scopeOf(from);
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
-        if (import_.isLocal || !import_.condition.isNone)
+        const isAdded = !import_.condition.isNone
+            || scope_.source.isMixed(import_.start);
+        if (import_.isLocal || isAdded)
             continue;
         const path = elaboration.pathOf(from, index);
         const imported = elaboration.loadedModule(path);
@@ -126,21 +129,131 @@ private bool leadsTo(Lookup)(
 }
 
 
-// As `checkIsAnalysed`, for something in the `static if` with the condition
-// `condition`, which can be none.
-package void checkIsAnalysed(Lookup)(
+// As `checkIsAnalysed`, for something at the byte `position` that the module of
+// `from` can get from the `static if` with the condition `condition`, which can
+// be none, or from a mixin. dmd has anything else before it analyses the
+// module.
+pragma(inline, true)
+package void checkIsAdded(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex user,
-    in ModuleIndex from,
+    in Scope from,
     in ConditionIndex condition,
+    in uint position,
 ) {
     if (!condition.isNone)
         checkIsAnalysed(
             elaboration,
             user,
-            from,
-            elaboration.scopeOf(from).condition(condition).start,
+            from.module_,
+            from.condition(condition).start,
         );
+    // The rules read no mixin of another module.
+    if (elaboration.isRoot(from.module_) && from.source.isMixed(position))
+        checkIsAnalysed(elaboration, user, from.module_, position);
+}
+
+
+// The text that uses a name.
+package struct NameUse {
+    package ModuleIndex module_;
+    // The byte of the text of the module.
+    package uint position;
+}
+
+
+// Stops when dmd can read `use`, which finds something in the branch of
+// `condition`, before it comes to the `static if`: dmd does not have what is in
+// the branch then. The module of `scope_` has the branch. `condition` can be
+// none.
+//
+// This is for a module that is not of the program. dmd reads each declaration
+// of it at its place in the text, or at the first use before that, which the
+// text of each module of the compile can have. The rules read only what
+// something needs, so they do not know the place.
+package void checkIsReached(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameUse use,
+    in ConditionIndex condition,
+) {
+    if (condition.isNone || elaboration.isRoot(scope_.module_)
+            || elaboration.isRoot(use.module_))
+        return;
+    elaboration.noteOrderedUse;
+    const start = scope_.condition(condition).start;
+    // Nothing can use a declaration in a `static if` before dmd comes to that.
+    const isLater = use.module_ == scope_.module_
+        && isInStaticIfFrom(scope_, use.position, start);
+    if (!isLater)
+        elaboration.scopeOf(use.module_).notImplementedAt(
+            use.position,
+            "a use in an imported module of a name that a `static if` declares",
+        );
+}
+
+
+// Stops when dmd can read `use` before it analyses `declaration` of the module
+// of `scope_`, which the module that asks does not see: dmd sees it before
+// that. This is for a module that is not of the program, as `checkIsReached`.
+// Many modules import a name that others have too, so such an import is only
+// noted: it matters when the lookup finds nothing else.
+package void checkIsHidden(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NameUse use,
+    in Declaration declaration,
+) {
+    const isOfProgram = elaboration.isRoot(scope_.module_)
+        || elaboration.isRoot(use.module_);
+    if (isOfProgram)
+        return;
+    if (declaration.import_.isNone)
+        stopAtHidden(elaboration, use);
+    elaboration.noteHiddenImport;
+}
+
+
+package noreturn stopAtHidden(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in NameUse use,
+) {
+    elaboration.scopeOf(use.module_).notImplementedAt(
+        use.position,
+        "a use in an imported module of a name that another module hides",
+    );
+}
+
+
+// Whether the byte `position` of the module is in a declaration in a `static
+// if` that starts at the byte `start` or after it.
+private bool isInStaticIfFrom(
+    in Scope scope_,
+    in uint position,
+    in uint start,
+) @safe {
+    const place = scope_.source.placeInFile(position);
+    // Not `auto`, which is `const` here: the last declaration and the last
+    // condition before the byte.
+    DeclarationIndex last;
+    foreach (index; scope_.declarationIndices) {
+        const declaration = scope_.declaration(index);
+        const isNearer = !declaration.isLocal && declaration.start <= place
+            && (last.isNone
+                || declaration.start >= scope_.declaration(last).start);
+        if (isNearer)
+            last = index;
+    }
+    if (last.isNone)
+        return false;
+    // The byte is in the condition, and not in the declaration before it.
+    const isInCondition = scope_.conditionIndices.any!((index) {
+        const other = scope_.condition(index).start;
+        return other <= place && other > scope_.declaration(last).start;
+    });
+    const around = scope_.declaration(last).condition;
+    return !isInCondition && !around.isNone
+        && scope_.condition(around).start >= start;
 }
 
 

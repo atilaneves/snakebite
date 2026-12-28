@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, ModuleIndex, NodeIndex, Number,
     TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Declaration, Extent, noEnd, Node, TemplateName;
+    BasicType, Declaration, Extent, noEnd, Node, Representation, TemplateName;
 import std.typecons: Nullable;
 
 
@@ -1120,14 +1120,26 @@ package bool declareTemplate(Lookup)(
     if (instance.isNone)
         return false;
     elaboration.addModuleMixin(instance);
-    elaboration.endWaiting(
-        scope_.module_,
-        /*isMixin*/ scope_.node(node).kind == Node.Kind.templateMixin,
-    );
+    elaboration.endWaiting(scope_.module_, waitingPartAt(scope_, node));
     const inProgress = elaboration.numModuleMixinsInProgress
         .setUntilEnd(elaboration.numModuleMixinsInProgress + 1);
     return hasOwnNames(elaboration, instance)
         && declareIn(elaboration, instance);
+}
+
+
+// What the node at `node`, which adds names to the module, is.
+package Representation.Waiting waitingPartAt(
+    in Scope scope_,
+    in NodeIndex node,
+) @safe {
+    with (Representation.Waiting) {
+        if (scope_.node(node).kind == Node.Kind.staticIf)
+            return staticIf;
+        const isLoop = scope_.node(node).kind == Node.Kind.expansion
+            && !blockAt(scope_, node).isNone;
+        return isLoop ? staticForeach : mixin_;
+    }
 }
 
 
