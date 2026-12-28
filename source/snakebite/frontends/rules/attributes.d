@@ -223,6 +223,7 @@ private bool holdNewArguments(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.requests: argumentMeaning;
     import snakebite.frontends.rules.traits: isRefusedName;
 
@@ -232,7 +233,9 @@ private bool holdNewArguments(Lookup)(
         if (!canRun && !isKnownWithNoRun(elaboration, scope_, argument))
             scope_.notImplemented(argument, inEnumMember);
         const first = elaboration.numHeld;
-        const arguments = argumentMeaning(elaboration, scope_, argument);
+        // A template argument can name an element. An attribute needs its value.
+        const named = argumentMeaning(elaboration, scope_, argument);
+        const arguments = withValue(elaboration, scope_, named, argument);
         // dmd accepts it only without parentheses around it.
         if (isRefusedName(elaboration, scope_, arguments, argument))
             scope_.notImplemented(
@@ -856,7 +859,7 @@ private Nullable!AttributeOwner ownerOf(Lookup)(
                 scope_.notImplemented(node, "the attributes of no declaration");
             return ownerOf(elaboration, scope_, node, items[0]);
         }
-        case value, runtime, runtimeOfEnum:
+        case value, runtime, runtimeSlice, runtimeOfEnum:
             scope_.notImplemented(node, ofValue);
         case module_:
             scope_.notImplemented(node, "the attributes of a module");

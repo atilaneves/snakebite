@@ -27,7 +27,7 @@ import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.structinfos: initialSymbol, isInitialSymbol;
 import snakebite.frontends.rules.typeids: typeidValue;
 import snakebite.frontends.rules.types: factsOf;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isArray, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, EnumTarget, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
@@ -434,9 +434,13 @@ private Value otherConverted(Reading)(
     const match = conversionOf(*elaboration, value.type, type);
     if (match != Match.none && from == TypeTable.Kind.enum_
             && value.type.unqualified != type.unqualified) {
-        const plain =
-            value.reinterpreted(elaboration.nextOf(value.type));
-        return implicitlyConverted(reading, plain, type, node);
+        const values = elaboration.nextOf(value.type);
+        const plain = value.reinterpreted(values);
+        const isSlice =
+            elaboration.kindOf(values) == TypeTable.Kind.dynamicArray;
+        // A string of an enum is no literal for D.
+        const converted = isSlice ? plain.withKeptType : plain;
+        return implicitlyConverted(reading, converted, type, node);
     }
     if (match == Match.none && value.isFloating && isPlainInteger(type)) {
         if (value.isConstant
@@ -789,10 +793,12 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return Value.init;
     // `cast()` takes each qualifier of the value itself away.
     if (!qualifiers.isNull)
-        type = reading.elaboration
-            .qualified(value.type.unqualified, qualifiers.get).nullable;
+        type = reading.elaboration.qualified(
+            value.type.unqualified,
+            castQualifiers(reading, value.type, qualifiers.get),
+        ).nullable;
     // `auto`: it gets what D knows of the expression.
-    auto result = castOf(reading, node, value, type.get);
+    auto result = castOf(reading, node, value, type.get, parts.operand);
     result.assignment = assignmentAfterCast(reading, value, type.get);
     return result;
 }
@@ -843,6 +849,7 @@ private Value castOf(Reading)(
     in NodeIndex node,
     in Value value,
     in Type type,
+    in NodeIndex operand,
 ) {
     import snakebite.frontends.rules.conversions: enumTargetAfterCast;
     import snakebite.frontends.rules.objects: classCast;
@@ -862,6 +869,7 @@ private Value castOf(Reading)(
         if (value.isInteger)
             same.conversions.enum_ = enumTargetAfterCast(value, type);
         same.type = type;
+        reading.fixedSlice.follow(operand, node);
         return same;
     }
     const from = reading.elaboration.kindOf(value.type);
@@ -882,7 +890,10 @@ private Value castOf(Reading)(
         return value.reinterpreted(type);
     }
     if (reading.elaboration.kindOf(type) == TypeTable.Kind.dynamicArray)
-        return castToSlice(reading, value, type, node);
+        return castToSlice(reading, value, type, operand, node);
+    if (from.isArray && reading.elaboration.kindOf(type)
+            == TypeTable.Kind.pointer)
+        return elementsAsPointer(reading, value, type, node);
     const basic = type.basicOfValues;
     if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
@@ -931,11 +942,54 @@ private void addPointerCast(Reading)(
 }
 
 
-// The cast of `value` to the slice `type` at `node`.
+// The cast of `array`, a slice or a static array, to the pointer `type` at
+// `node`.
+private Value elementsAsPointer(Reading)(
+    ref Reading reading,
+    in Value array,
+    in Type type,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.entities: pointerToElements;
+
+    if (array.isConstant)
+        reading.notImplemented(node, "a cast of a constant to a pointer");
+    if (!reading.elaboration.nextOf(type).isAny(BasicType.void_))
+        reading.findings.safe = Finding.broken;
+    const pointer = pointerToElements(reading, array, node);
+    addPointerCast(reading, pointer.type, type, node);
+    stopNext(reading, node, StoppedOperation.pointerCast);
+    return pointer.reinterpreted(type);
+}
+
+
+// The qualifiers of a value of the type `from` after a cast to only the
+// qualifiers `written`. The elements of a static array keep some of their own
+// (`castMod` in `typesem.d`), and those are the ones of the array too.
+private Qualifiers castQualifiers(Reading)(
+    ref Reading reading,
+    in Type from,
+    in Qualifiers written,
+) {
+    const own = from.qualifiers;
+    if (own == Qualifiers.none
+            || reading.elaboration.kindOf(from) != TypeTable.Kind.staticArray)
+        return written;
+    if ((own & Qualifiers.immutable_) && (written & Qualifiers.const_))
+        return Qualifiers.immutable_;
+    if ((own & Qualifiers.shared_) && !(written & Qualifiers.immutable_))
+        return cast(Qualifiers) (written | Qualifiers.shared_);
+    return written;
+}
+
+
+// The cast of `value`, the expression at `operand`, to the slice `type` at
+// `node`.
 private Value castToSlice(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
+    in NodeIndex operand,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.pointers: isSafeCast;
@@ -946,6 +1000,8 @@ private Value castToSlice(Reading)(
     // A later conversion of the text itself follows other rules after a cast.
     if (value.isConstant && !value.type.isAny(BasicType.null_))
         reading.notImplemented(node, "a cast of a constant to a slice");
+    reading.fixedSlice.isCast |= reading.fixedSlice.node == operand;
+    reading.fixedSlice.follow(operand, node);
     if (conversionOf(*elaboration, value.type, type) != Match.none)
         return implicitlyConverted(reading, value, type, node);
     const kind = elaboration.kindOf(value.type);

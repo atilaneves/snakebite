@@ -10542,6 +10542,172 @@ def test_edit_of_an_imported_module_needs_a_check(tmp_path: Path) -> None:
     assert "cannot implicitly convert" in output(result)
 
 
+def test_concatenation_keeps_shared_slice_qualification(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        import core.stdc.stdio: printf;
+        struct Part { string text = "ab"; }
+        static immutable Part fixedValue;
+        shared string sharedValue = "cd";
+        auto joinForward() { return fixedValue.text ~ sharedValue; }
+        auto joinReverse() { return sharedValue ~ fixedValue.text; }
+        int choose(string) { return 1; }
+        int choose(const(char)[]) { return 2; }
+        int choose(wstring) { return 3; }
+        int choose(char[]) { return 4; }
+        int choose(int[]) { return 5; }
+        int choose(const(int)[]) { return 6; }
+        int chooseReversed(const(int)[]) { return 6; }
+        int chooseReversed(int[]) { return 5; }
+        int chooseReversed(char[]) { return 4; }
+        int chooseReversed(wstring) { return 3; }
+        int chooseReversed(const(char)[]) { return 2; }
+        int chooseReversed(string) { return 1; }
+        int fromRuntimeFirst(string) { return 1; }
+        int fromRuntimeFirst(wstring) { return 2; }
+        int fromLiteralFirst(wstring) { return 2; }
+        int fromLiteralFirst(string) { return 1; }
+        int chooseShared(string) { return 1; }
+        int chooseShared(shared(string)) { return 2; }
+        int chooseSharedReversed(shared(string)) { return 2; }
+        int chooseSharedReversed(string) { return 1; }
+        void show(string type) {
+            printf("%.*s\n", cast(int) type.length, type.ptr);
+        }
+        void main() {
+            show(typeof(joinForward()).mangleof);
+            show(typeof(joinReverse()).mangleof);
+            show(typeof(null ~ sharedValue).mangleof);
+            show(typeof(sharedValue ~ null).mangleof);
+            auto result = joinForward();
+            printf("%.*s\n", cast(int) result.length, result.ptr);
+            printf("%d %d\n", choose(joinForward()),
+                chooseReversed(joinForward()));
+            printf("%d %d\n", choose(joinReverse()),
+                chooseReversed(joinReverse()));
+            printf("%d %d\n", chooseShared(joinForward()),
+                chooseSharedReversed(joinForward()));
+            printf("%d %d\n", fromRuntimeFirst(joinReverse()),
+                fromRuntimeFirst("literal"));
+            printf("%d %d\n", fromLiteralFirst("literal"),
+                fromLiteralFirst(joinReverse()));
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+    assert guest_lines(fused) == guest_lines(native)
+
+
+def test_concatenation_reads_character_array_field_initializers(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        struct First { char[] letters = ['a']; }
+        class Second { char[] letters = ['b']; }
+        immutable First first;
+        auto readFirst(string suffix) { return first.letters ~ suffix; }
+        auto readSecond(Second second, string suffix) {
+            return second.letters ~ suffix;
+        }
+        void main() {
+            assert(readFirst("x") == "ax");
+            assert(readSecond(new Second, "y") == "by");
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
+def test_gshared_const_with_immutable_indirections_keeps_safety(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        import core.stdc.stdio: printf;
+        __gshared const text = "abc";
+        __gshared const(int[]) elements;
+        __gshared int number;
+        auto readText() { return text; }
+        auto readElements() { return elements; }
+        auto readNumber() { return number; }
+        void show(string name) {
+            printf("%.*s\n", cast(int) name.length, name.ptr);
+        }
+        void main() {
+            show(readText.mangleof);
+            show(readElements.mangleof);
+            show(readNumber.mangleof);
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+    assert guest_lines(fused) == guest_lines(native)
+
+
+def test_const_local_aggregates_keep_their_storage(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+
+        struct Point {
+            int x;
+            int y;
+        }
+
+        static immutable letters = ['a', 'b'];
+
+        int length() {
+            immutable(char)[2] start = "ab";
+            return cast(int) (start ~ *&letters).length;
+        }
+
+        int main() {
+            const char[2] chars = "\u00e9";
+            static if (chars[0] != 0xc3)
+                static assert(false);
+            @(chars[0]) int tagged;
+            static assert(__traits(getAttributes, tagged)[0] == 0xc3);
+            const Point point = Point(3, 4);
+            static if (point.x != 3)
+                static assert(false);
+            assert(point.y == 4);
+            assert(&point.x is cast(const(int)*) &point);
+            assert(chars[0] == 0xc3);
+            assert(&chars[0] is chars.ptr);
+            assert(length() == 4);
+            return 0;
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

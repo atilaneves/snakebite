@@ -77,7 +77,7 @@ package Meaning memberNamed(Lookup)(
             return ofField(elaboration, scope_, node, base, name);
         case module_:
             return memberOfModule(elaboration, scope_, node, base, name);
-        case function_, local, runtime, runtimeOfEnum, variable:
+        case function_, local, runtime, runtimeSlice, runtimeOfEnum, variable:
             scope_.notImplemented(
                 node,
                 "a member of a value that only the program knows",

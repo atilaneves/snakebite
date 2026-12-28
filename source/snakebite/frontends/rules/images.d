@@ -83,6 +83,7 @@ private void copyImage(Lookup)(
         case dynamicArray: {
             import snakebite.frontends.rules.initials: writeWord;
             import snakebite.frontends.rules.meanings: bitsOf;
+            import snakebite.frontends.rules.strings: isCharacter;
 
             const start = bytes.ptr;
             const address =
@@ -101,6 +102,9 @@ private void copyImage(Lookup)(
                 element,
                 run.bytesAt(address, length * size),
             );
+            // It is no literal for D when it comes from a slice.
+            if (element.isCharacter)
+                elaboration.addKept(text);
             writeWord(length, wordAt(image, arrayLengthOffset));
             writeWord(bitsOf(text), wordAt(image, arrayPointerOffset));
             return;
@@ -285,6 +289,7 @@ package TypedValue ofElements(Lookup)(
     in ubyte[] image,
 ) {
     import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.strings: isCharacter;
 
     const values = elaboration.valuesOf(type);
     if (elaboration.kindOf(values) == TypeTable.Kind.staticArray)
@@ -293,6 +298,8 @@ package TypedValue ofElements(Lookup)(
     if (image.length == 0)
         return TypedValue(type);
     const text = elaboration.ofText(cast(const(char)[]) image);
+    if (elaboration.nextOf(values).isCharacter)
+        elaboration.addLiteral(text);
     return TypedValue(type, bitsOf(text));
 }
 

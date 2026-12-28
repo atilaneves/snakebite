@@ -973,7 +973,7 @@ private Flow bodyOfElement(alias read, Reading)(
 
 
 // `foreach (a; sequence)` or `foreach (index, a; sequence)`: the body for each
-// element, with the variables as other names of it and of the index.
+// element. The index is a constant.
 package Flow overSequence(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -982,17 +982,18 @@ package Flow overSequence(Reading)(
 ) {
     import snakebite.frontends.rules.jumps:
         endTarget, resolveContinues, startTarget, Target;
+    import snakebite.frontends.rules.foreachloops: declareItem;
     import snakebite.frontends.rules.loops: CompiledVariables, eachItem;
 
     const source = reading.source;
     const form = reading.node(parts.form);
     const hasIndex = form.foreachUse.hasIndex;
-    checkPlain(reading, parts.variable);
     if (hasIndex)
-        checkPlain(reading, parts.second);
+        checkPlain(reading, parts.variable);
     const slot = reading.node(parts.variable).memberSlot;
+    const element = hasIndex ? parts.second : parts.variable;
     const variables = CompiledVariables(
-        element: hasIndex ? reading.node(parts.second).memberSlot : slot,
+        element: reading.node(element).memberSlot,
         index: hasIndex ? slot : MemberSlot.init,
         isReverse: form.foreachUse.isReverse,
         slotsEnd: form.slotsEnd,
@@ -1010,15 +1011,6 @@ package Flow overSequence(Reading)(
         sequence,
         variables,
         {
-            const element =
-                reading.elaboration.meaningIn(source, variables.element);
-            // The variable is a copy, which the body can change.
-            if (element.isRuntime || element.isVariable || element.isLocal)
-                reading.notImplemented(
-                    parts.variable,
-                    "a `foreach` over a sequence with a variable",
-                );
-            checkLifetime(reading, element, parts.variable);
             if (numDone == 1)
                 checkNames(reading, parts.body_);
             if (numDone++ != 0)
@@ -1027,8 +1019,23 @@ package Flow overSequence(Reading)(
                     source,
                     (in MemberSlot slot) => false,
                 );
+            const item =
+                reading.elaboration.meaningIn(source, variables.element);
+            checkLifetime(reading, item, element);
+            Flow withVariable(ref Reading reading, in NodeIndex body_) {
+                const firstLive = reading.numLives;
+                const start = reading.mark;
+                declareItem(reading, element, item);
+                // `auto`: the statements and the end of the variable change it.
+                auto flow = flowSince(reading, start);
+                flow.follow(statement(reading, body_));
+                if (!reading.isInvalid)
+                    flow.endScope(reading, firstLive);
+                return flow;
+            }
             // `auto`: the end of the iteration changes it.
-            auto flow = bodyOfElement!statement(reading, parts.body_, result);
+            auto flow =
+                bodyOfElement!withVariable(reading, parts.body_, result);
             if (reading.isInvalid)
                 return false;
             const exits = flow.assumed;
@@ -1100,14 +1107,14 @@ private bool isMixinOf(
 }
 
 
-// Stops unless the variable at `node`, of a loop over a sequence, is only a
-// name in the text.
+// Stops unless the index at `node` of a loop over a sequence is only a name in
+// the text.
 private void checkPlain(Reading)(ref Reading reading, in NodeIndex node) {
     const type = reading.parts!ParameterParts(node).type;
     if (!reading.isAbsent(type) || reading.node(node).passedAs.isRef)
         reading.notImplemented(
             node,
-            "a variable of a `foreach` over a sequence that is more than a "
+            "an index of a `foreach` over a sequence that is more than a "
                 ~ "name",
         );
 }
@@ -1261,6 +1268,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.rules.variables: lengthOfLocal;
 
     const start = reading.mark;
     const startOfCode = reading.position;
@@ -1364,7 +1372,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isRenewed)
         reading.guardRenewed(startOfCode, place, reading.factsOf(type).size);
     // `auto`: it can get a value.
-    auto declared = Local(type, place, /*isRef*/ false);
+    auto declared = Local(type, place);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);
     declared.node = node;
     if (type.isFixed && item.kind != Node.Kind.uninitialized) {
@@ -1377,6 +1385,8 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             declared.instance = reading.source.instance;
         }
     }
+    if (value.isText && !isInitial && type.isFixed)
+        declared.range = lengthOfLocal(reading, value);
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);

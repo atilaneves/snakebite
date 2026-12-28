@@ -88,14 +88,9 @@ package Type typeOfFunction(Lookup)(
         scope_.notImplemented(node, "the address of this function");
     const first = elaboration.typeParameters.length;
     scope held = elaboration.typeParameters.truncatedAtEnd;
-    // `auto`: it loses the nodes that are done.
-    auto nodes = own.calledWith(
-        elaboration.instance(function_.instance).template_,
-    );
     foreach (parameter; elaboration.parametersOf(function_)) {
-        const storage = own.storageOf(nodes.front);
+        const storage = own.storageOf(parameter.node);
         const passedAs = PassedAs(isRef: parameter.isRef);
-        nodes.popFront;
         if (storage.isLazy || storage.isScope || storage.isReturn
                 || elaboration.hasInout(parameter.type))
             scope_.notImplemented(node, "the address of this function");

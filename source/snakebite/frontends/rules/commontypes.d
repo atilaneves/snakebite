@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typeconversions:
     conversionOf, isArithmetic, Match;
 import snakebite.frontends.rules.typetable:
-    hasMembers, isAggregate, isClassOrInterface, Type, TypeTable;
+    hasMembers, isAggregate, isArray, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Qualifiers;
@@ -334,12 +334,6 @@ private Nullable!Type ofLast(Lookup)(
     return conversionOf(elaboration, first._type, other) != Match.none
         ? other.found
         : Nullable!Type.init;
-}
-
-
-private bool isArray(in TypeTable.Kind kind) @safe @nogc nothrow pure {
-    return kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
 }
 
 
