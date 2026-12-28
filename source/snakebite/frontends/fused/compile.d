@@ -807,9 +807,14 @@ private struct Compilation {
                     /*position*/ 0,
                     "this parameter of `main`",
                 );
-        if (function_.numParameters > 1 || function_.returnsPlace
+        if (function_.numParameters > 1
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
+        // dmd accepts it, and the status of the program is a part of the
+        // address.
+        if (function_.returnsPlace)
+            modules.syntaxOf(root)
+                .notImplementedAt(/*position*/ 0, "a `main` that returns `ref`");
         if (function_.isCompiled)
             modules.syntaxOf(root)
                 .notImplementedAt(/*position*/ 0, "a `main` with no body");
