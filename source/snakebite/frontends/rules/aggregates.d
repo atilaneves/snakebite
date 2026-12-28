@@ -494,18 +494,33 @@ private NodeIndex eachField(Lookup, Visit)(
     in NodeIndex body_,
     scope Visit visit,
 ) {
+    return eachActiveMember(elaboration, scope_, body_, (in NodeIndex member) {
+        const kind = scope_.node(member).kind;
+        if (kind == Node.Kind.staticForeach)
+            scope_.notImplemented(member, "a `static foreach` in a type");
+        return kind != Node.Kind.missing
+            && (kind != Node.Kind.field || visit(member));
+    });
+}
+
+
+// Calls `visit` in source order on the members of the branches that D takes.
+// Returns the member that has an invalid condition or for which `visit` gives
+// false, or none.
+private NodeIndex eachActiveMember(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex body_,
+    scope Visit visit,
+) {
     import snakebite.frontends.rules.compiletime: truthOf;
 
     foreach (member; scope_.children(body_)) {
-        const kind = scope_.node(member).kind;
-        if (kind == Node.Kind.field && !visit(member))
-            return member;
-        if (kind == Node.Kind.missing)
-            return member;
-        if (kind == Node.Kind.staticForeach)
-            scope_.notImplemented(member, "a `static foreach` in a type");
-        if (kind != Node.Kind.staticIf)
+        if (scope_.node(member).kind != Node.Kind.staticIf) {
+            if (!visit(member))
+                return member;
             continue;
+        }
         const parts = scope_.parts!StaticIfParts(member);
         const truth = truthOf(elaboration, scope_, parts.condition);
         if (truth.isNull)
@@ -513,7 +528,7 @@ private NodeIndex eachField(Lookup, Visit)(
         const branch = truth.get ? parts.body_ : parts.else_;
         const failed = scope_.isAbsent(branch)
             ? NodeIndex.init
-            : eachField(elaboration, scope_, branch, visit);
+            : eachActiveMember(elaboration, scope_, branch, visit);
         if (!failed.isNone)
             return failed;
     }
@@ -723,18 +738,40 @@ package void holdNames(Lookup, NameMeaning)(
     const body_ = bodyOfMembers(elaboration, type);
     // `auto`: it gets each name.
     auto isHeld = new bool[own.template_(template_).numSlots];
-    foreach (member; own.children(body_)) {
-        const item = own.node(member);
-        // It can declare some of its members only.
-        if (item.kind == Node.Kind.staticIf)
-            scope_.notImplemented(node, "the names in a `static if`");
-        if (!item.declaresMember || isHeld[item.memberSlot.value])
-            continue;
-        isHeld[item.memberSlot.value] = true;
-        foreach (each; names)
-            if (each.slot == item.memberSlot)
-                elaboration.hold(nameMeaning(each.identifier));
-    }
+    const failed = eachActiveMember(
+        elaboration,
+        own,
+        body_,
+        (in NodeIndex member) {
+            const item = own.node(member);
+            if (!isMember(own, member) || isHeld[item.memberSlot.value])
+                return true;
+            isHeld[item.memberSlot.value] = true;
+            foreach (each; names)
+                if (each.slot == item.memberSlot)
+                    elaboration.hold(nameMeaning(each.identifier));
+            return true;
+        },
+    );
+    if (!failed.isNone)
+        scope_.notImplemented(node, "the names in a `static if`");
+}
+
+
+// Whether the node at `node` declares a member that has a name in the program.
+// dmd does not count a unit test, whose name it makes, or a name that an import
+// binds (`pushIdentsDg` in `traits.d`).
+private bool isMember(in Scope scope_, in NodeIndex node) @safe {
+    import snakebite.frontends.rules.declarations: templateOf;
+    import snakebite.start.data: StartRole;
+
+    const item = scope_.node(node);
+    if (!item.declaresMember || item.kind == Node.Kind.importedName)
+        return false;
+    if (item.kind != Node.Kind.template_)
+        return true;
+    const role = scope_.template_(templateOf(scope_, node)).startRole;
+    return role.isNull || role.get != StartRole.unitTest;
 }
 
 
@@ -1295,30 +1332,17 @@ private bool eachFunction(Lookup, Visit)(
     in NodeIndex body_,
     scope Visit visit,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
-    import snakebite.frontends.syntax.representation: Template, TemplateParts;
+    import snakebite.frontends.rules.declarations: templateOf;
+    import snakebite.frontends.syntax.representation: Template;
 
-    foreach (member; scope_.children(body_)) {
-        const kind = scope_.node(member).kind;
-        if (kind == Node.Kind.staticIf) {
-            const parts = scope_.parts!StaticIfParts(member);
-            const isTrue = truthOf(elaboration, scope_, parts.condition).get;
-            const branch = isTrue ? parts.body_ : parts.else_;
-            if (!scope_.isAbsent(branch)
-                    && !eachFunction(elaboration, scope_, branch, visit))
-                return false;
-        }
-        if (kind != Node.Kind.template_)
-            continue;
-        const record = scope_.parts!TemplateParts(member).record;
-        const template_ = scope_.node(record).template_;
-        if (scope_.template_(template_).form != Template.Form.function_)
-            continue;
-        const slot = scope_.node(member).memberSlot;
-        if (!visit(elaboration.meaningIn(scope_, slot), template_))
-            return false;
-    }
-    return true;
+    return eachActiveMember(elaboration, scope_, body_, (in NodeIndex member) {
+        const item = scope_.node(member);
+        if (item.kind != Node.Kind.template_)
+            return true;
+        const template_ = templateOf(scope_, member);
+        return scope_.template_(template_).form != Template.Form.function_
+            || visit(elaboration.meaningIn(scope_, item.memberSlot), template_);
+    }).isNone;
 }
 
 
