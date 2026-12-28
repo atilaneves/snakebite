@@ -1302,7 +1302,7 @@ private bool parameter(ref Parser parser) @safe {
         parser.missingAtToken("this parameter of a function");
     if (parser.accept(Token.Kind.assign)) {
         const default_ = parser.nextNode;
-        parser.typeOrAssignment;
+        parser.wholeAssignment;
         parser.stopAtPartOfPlace(default_);
     } else
         parser.absent;

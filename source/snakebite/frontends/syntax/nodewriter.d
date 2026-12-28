@@ -117,6 +117,32 @@ package struct NodeWriter {
         _syntax.setNode(first, node);
     }
 
+    // Notes that D reads the text whose nodes start at `first`, which is not in
+    // parentheses, as a type when all of it can be one. It starts with a
+    // `typeof`.
+    package void noteType(in NodeIndex first) @nogc {
+        const offset = first.value - _expressionStart.value;
+        if (offset >= _outermost.length)
+            return;
+        auto suffix = Node.Kind.absent;
+        // Not `auto`, which is `const` here: it goes to each suffix.
+        LateIndex each = _outermost[offset];
+        for (; !each.isNone; each = _lateParents[each]._inner) {
+            suffix = _lateParents[each]._node.kind;
+            with (Node.Kind)
+                if (suffix != dot && suffix != instance && suffix != index
+                        && suffix != slice && suffix != pointer)
+                    return;
+        }
+        // The last one is next to the `typeof`.
+        if (suffix != Node.Kind.dot)
+            return;
+        // `auto`: it gets the flag.
+        auto node = _syntax.node(first);
+        node.setInType;
+        _syntax.setNode(first, node);
+    }
+
     // Whether the nodes from `first` on, which an expression has, are an index
     // of a slice, as `a[][b]`, or an index of such an index.
     package bool isIndexOfSlice(in NodeIndex first) const @nogc {

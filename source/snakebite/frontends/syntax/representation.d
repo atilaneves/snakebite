@@ -712,6 +712,23 @@ package(snakebite.frontends) struct Node {
         return (_small & valueAskedBit) != 0;
     }
 
+    // For a `typeof` with a name after it, where D reads both as a type.
+    package void setInType() @safe @nogc nothrow pure
+    in (kind == Kind.typeof_)
+    {
+        _small = inTypeBit;
+    }
+
+    private enum inTypeBit = 1;
+
+
+    // See `setInType`.
+    package(snakebite.frontends) bool isInType() const @safe @nogc nothrow pure
+    in (kind == Kind.typeof_)
+    {
+        return _small == inTypeBit;
+    }
+
     // The operator of an `is()` is after the type in the text.
     package void compareWith(in Operator operator) @safe @nogc nothrow pure
     in (kind == Kind.is_)

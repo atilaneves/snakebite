@@ -1068,6 +1068,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             && scope_.positionOf(_openBlocks.items[index].reached) <= position;
     }
 
+    // Whether `node` is in the declaration that D and the rules read now.
+    package bool readsAtDeclaration(in Scope scope_, in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        if (node.isNone || !isInnermost(scope_.instance)
+                || _openBlocks.length <= _numBlocksOutside)
+            return false;
+        const reached = _openBlocks.items[$ - 1].reached;
+        return !reached.isNone && reached.value <= node.value
+            && node.value < scope_.after(reached).value;
+    }
+
     // Whether the rules read the block of the instance of `scope_` now, and the
     // block has a mixin, a `static if` or a `static foreach` after the
     // declaration that they came to.

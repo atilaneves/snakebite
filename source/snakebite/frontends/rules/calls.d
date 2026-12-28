@@ -476,8 +476,13 @@ private Callee ofThis(Reading)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+
     const scope_ = scopeOfCallee(*reading.elaboration, meaning);
-    if (scope_.isNone)
+    // Only a struct has a `this`. A template, a mixin or a `static foreach` can
+    // also have the declaration.
+    const type = aggregateOfMembers(*reading.elaboration, scope_);
+    if (type.isNull)
         return Callee(meaning);
     // An expression that runs while the program compiles has no `this`, and a
     // `static` function needs none.
@@ -488,7 +493,7 @@ private Callee ofThis(Reading)(
             reading.invalid;
         return Callee(meaning);
     }
-    const receiver = receiverFor(reading, scope_, node);
+    const receiver = receiverFor(reading, type.get, node);
     if (receiver.isNull)
         return Callee(meaning);
     reading.elaboration.addCallArgument(CallArgument(receiver.get, node));
@@ -503,19 +508,24 @@ private bool needsThis(Reading)(
     in Meaning callee,
     in NodeIndex node,
 ) {
+    import std.algorithm.searching: any;
+
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     if (callee.isFunction)
         return elaboration.functionAt(callee.function_).hasThis;
     const set = elaboration.symbolOf(callee);
     const module_ = elaboration.scopeOf(set.module_);
-    const first = module_.template_(set.template_);
-    if (!set.isAlone && !first.nextOverload.isNone)
+    const isStatic = module_.template_(set.template_).attributes.isStatic;
+    const hasOther = elaboration.overloadsOf(set).any!(
+        each => module_.template_(each).attributes.isStatic != isStatic,
+    );
+    if (hasOther)
         reading.notImplemented(
             node,
             "a call of one of the functions of a struct at compile time",
         );
-    return !first.attributes.isStatic;
+    return !isStatic;
 }
 
 
@@ -534,34 +544,28 @@ private InstanceIndex scopeOfCallee(Lookup)(
 }
 
 
-// The value that a function, whose declaration is in the instance `scope_` and
-// whose name is at `node`, is called on when the source names none, or null.
+// The value that a function, which is a member of the struct `type` and whose
+// name is at `node`, is called on when the source names none, or null.
 private Nullable!Value receiverFor(Reading)(
     ref Reading reading,
-    in InstanceIndex scope_,
+    in Type type,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
     import snakebite.frontends.rules.entities: isInContext, thisValue;
     import snakebite.frontends.rules.withs: subjectFor;
 
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const type = aggregateOfMembers(*elaboration, scope_);
-    if (type.isNull)
-        return Nullable!Value.init;
     const name = reading.node(node).kind == Node.Kind.instance
         ? reading.firstChild(node)
         : node;
     const subject = subjectFor(
         reading,
         name,
-        (in Type subject) => subject.unqualified == type.get,
+        (in Type subject) => subject.unqualified == type,
     );
     if (!subject.isNull)
         return subject;
     const this_ = thisValue(reading, node);
-    const isOwn = !this_.isNull && this_.get.type.unqualified == type.get;
+    const isOwn = !this_.isNull && this_.get.type.unqualified == type;
     const isPlainName = reading.node(name).kind != Node.Kind.dot;
     if (!isOwn && isPlainName && isInContext(reading, node))
         reading.notImplemented(

@@ -1682,13 +1682,20 @@ package(snakebite.frontends) struct Parser {
         const possible =
             canBeType ? PossibleType(_nodes.next) : PossibleType.init;
         const outer = _possibleType.setUntilEnd(possible);
+        const isTypeof = canBeType && token == Keyword.typeof_;
         if (_isInExpression) {
+            const first = _nodes.next;
             nested!read;
+            if (isTypeof && !isInvalid)
+                _nodes.noteType(first);
             return;
         }
         const isInOther = _isInExpression.setUntilEnd(true);
         _nodes.startExpression;
+        const first = _nodes.next;
         read;
+        if (isTypeof && !isInvalid)
+            _nodes.noteType(first);
         if (!isInvalid)
             _nodes.endExpression;
     }
@@ -2378,8 +2385,12 @@ package(snakebite.frontends) struct Parser {
         const possible = PossibleType(first, /*isInParentheses*/ true);
         const outer = _possibleType.setUntilEnd(possible);
         advance;
+        const isTypeof = token == Keyword.typeof_;
         const isComma = nested!expression;
         expect(Token.Kind.parenClose);
+        // `(T).name` is a property of a type.
+        if (isTypeof && token == Token.Kind.dot && !isInvalid)
+            _nodes.noteType(first);
         if (_possibleType._isType && token == Token.Kind.parenOpen)
             missing("a call of a type in parentheses");
         const isStep = token == Token.Kind.increment

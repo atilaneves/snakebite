@@ -133,6 +133,8 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     const value = anyOperand(reading, parts.initializer);
     if (reading.isInvalid || value.type.isAny(BasicType.void_))
         return Nullable!Type.init;
+    if (value.type.isFixed)
+        checkNamedIsTyped(elaboration, scope_, parts.initializer);
     // Not `auto`, which is `const` here: `nullable` keeps a qualifier.
     Type type = elaboration.qualified(value.type, qualifiers.get);
     if (value.isConstant && (value.isNumber || value.isText)) {
@@ -390,6 +392,30 @@ package void checkIsTyped(Lookup)(
         scope_.notImplemented(
             node,
             "the type of a variable with a qualifier before its declaration",
+        );
+}
+
+
+// As above, for the variable that the expression at `node`, whose type a
+// declaration takes, names. Another expression needs no check.
+package void checkNamedIsTyped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const part = unmixed(elaboration, scope_, node);
+    if (part.isNone || !isName(scope_.node(part).kind))
+        return;
+    const named = meaningOf(elaboration, scope_, part);
+    if (named.isVariable)
+        checkIsTyped(
+            elaboration,
+            elaboration.variableAt(named.variable),
+            scope_,
+            part,
         );
 }
 

@@ -635,6 +635,11 @@ private Meaning areSame(Lookup)(
             firstNode,
             "`__traits(isSame)` of a template that two imports name",
         );
+    if (areEqualButForQualifiers(elaboration, first, second))
+        scope_.notImplemented(
+            firstNode,
+            "`__traits(isSame)` of values whose types have other qualifiers",
+        );
     if (!first.isSequence && !second.isSequence)
         return Meaning.ofBool(
             isSameDeclaration(first, second) && (!first.isValue
@@ -652,7 +657,9 @@ private Meaning areSame(Lookup)(
     foreach (i; 0 .. numItems) {
         const item = elaboration.heldFrom(start)[i];
         const other = elaboration.heldFrom(start)[numItems + i];
-        if (!isSameDeclaration(item, other))
+        const isSame = isSameDeclaration(item, other)
+            || areEqualButForQualifiers(elaboration, item, other);
+        if (!isSame)
             return Meaning.ofBool(false);
         if (item.isValue)
             scope_.notImplemented(
@@ -671,6 +678,23 @@ private bool isSameDeclaration(in Meaning first, in Meaning second)
 {
     return first == second || (first.isField && second.isField
         && first.field == second.field);
+}
+
+
+// Whether only the qualifiers of their types make the values `first` and
+// `second` different. dmd takes a `const(int)` for an `int` here, but not a
+// `const(S)` for the struct `S`.
+private bool areEqualButForQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning first,
+    in Meaning second,
+) {
+    if (!first.isValue || !second.isValue || first == second)
+        return false;
+    const one = elaboration.valueOf(first);
+    const other = elaboration.valueOf(second);
+    return one.bits == other.bits
+        && one.type.unqualified == other.type.unqualified;
 }
 
 

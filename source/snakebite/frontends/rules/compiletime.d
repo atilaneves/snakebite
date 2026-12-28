@@ -143,8 +143,15 @@ private Meaning anyMeaningOf(Lookup)(
         }
         case functionType:
             return functionTypeAt(elaboration, scope_, node);
-        case typeof_:
-            return typeOf(elaboration, scope_, node);
+        case typeof_: {
+            const meaning = typeOf(elaboration, scope_, node);
+            // dmd looks for the name after such a `typeof` in the declaration
+            // of the type, which has no qualifier (`visitTypeof` in
+            // `typesem.d`).
+            const isUnqualified = item.isInType && meaning.isType
+                && elaboration.kindOf(meaning.type).isDeclaredByName;
+            return isUnqualified ? Meaning(meaning.type.unqualified) : meaning;
+        }
         case dollar:
             return length(elaboration, scope_, node);
         case vector:

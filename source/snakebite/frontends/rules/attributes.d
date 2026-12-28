@@ -244,6 +244,7 @@ private bool holdNewArguments(Lookup)(
             stopAtUnread(elaboration, scope_, argument);
             return false;
         }
+        checkArm(elaboration, scope_, argument, arguments);
         elaboration.holdEach(arguments);
         foreach (i; first .. elaboration.numHeld) {
             const meaning = elaboration.heldFrom(i)[0];
@@ -262,6 +263,33 @@ private bool holdNewArguments(Lookup)(
         }
     }
     return true;
+}
+
+
+// Stops when `meaning`, the one of the argument at `node`, has the type of an
+// arm of a `?:` and not the one of the `?:`, as `f ? e : 0` for an enum value
+// `e`. dmd gives such an attribute the type of the `?:` when a declaration asks
+// for it, and the one of the arm when the body of a function does.
+private void checkArm(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    if (!meaning.isValue)
+        return;
+    const part = unmixed(elaboration, scope_, node);
+    if (scope_.node(part).kind != Node.Kind.conditional)
+        return;
+    const type = checkedType(elaboration, scope_, part);
+    if (type != elaboration.valueOf(meaning).type)
+        scope_.notImplemented(
+            node,
+            "a `?:` with the type of one of its values in an attribute",
+        );
 }
 
 
@@ -491,16 +519,22 @@ private void stopAtKeptName(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import std.algorithm.iteration: filter;
     import std.algorithm.searching: any;
 
+    // D has already read the names in an attribute that it gives as values.
+    // Looking up such a name again can find a declaration that D added later.
+    // `auto`: the range advances.
+    auto names = scope_.children(node).filter!(
+        argument => isName(scope_.node(argument).kind),
+    );
+    if (names.empty || !(elaboration.hasEarlyRequest || startsProgram(scope_)))
+        return;
     bool isVariable(in NodeIndex argument) {
-        if (!isName(scope_.node(argument).kind))
-            return false;
         const meaning = meaningOf(elaboration, scope_, argument);
         return meaning.isVariable || meaning.isField;
     }
-    if (scope_.children(node).any!isVariable
-            && (elaboration.hasEarlyRequest || startsProgram(scope_)))
+    if (names.any!isVariable)
         scope_.notImplemented(
             node,
             "an attribute whose value dmd does not demand",
