@@ -421,14 +421,11 @@ package struct Reading(Lookup, Writer) {
     // Whether the statement is in one that a constant condition skips.
     private bool _isInSkipped;
 
-    package this(
-        Elaboration!Lookup* elaboration,
-        in Scope source,
-        Writer writer,
-    ) {
+    package this(Elaboration!Lookup* elaboration, in Scope source) {
         _elaboration = elaboration;
         this.source = source;
-        this.writer = writer;
+        static if (hasCode)
+            elaboration.lendWriter(writer);
         firstLive = firstTemporary = numLives;
         firstTarget = elaboration.targets.length;
         firstLabel = elaboration.labels.length;
@@ -1134,7 +1131,7 @@ package struct Reading(Lookup, Writer) {
     // `-preview=dip1000`, only rules for such references that this frontend
     // does not have can tell whether the body stays `@safe`.
     package void refersTo(in Owner owner) @safe @nogc nothrow pure {
-        if (_elaboration.hasDip1000 && owner != Owner.other)
+        if (_elaboration.previews.dip1000 && owner != Owner.other)
             findings.loseCertainSafety;
     }
 

@@ -9,6 +9,7 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.frontends.fused.modules: Modules, RootFile;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
+import snakebite.frontends.syntax.versions: Previews;
 import snakebite.language.call.druntimehook: DruntimeHook;
 import snakebite.native.address: Address;
 import snakebite.native.staticstore: Placed;
@@ -28,8 +29,7 @@ package(snakebite) struct Input {
     package(snakebite) const(string)[] libraryVersionIdentifiers;
     // Whether a `debug` with no identifier is true.
     package(snakebite) bool isDebug;
-    // Whether the compile has the option `-preview=dip1000`.
-    package(snakebite) bool hasDip1000;
+    package(snakebite) Previews previews;
     // Called with the name of the file of each imported module before the
     // compile reads the file, or with null when no file has the module.
     package(snakebite) void delegate(string) onImportedFile;
@@ -74,7 +74,7 @@ package(snakebite) Validity compile(
     if (modules.parseProgram(input.roots) == Validity.invalid)
         return Validity.invalid;
     return Compilation(modules, &program, &runner)
-        .compileProgram(input.hasDip1000);
+        .compileProgram(input.previews);
 }
 
 
@@ -123,6 +123,8 @@ private struct Compilation {
     private Arrays!Arg _arguments;
     private Arrays!(HostCallLayout.Argument) _hostArguments;
     private Arrays!char _functionNames;
+    // The memory of the functions themselves.
+    private Arrays!Function _functions;
     private FunctionArrays _functionArrays;
     // Writers that no function uses now. One function can start another one
     // before it ends, so there can be more than one.
@@ -169,12 +171,12 @@ private struct Compilation {
         return *_modules;
     }
 
-    private Validity compileProgram(in bool hasDip1000) {
+    private Validity compileProgram(in Previews previews) {
         import snakebite.frontends.rules.checks: checkModules;
 
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
-        elaboration.hasDip1000 = hasDip1000;
+        elaboration.previews = previews;
         if (checkModules(elaboration, modules.roots) == Validity.invalid)
             return Validity.invalid;
         if (canForgetText)
@@ -195,14 +197,19 @@ private struct Compilation {
 
     // What the rules ask: see `Elaboration`.
 
-    package(snakebite.frontends) CodeWriter newWriter() {
-        return _writers.length == 0
+    // Sets `writer`, which is where the caller keeps it: a writer is large, and
+    // each function needs one.
+    package(snakebite.frontends) void lendWriter(ref CodeWriter writer) {
+        writer = _writers.length == 0
             ? CodeWriter(_program)
             : _writers.takeLast;
     }
 
     package(snakebite.frontends) Function* newFunction() {
-        return _module.newFunction;
+        // `auto`: the compile fills it.
+        auto function_ = &_functions.take(numItems: 1)[0];
+        _module.addFunction(function_);
+        return function_;
     }
 
     package(snakebite.frontends) Arg[] arguments(in size_t numArguments) {

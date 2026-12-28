@@ -440,6 +440,15 @@ package bool isAbstract(Lookup)(
     return elaboration.templateOf(instance).attributes.isAbstract;
 }
 
+// Whether the source marks the function `index` with `@__future`.
+package bool isFuture(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const instance = elaboration.functionAt(index).instance;
+    return elaboration.templateOf(instance).attributes.isFuture;
+}
+
 
 // Puts the function `index` of the class in its virtual table: in the place of
 // the function that it replaces, or at the end. False when D refuses it.
@@ -502,6 +511,13 @@ private bool addMethod(Lookup)(
                     replaced = i;
                 break;
             case exact:
+                // An exact `@__future` method has the same priority as a
+                // covariant match. dmd prefers the last of these matches.
+                if (isFuture(elaboration, each)) {
+                    if (!isExact)
+                        replaced = i;
+                    break;
+                }
                 if (isExact)
                     scope_.notImplemented(
                         node,
@@ -515,12 +531,17 @@ private bool addMethod(Lookup)(
     const hasNoType = scope_.isAbsent(record.type);
     if (hasSameName && hasNoType)
         return false;
+    const introducesOverFuture = !attributes.isOverride && !replaced.isNull
+        && isFuture(elaboration, methods.ofBase[replaced.get]);
     const isNew = replaced.isNull
+        || introducesOverFuture
         || isBesides(elaboration, methods, index, replaced.get);
     if (isNew) {
         // D also looks in the base class for a `final` function that is not in
         // the table, and for one that another one hides.
-        if (attributes.isOverride && replaced.isNull)
+        if (attributes.isOverride && replaced.isNull
+                || introducesOverFuture
+                && isFinal(elaboration, methods.ofBase[replaced.get]))
             return false;
         checkFinalInBase(elaboration, methods.type, name, node);
         if (!isFinal(elaboration, index))
@@ -533,14 +554,7 @@ private bool addMethod(Lookup)(
         return false;
     if (isFinal(elaboration, before))
         return false;
-    if (!attributes.isOverride) {
-        // dmd accepts one that has the attribute `@__future`.
-        const instanceBefore = elaboration.functionAt(before).instance;
-        if (!elaboration.isRoot(elaboration.scopeOf(instanceBefore).module_))
-            scope_.notImplemented(node, "a function that needs `override`");
-        return false;
-    }
-    if (!inheritFrom(elaboration, index, before))
+    if (!attributes.isOverride || !inheritFrom(elaboration, index, before))
         return false;
     methods.functions[replaced.get] = index;
     return true;

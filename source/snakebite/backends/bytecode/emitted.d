@@ -22,6 +22,11 @@ package static struct CompileBuffer(T) {
     alias data this;
 
     void opOpAssign(string op)(T value) if (op == "~") {
+        append(value);
+    }
+
+    // As `~=`, for a large element: it is copied one time.
+    package void append(ref T value) {
         const count = data.length;
         if (count == _storage.length) {
             const capacity = count == 0 ? 4 : count * 2;

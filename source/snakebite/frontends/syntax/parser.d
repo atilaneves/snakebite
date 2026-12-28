@@ -827,6 +827,7 @@ package(snakebite.frontends) struct Parser {
             case do_: return doStatement;
             case for_: return forStatement;
             case return_: return returnStatement;
+            case throw_: return throwStatement;
             case break_: return jumpStatement(Node.Kind.break_);
             case continue_: return jumpStatement(Node.Kind.continue_);
             case goto_: return gotoStatement;
@@ -1621,6 +1622,14 @@ package(snakebite.frontends) struct Parser {
             fullExpression!expression;
         expect(Token.Kind.semicolon);
         _nodes.close(return_);
+    }
+
+    private void throwStatement() {
+        const throw_ = open(Node.Kind.throw_);
+        advance;
+        fullExpression!expression;
+        expect(Token.Kind.semicolon);
+        _nodes.close(throw_);
     }
 
     private void jumpStatement(in Node.Kind kind) {

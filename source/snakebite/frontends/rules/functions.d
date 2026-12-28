@@ -998,6 +998,7 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.layouts: missingFor;
@@ -1036,25 +1037,26 @@ private void compile(Lookup)(
     // Only what the body says of the function counts when another object has
     // the code.
     if (isCompiled)
-        compileWith(elaboration, index, scope_, NoCode.init);
+        compileWith!NoCode(elaboration, index, scope_);
     else
-        compileWith(elaboration, index, scope_, elaboration.newWriter);
+        compileWith!CodeWriter(elaboration, index, scope_);
 }
 
 
 // Reads the body of the function, whose source is `scope_` and whose code goes
-// to `writer`.
-private void compileWith(Lookup, Writer)(
+// to a `Writer`.
+private void compileWith(Writer, Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
     in Scope scope_,
-    Writer writer,
 ) {
     import snakebite.frontends.rules.closures:
         completeCode, dropCode, markUses;
 
-    // `auto`: the reading moves the writer.
-    auto reading = readingOf(elaboration, scope_, writer);
+    import snakebite.frontends.rules.reading: Reading;
+
+    // `auto`: the rules change it.
+    auto reading = Reading!(Lookup, Writer)(&elaboration, scope_);
     reading.beginFrame(elaboration.functionAt(index).frame);
     const uses = markUses(elaboration);
     const isValid = readBody(reading, index, uses);
@@ -1145,17 +1147,6 @@ private Findings withPromises(
 }
 
 
-private auto readingOf(Lookup, Writer)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    Writer writer,
-) {
-    import snakebite.frontends.rules.reading: Reading;
-
-    return Reading!(Lookup, Writer)(&elaboration, scope_, writer);
-}
-
-
 // Reads the body of the function `index`, whose attributes are the promises of
 // the rules now and whose instance is the source of
 // `reading`. `uses` is from before it. The result says whether it is valid.
@@ -1217,7 +1208,7 @@ private bool readBody(Reading)(
             );
     const ends = ParameterEnds.of(reading);
     beginOut(reading, function_);
-    if (elaboration.hasDip1000)
+    if (elaboration.previews.dip1000)
         noteScope(reading, function_);
     const parsedBody = reading.source.bodyOf(template_);
     const hasPreconditions = reading.node(parsedBody).hasPreconditions;
@@ -1247,7 +1238,7 @@ private bool readBody(Reading)(
     startWithBase(reading, startOfBody, start);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
-    if (elaboration.hasDip1000)
+    if (elaboration.previews.dip1000)
         checkReturnedScope(reading, function_, index);
     const returnsValue =
         !reading.findings.returnType.get.isAny(BasicType.void_);
@@ -1444,6 +1435,17 @@ private auto scopeParameters(Reading)(
         ))
         .filter!(each => (each.storage.isScope || each.storage.isIn)
             && hasPointers(*elaboration, each.parameter.type));
+}
+
+
+// D checks which `scope` references a throw can let escape.
+package void checkThrownScope(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!reading.elaboration.previews.dip1000 || reading.function_.isNone)
+        return;
+    const function_ = reading.elaboration.functionAt(reading.function_);
+    foreach (each; scopeParameters(reading, function_))
+        if (usesSlot(reading, node, each.parameter.slot))
+            reading.notImplemented(node, "`throw` of a scope parameter");
 }
 
 
@@ -1686,6 +1688,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.calls: takesArgument;
     import snakebite.frontends.rules.lifetimes: begin, isDestroyed, StoredValue;
     import snakebite.frontends.rules.nocode: NoCode;
+    import snakebite.frontends.rules.reading: Reading;
     import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -1705,7 +1708,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     // `auto`: the rules change it.
-    auto reading = readingOf(elaboration, inner, NoCode.init);
+    auto reading = Reading!(Lookup, NoCode)(&elaboration, inner);
     reading.isInLiteral = true;
     reading.returnsPlace = attributes.isRef;
     reading.promises = attributes;

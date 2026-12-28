@@ -2612,7 +2612,7 @@ package bool takesArgument(Lookup)(
     import snakebite.frontends.rules.reading: Reading;
 
     // `auto`: the rules change it.
-    auto reading = Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    auto reading = Reading!(Lookup, NoCode)(&elaboration, scope_);
     passed(reading, argument, parameter.type, parameter.isRef);
     return !reading.isInvalid;
 }

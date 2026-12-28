@@ -228,7 +228,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, return_, with_, plainName,
+                gotoCase, label, foreach_, return_, throw_, with_, plainName,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
@@ -975,7 +975,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // dmd permits the address of a field and of an element in `@safe` code.
     // With `-preview=dip1000` it permits that of a variable too.
     if (isVariable(reading, operandNode)
-            && !reading.elaboration.hasDip1000)
+            && !reading.elaboration.previews.dip1000)
         reading.findings.safe = Finding.broken;
     const type = reading.elaboration.pointerTo(value.type);
     // `&*a` is `a`, which can be null.
@@ -1134,7 +1134,7 @@ package bool isOfVariable(Reading)(
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, return_, plainName, with_,
+                gotoCase, label, foreach_, return_, throw_, plainName, with_,
                 typeKeyword, templateRecord, importedName, attribute,
                 fullImport, message, foreachForm, variableRecord, alias_,
                 enumConstant, enumType, enumMember, successor, aggregate, field,

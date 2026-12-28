@@ -18,10 +18,16 @@ package(snakebite) T[] initialItems(T)(in size_t numItems)
     else {
         // `auto`: it gets the items.
         auto items = minimallyInitializedArray!(T[])(numItems);
-        foreach (ref item; items)
-            item = T.init;
+        items.setInitial;
         return items;
     }
+}
+
+
+// Gives each of `items` its initial value.
+private void setInitial(T)(T[] items) @safe @nogc nothrow pure {
+    foreach (ref item; items)
+        item = T.init;
 }
 
 
@@ -94,16 +100,33 @@ package(snakebite) size_t grownCapacity(in size_t capacity)
 package(snakebite) struct Arrays(T) {
     @disable this(this);
 
+    // Its items are not `T.init`: most of them get a copy of another item. They
+    // are zero when `T` has pointers, because the GC reads them.
     private T[] _free;
+    // The number of items of the last allocation.
+    private size_t _numAllocated;
 
     // An array of `numItems` items.
     package(snakebite) T[] take(in size_t numItems) @safe nothrow pure {
-        import std.algorithm.comparison: max;
+        // `auto`: the items get their value here.
+        auto taken = takeUnset(numItems);
+        taken.setInitial;
+        return taken;
+    }
 
-        enum numItemsAtOnce = 256;
+    // As above, for a caller that sets each item.
+    private T[] takeUnset(in size_t numItems) @safe nothrow pure {
+        import std.algorithm.comparison: max, min;
 
-        if (_free.length < numItems)
-            _free = initialItems!T(max(numItems, numItemsAtOnce));
+        enum maxItemsAtOnce = 256;
+
+        if (_free.length < numItems) {
+            // Each collection of the program that runs scans the free items
+            // too, so a small program gets a small allocation.
+            _numAllocated =
+                max(numItems, min(grownCapacity(_numAllocated), maxItemsAtOnce));
+            _free = minimallyInitializedArray!(T[])(_numAllocated);
+        }
         // `auto`: the caller sets the items.
         auto taken = _free[0 .. numItems];
         _free = _free[numItems .. $];
@@ -116,7 +139,7 @@ package(snakebite) struct Arrays(T) {
         if (items.length == 0)
             return null;
         // `auto`: it gets the items.
-        auto kept = take(items.length);
+        auto kept = takeUnset(items.length);
         kept[] = items[];
         return kept;
     }

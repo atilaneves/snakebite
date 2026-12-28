@@ -503,8 +503,8 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
     // The options for rules of D that are on already or for constructs that
     // this frontend stops at when the option changes their meaning.
     enum withKnownRules = [
-        "-preview=bitfields", "-preview=dip1008", "-preview=dip25",
-        "-preview=dtorfields", "-preview=fixAliasThis",
+        "-preview=bitfields", "-preview=dip25", "-preview=dtorfields",
+        "-preview=fixAliasThis",
         "-preview=inclusiveincontracts", "-preview=intpromote",
         "-preview=shortenedMethods",
     ];
@@ -542,9 +542,11 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
         else if (argument == "-debug")
             input.isDebug = true;
         else if (argument == "-preview=dip1000")
-            input.hasDip1000 = true;
+            input.previews.dip1000 = true;
         else if (argument == "-revert=dip1000")
-            input.hasDip1000 = false;
+            input.previews.dip1000 = false;
+        else if (argument == "-preview=dip1008")
+            input.previews.dip1008 = true;
         else if (!withNoEffect.canFind(argument)
                 && !withKnownRules.canFind(argument))
             notImplemented(text("the compiler option `", argument, "`"));
