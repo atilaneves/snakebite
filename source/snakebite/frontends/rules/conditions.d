@@ -951,8 +951,14 @@ private Value chosenArm(Reading)(
         );
     if (isUnified) {
         const common = commonType(chosen.basic, other.basic);
-        // `auto`: it gets what D knows of the arms.
-        auto value = castTo(reading, chosen, common);
+        // The folded expression has the type of the arm, as in `enumOfChosen`.
+        if (!chosen.type.isBasic && chosen.basic == common)
+            reading.notImplemented(
+                parts.first,
+                "a `?:` of an enum with values that are no integers",
+            );
+        // A `const double` becomes a `double` and keeps its assignment status.
+        auto value = castTo(reading, chosen, common).reinterpreted(Type(common));
         value.assignment = assignmentOfChosen(chosen, other, common);
         return value;
     }
@@ -1029,7 +1035,7 @@ private EnumTarget enumOfArm(
 
 // Whether dmd leaves the arm `arm` of a `?:` of the type `type` as it is, when
 // `other` is the other arm. It promotes no arm when both have one basic type.
-private bool isArmKept(in ref Value arm, in ref Value other, in BasicType type)
+package bool isArmKept(in ref Value arm, in ref Value other, in BasicType type)
     @safe @nogc nothrow pure
 {
     if (arm.basic != type)

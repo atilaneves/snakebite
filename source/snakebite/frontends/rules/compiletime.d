@@ -106,7 +106,13 @@ private Meaning anyMeaningOf(Lookup)(
             const child = scope_.firstChild(node);
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
-            const inner = oneMeaningOf(elaboration, scope_, child);
+            const written = meaningOf(elaboration, scope_, child);
+            // dmd drops the qualifier of a name that is no type.
+            const isNamed = isName(scope_.node(child).kind)
+                && written.isValid && !written.isType && !written.isSequence;
+            if (isNamed)
+                return written;
+            const inner = asOneMeaning(elaboration, scope_, written, child);
             checkTables(scope_, node);
             if (inner.isType)
                 return Meaning(
@@ -137,8 +143,15 @@ private Meaning anyMeaningOf(Lookup)(
         }
         case functionType:
             return functionTypeAt(elaboration, scope_, node);
-        case typeof_:
-            return typeOf(elaboration, scope_, node);
+        case typeof_: {
+            const meaning = typeOf(elaboration, scope_, node);
+            // dmd looks for the name after such a `typeof` in the declaration
+            // of the type, which has no qualifier (`visitTypeof` in
+            // `typesem.d`).
+            const isUnqualified = item.isInType && meaning.isType
+                && elaboration.kindOf(meaning.type).isDeclaredByName;
+            return isUnqualified ? Meaning(meaning.type.unqualified) : meaning;
+        }
         case dollar:
             return length(elaboration, scope_, node);
         case vector:
@@ -194,10 +207,20 @@ private Meaning anyMeaningOf(Lookup)(
                 gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, fullImport, message,
-                expansion, templateMixin, scopeGuard, tryFinally:
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, expansion, templateMixin, scopeGuard, tryFinally:
             internalFailure("this node is not a type or an expression");
     }
+}
+
+
+// Whether a node of the kind `kind` names something. It can have a qualifier
+// before it, as in `const shared a`.
+package bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
+    with (Node.Kind)
+        return kind == name || kind == slot || kind == lateName
+            || kind == moduleScope || kind == dot || kind == instance
+            || kind == qualified;
 }
 
 
@@ -369,8 +392,11 @@ package Nullable!Type typeAt(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
-    if (meaning.isType)
+    if (meaning.isType) {
+        if (elaboration.hasOpaqueEnum)
+            checkValues(elaboration, scope_, node, meaning.type);
         return meaning.type.nullable;
+    }
     if (!meaning.isValue)
         otherMeaningOf(
             elaboration,
@@ -380,6 +406,32 @@ package Nullable!Type typeAt(Lookup)(
             Nullable!Type.init,
         );
     return Nullable!Type.init;
+}
+
+
+// Stops when `type`, which the source at `node` uses for values, is an enum with
+// no members or refers to one. dmd refuses only some of these values.
+private void checkValues(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    Type type,
+) {
+    import snakebite.frontends.rules.enums: isOpaque;
+
+    // `typeAt` stays small without its code.
+    pragma(inline, false);
+
+    // `auto`: the loop goes to the innermost type.
+    auto kind = elaboration.kindOf(type);
+    while (kind == TypeTable.Kind.pointer
+            || kind == TypeTable.Kind.dynamicArray
+            || kind == TypeTable.Kind.staticArray) {
+        type = elaboration.nextOf(type);
+        kind = elaboration.kindOf(type);
+    }
+    if (kind == TypeTable.Kind.enum_ && isOpaque(elaboration, type))
+        scope_.notImplemented(node, "a value of an enum with no members");
 }
 
 

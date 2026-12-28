@@ -172,15 +172,16 @@ private Node boundUse(
     const slot = parser.ownSlotOf(identifier);
     if (slot.isNone)
         return use;
-    if (use.kind == Node.Kind.name && !canRepeat)
-        return useOf(SlotUse(depth, slot), use.name);
     // D may not have the declaration in a `static if` yet when it reads the
     // use, and only the rules know.
     const name = parser.templateNameOf(identifier).get;
+    const isAfter = name.isDeclaredAfter(parser.syntax.positionOf(node));
+    // The rules know the fields before they read anything else.
+    const canBeField = name.isAhead && isAfter;
+    if (use.kind == Node.Kind.name && !canRepeat && !canBeField)
+        return useOf(SlotUse(depth, slot), use.name);
     const isAhead = name.kind == TemplateName.Kind.conditional
-        && !parser.templatePosition.isFunction
-        && (name.isAhead
-            || name.isDeclaredAfter(parser.syntax.positionOf(node)));
+        && !parser.templatePosition.isFunction && (name.isAhead || isAfter);
     return isAhead
         ? Node.ofLateName(use.name)
         : useOf(SlotUse(depth, slot), use.name);
@@ -440,8 +441,8 @@ package MemberSlot matchedSlot(
 
 // The block that the text is in declares `identifier` in `slot`. The uses of
 // the name before that got the slot of a template around the block, with the
-// level `outerLevel`. They get `slot`: when an instance does not have the
-// declaration, the rules look for the name in the templates around it.
+// level `outerLevel`. They get `slot` when D can see the declaration before
+// its use. Otherwise the rules decide which declaration is visible.
 private void hideInBlock(
     ref Parser parser,
     in IdentifierNumber identifier,
@@ -451,11 +452,14 @@ private void hideInBlock(
     const position = parser.templatePosition;
     const first = parser.bodyOf(position.template_);
     const numHidden = position.level - outerLevel;
+    const isAhead = parser.templateNameOf(identifier).get.isAhead;
     parser.replaceUses(first, identifier, (in Node node) {
         const isHidden = node.kind == Node.Kind.slot
             && node.slotUse.depth >= numHidden;
         if (!isHidden)
             return node;
+        if (isAhead)
+            return Node.ofLateName(node.name);
         const depth = node.slotUse.depth - numHidden;
         return useOf(SlotUse(depth, slot), node.name);
     });

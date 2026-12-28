@@ -51,9 +51,9 @@ package Meaning moduleDeclaration(Lookup)(
                 qualified, pointer, functionType, parameterType, namedArgument,
                 typeof_, vector, is_, traits, enumMember, bases, super_, new_,
                 typeid_, successor, field, templateParameter, aliasAssign,
-                staticIf, staticForeach, staticAssert, assert_, fullImport,
-                message, lateName, mixedPart, expansion, fileName, lineNumber,
-                scopeGuard, tryFinally:
+                staticIf, staticForeach, staticAssert, assert_, attribute,
+                fullImport, message, lateName, mixedPart, expansion, fileName,
+                lineNumber, scopeGuard, tryFinally:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -133,7 +133,7 @@ private Meaning declared(Lookup)(
                 parameterType, typeof_, vector, is_, traits, enumMember, bases,
                 super_, new_, typeid_, successor, field, templateParameter,
                 aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                fullImport, message, lateName, mixedPart, expansion,
+                attribute, fullImport, message, lateName, mixedPart, expansion,
                 templateMixin, fileName, lineNumber, scopeGuard, tryFinally:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
@@ -154,6 +154,7 @@ package Meaning constantMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
     import snakebite.frontends.rules.enums: firstOfType;
     import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.variables: checkNamedIsTyped;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
@@ -179,6 +180,8 @@ package Meaning constantMeaning(Lookup)(
         if (!value.isValue)
             return Meaning.invalid;
         const type = elaboration.valueOf(value).type;
+        if (type.isFixed)
+            checkNamedIsTyped(elaboration, inside, part);
         // A trait does not see such a constant as a function.
         if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
             scope_.notImplemented(valueNode, "a constant that is a function");
@@ -268,6 +271,7 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.attributes: isValidAttribute;
     import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.mixins:
@@ -349,6 +353,8 @@ package bool declareOne(Lookup)(
         case message:
             elaboration.noteMessage(scope_, node);
             return true;
+        case attribute:
+            return isValidAttribute(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case variable, uninitialized:

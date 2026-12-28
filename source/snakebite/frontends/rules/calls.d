@@ -523,16 +523,57 @@ private Callee ofThis(Reading)(
     in Meaning meaning,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+
     const scope_ = scopeOfCallee(*reading.elaboration, meaning);
-    if (scope_.isNone)
+    // A template, a mixin or a `static foreach` has no `this` of its own.
+    const type = aggregateOfMembers(*reading.elaboration, scope_);
+    if (type.isNull)
         return Callee(meaning);
-    const receiver = receiverFor(reading, scope_, node);
+    // An expression that runs while the program compiles has no `this`, and a
+    // `static` function needs none.
+    const isInProgram = !Reading.hasCode || !reading.function_.isNone;
+    if (!isInProgram && !reading.elaboration.isInWith) {
+        // dmd: "value of `this` is not known at compile time".
+        if (needsThis(reading, meaning, node))
+            reading.invalid;
+        return Callee(meaning);
+    }
+    const receiver = receiverFor(reading, type.get, node);
     if (receiver.isNull)
         return Callee(meaning);
     reading.elaboration.addCallArgument(CallArgument(receiver.get, node));
     // The type before the dot is the class.
     const isOfNamedClass = reading.node(node).kind == Node.Kind.dot;
     return Callee(meaning, HasReceiver.yes, isOfNamedClass);
+}
+
+
+// Whether `callee`, a function of a struct that `node` names, is called on a
+// value.
+private bool needsThis(Reading)(
+    ref Reading reading,
+    in Meaning callee,
+    in NodeIndex node,
+) {
+    import std.algorithm.searching: any;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (callee.isFunction)
+        return elaboration.functionAt(callee.function_).hasThis;
+    const set = elaboration.symbolOf(callee);
+    const module_ = elaboration.scopeOf(set.module_);
+    const isStatic = module_.template_(set.template_).attributes.isStatic;
+    const hasOther = elaboration.overloadsOf(set).any!(
+        each => module_.template_(each).attributes.isStatic != isStatic,
+    );
+    if (hasOther)
+        reading.notImplemented(
+            node,
+            "a call of one of the functions of a struct at compile time",
+        );
+    return !isStatic;
 }
 
 
@@ -551,35 +592,31 @@ private InstanceIndex scopeOfCallee(Lookup)(
 }
 
 
-// The value that a function, whose declaration is in the instance `scope_` and
-// whose name is at `node`, is called on when the source names none, or null.
+// The value that a function, which is a member of the struct `type` and whose
+// name is at `node`, is called on when the source names none, or null.
 private Nullable!Value receiverFor(Reading)(
     ref Reading reading,
-    in InstanceIndex scope_,
+    in Type type,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
     import snakebite.frontends.rules.entities: isInContext, thisValue;
     import snakebite.frontends.rules.withs: subjectFor;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const type = aggregateOfMembers(*elaboration, scope_);
-    if (type.isNull)
-        return Nullable!Value.init;
     const name = reading.node(node).kind == Node.Kind.instance
         ? reading.firstChild(node)
         : node;
     const subject = subjectFor(
         reading,
         name,
-        (in Type subject) => hasMembersOf(*elaboration, subject, type.get),
+        (in Type subject) => hasMembersOf(*elaboration, subject, type),
     );
     if (!subject.isNull)
         return subject;
     const this_ = thisValue(reading, node);
     const isOwn = !this_.isNull
-        && hasMembersOf(*elaboration, this_.get.type, type.get);
+        && hasMembersOf(*elaboration, this_.get.type, type);
     const isPlainName = reading.node(name).kind != Node.Kind.dot;
     if (!isOwn && isPlainName && isInContext(reading, node))
         reading.notImplemented(
@@ -2348,10 +2385,7 @@ private Nullable!Match matchOfEnum(Lookup)(
 
     const target = argument.enum_;
     argument.enum_ = EnumTarget.init;
-    if (target.isFolded)
-        argument.type = target.type;
-    const isEnum = !target.isFolded
-        && elaboration.kindOf(to) == TypeTable.Kind.enum_
+    const isEnum = elaboration.kindOf(to) == TypeTable.Kind.enum_
         && conversionOf(elaboration, target.type, to) != Match.none;
     if (!isEnum)
         return matchOfCalled(elaboration, argument, to, /*isRef*/ false);

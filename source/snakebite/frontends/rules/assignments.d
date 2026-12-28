@@ -129,7 +129,8 @@ package Value targetOf(Reading)(
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, fullImport, message,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));

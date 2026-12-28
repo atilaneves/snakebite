@@ -1184,6 +1184,7 @@ private bool demandMember(Lookup)(
     in Meaning symbol,
     in TemplateIndex template_,
 ) {
+    import snakebite.frontends.rules.attributes: checkAttributes;
     import snakebite.frontends.rules.requests: demandPlain;
 
     const function_ = demandPlain(elaboration, scope_, symbol, template_);
@@ -1197,6 +1198,7 @@ private bool demandMember(Lookup)(
             record.calledWith,
             "this function in a struct of a template or of a function",
         );
+    checkAttributes(elaboration, scope_, record);
     elaboration.addStart(
         scope_.module_,
         record.startRole.get,

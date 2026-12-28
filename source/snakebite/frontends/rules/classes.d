@@ -300,7 +300,7 @@ package bool isVirtual(in Scope scope_, in TemplateIndex template_)
         return false;
     if (Identifiers.isOfLifetime(scope_.identifierOf(record.name)))
         return false;
-    final switch (record.attributes.visibility) with (Visibility) {
+    final switch (record.attributes.visibility.kind) with (Visibility.Kind) {
         case private_, package_, namedPackage:
             return false;
         case public_, protected_:
@@ -792,7 +792,7 @@ private void stopAtHiddenConstructor(Lookup)(
         return;
     foreach (each; constructors(elaboration, base)) {
         const record = scope_.template_(each);
-        final switch (record.attributes.visibility) with (Visibility) {
+        final switch (record.attributes.visibility.kind) with (Visibility.Kind) {
             case public_, protected_:
                 break;
             case private_, package_, namedPackage:

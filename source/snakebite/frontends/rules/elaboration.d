@@ -20,6 +20,7 @@ import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
 import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.knownattributes: KnownAttributes;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.reading: OpenCall;
@@ -181,6 +182,8 @@ package(snakebite.frontends) struct Scope {
 //   program;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
+//   `isInPackageOf(user, module_, numNameParts)`: as above, for the package
+//   around `module_` that has this number of parts in its name;
 //   `isPackage(module_)`: whether the module is the `package.d` of a package;
 //   `spellingOf(identifier)`: the text of an identifier;
 //   `nameOf(module_)`: the identifiers of the name of a module;
@@ -247,6 +250,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The names that the mixins declare.
     private MixedNames _mixedNames;
     private DeclaredNodes _declaredNodes;
+    private KnownAttributes _knownAttributes;
+    // The attributes of the source whose arguments the rules are reading, the
+    // innermost last.
+    private Column!(KnownAttributes.Key) _openAttributes;
+    // Whether a declaration has asked for attributes, which is before dmd
+    // demands their values.
+    package bool hasEarlyRequest;
     private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
@@ -262,6 +272,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package imported!"snakebite.native.address".Address[Type] typeInfos;
     // Those of each enum follow each other.
     private Column!EnumMember _enumMembers;
+    // Whether an enum of the program has no members. Nearly no program has
+    // one, and to look for it in each type costs 0.5 % of the instructions of
+    // a module of functions.
+    private bool _hasOpaqueEnum;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
@@ -424,6 +438,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _mixedNames = MixedNames(numExpectedMixins);
         _notedUses = NotedUses(numExpectedMixins);
         _declaredNodes = DeclaredNodes(numExpectedMixins);
+        _knownAttributes = KnownAttributes(numExpectedMixins);
     }
 
     // What the code of the functions needs.
@@ -818,6 +833,49 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The rules make a scope for each member that they look up.
     pragma(inline, true)
+    // The scope of `instance`, or of `module_` when there is no instance.
+    package Scope scopeIn(in ModuleIndex module_, in InstanceIndex instance) {
+        return instance.isNone ? scopeOf(module_) : scopeOf(instance);
+    }
+
+    // The rules read the arguments of the attribute `key` until the result
+    // goes.
+    package auto startAttribute(in KnownAttributes.Key key) return
+        @safe nothrow pure
+    {
+        // `auto`: the result moves out.
+        auto truncated = _openAttributes.truncatedAtEnd;
+        _openAttributes.put(key);
+        return truncated;
+    }
+
+    package bool isInAttribute() const @safe @nogc nothrow pure {
+        return _openAttributes.length != 0;
+    }
+
+    package bool isReading(in KnownAttributes.Key attribute) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind;
+
+        return _openAttributes.items.canFind(attribute);
+    }
+
+    // What the arguments of the attribute `key` mean, as a sequence, or
+    // `Meaning.unset` when nothing asked for them.
+    package Meaning knownArguments(in KnownAttributes.Key key) const
+        @safe @nogc nothrow pure
+    {
+        return _knownAttributes.find(key);
+    }
+
+    package void addKnownArguments(
+        in KnownAttributes.Key key,
+        in Meaning arguments,
+    ) {
+        _knownAttributes.add(key, arguments);
+    }
+
     package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
@@ -1048,6 +1106,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const index = openIndex(scope_.instance);
         return index != _openBlocks.length
             && scope_.positionOf(_openBlocks.items[index].reached) <= position;
+    }
+
+    // Whether `node` uses the names visible in its declaration at its place in
+    // the text. D keeps that resolution when it reads an attribute again.
+    package bool readsAtDeclaration(in Scope scope_, in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        if (node.isNone)
+            return false;
+        if (isInnermost(scope_.instance)
+                && _openBlocks.length > _numBlocksOutside) {
+            const reached = _openBlocks.items[$ - 1].reached;
+            if (!reached.isNone && reached.value <= node.value
+                    && node.value < scope_.after(reached).value)
+                return true;
+        }
+        if (!isInAttribute)
+            return false;
+        const active = _openAttributes.items[$ - 1];
+        const attribute = active.nodeIn(scope_.module_, scope_.instance);
+        return !attribute.isNone && attribute.value < node.value
+            && node.value < scope_.after(attribute).value
+            && knownArguments(active) != Meaning.unset;
     }
 
     // Whether the rules read the block of the instance of `scope_` now, and the
@@ -1413,6 +1494,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         foreach (member; members)
             _enumMembers.put(member);
         _declaredTypes[index].endOfEnumMembers = _enumMembers.next;
+        _hasOpaqueEnum |= _declaredTypes[index].firstEnumMember
+            == _declaredTypes[index].endOfEnumMembers;
+    }
+
+    package bool hasOpaqueEnum() const @safe @nogc nothrow pure {
+        return _hasOpaqueEnum;
     }
 
     package uint numEnumMembersOf(in Type enum_) const
@@ -1619,6 +1706,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const
     {
         return _lookup.isInPackageOf(user, module_);
+    }
+
+    package bool isInPackageOf(
+        in ModuleIndex user,
+        in ModuleIndex module_,
+        in uint numNameParts,
+    ) const {
+        return _lookup.isInPackageOf(user, module_, numNameParts);
     }
 
     package bool isPackage(in ModuleIndex module_) const {
@@ -1837,9 +1932,20 @@ package struct Local {
     // What D knows of the value of a variable that cannot change, for an
     // integer.
     package Nullable!Range range;
+    // The declaration of a variable, or none for a parameter or a variable that
+    // can have no attribute.
+    package NodeIndex node;
     // The slot that means it.
     private InstanceIndex _instance;
     private MemberSlot _slot;
+
+    package InstanceIndex function_() const @safe @nogc nothrow pure {
+        return _instance;
+    }
+
+    package MemberSlot slot() const @safe @nogc nothrow pure {
+        return _slot;
+    }
 }
 
 

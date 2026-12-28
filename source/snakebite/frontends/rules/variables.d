@@ -79,6 +79,10 @@ package Meaning declaredVariable(Lookup)(
     const type = typeOf(elaboration, scope_, parts, initial);
     if (type.isNull)
         return Meaning.invalid;
+    const record = scope_.variableAt(parts.record);
+    // dmd: "cannot use template to add field to aggregate".
+    if (record.isLikeField && type.get.qualifiers != Qualifiers.none)
+        return Meaning.invalid;
     if (elaboration.hasInout(type.get))
         scope_.notImplemented(node, "an `inout` variable of a module");
     // `auto`: it gets what follows from the declaration.
@@ -88,7 +92,7 @@ package Meaning declaredVariable(Lookup)(
         instance: scope_.instance,
         node: node,
         name: scope_.identifierAt(parts.name),
-        record: scope_.variableAt(parts.record),
+        record: record,
         state: initial == Meaning.unset
             ? DeclaredVariable.State.unread
             : DeclaredVariable.State.valid,
@@ -129,6 +133,8 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     const value = anyOperand(reading, parts.initializer);
     if (reading.isInvalid || value.type.isAny(BasicType.void_))
         return Nullable!Type.init;
+    if (value.type.isFixed)
+        checkNamedIsTyped(elaboration, scope_, parts.initializer);
     // Not `auto`, which is `const` here: `nullable` keeps a qualifier.
     Type type = elaboration.qualified(value.type, qualifiers.get);
     if (value.isConstant && (value.isNumber || value.isText)) {
@@ -211,6 +217,15 @@ private bool demandInitial(Lookup)(
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
     const isValid = readInitial(elaboration, index);
+    const own = elaboration.scopeOf(variable);
+    // dmd reads the value of a variable that is not fixed after all the
+    // declarations.
+    if (!isValid && !variable.isFixed && variable.instance.isNone
+            && own.isWaiting)
+        own.notImplemented(
+            variable.node,
+            "a variable whose value can use a later mixin or `static if`",
+        );
     elaboration.variableAt(index).state = isValid ? State.valid : State.invalid;
     return isValid;
 }
@@ -341,12 +356,67 @@ package Meaning ofVariable(Lookup)(
     const variable = elaboration.variableAt(index);
     if (!variable.isFixed || variable.record.isExtern)
         return Meaning.invalid;
+    if (elaboration.isInAttribute)
+        checkIsTyped(elaboration, variable, scope_, node);
     if (!demandInitial(elaboration, index))
         return Meaning.invalid;
     const initial = elaboration.variableAt(index).initial;
     if (initial == Meaning.unset)
         scope_.notImplemented(node, "the value of this variable");
     return initial;
+}
+
+
+// Stops when dmd can read the type of `variable` at `node` before it gives the
+// variable the qualifiers that are before the type: `im` is an `int` in
+// `enum a = im; immutable int im = 1;`. After that it is an `immutable(int)`,
+// and an earlier use can ask for the variable first.
+package void checkIsTyped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.statements: qualifiersOfInferred;
+
+    const place = elaboration.analysisPlace;
+    if (place.module_ != variable.module_ || !variable.instance.isNone)
+        return;
+    const own = elaboration.scopeOf(variable);
+    const type = own.parts!StaticVariableParts(variable.node).type;
+    if (own.node(type).kind != Node.Kind.qualified
+            || !qualifiersOfInferred(own, type).isNull)
+        return;
+    const position = own.source.placeInFile(own.positionOf(variable.node));
+    if (position >= place.position)
+        scope_.notImplemented(
+            node,
+            "the type of a variable with a qualifier before its declaration",
+        );
+}
+
+
+// As above, for the variable that the expression at `node`, whose type a
+// declaration takes, names. Another expression needs no check.
+package void checkNamedIsTyped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const part = unmixed(elaboration, scope_, node);
+    if (part.isNone || !isName(scope_.node(part).kind))
+        return;
+    const named = meaningOf(elaboration, scope_, part);
+    if (named.isVariable)
+        checkIsTyped(
+            elaboration,
+            elaboration.variableAt(named.variable),
+            scope_,
+            part,
+        );
 }
 
 
@@ -369,6 +439,8 @@ package Value variableValue(Reading)(
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);
     if (!isKnown)
         return storedVariable(reading, index, node);
+    if (elaboration.isInAttribute)
+        checkIsTyped(*elaboration, variable, reading.source, node);
     if (!demandInitial(*elaboration, index))
         return reading.invalid;
     const initial = elaboration.variableAt(index).initial;

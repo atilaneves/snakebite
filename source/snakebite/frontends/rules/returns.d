@@ -213,7 +213,7 @@ private void readReturns(Reading)(
                 assert_, alias_, enumConstant, enumType, importedName,
                 template_, aggregate, staticAssert, foreachForm, variableRecord,
                 breakTo, continueTo, goto_, gotoDefault, gotoCase,
-                staticVariable, fullImport, message, templateMixin:
+                staticVariable, attribute, fullImport, message, templateMixin:
         case Node.Kind.expression:
         // A part of a statement, such as its condition or its name.
         case integer, boolean, name, slot, comma, assign, conditional, andAnd,

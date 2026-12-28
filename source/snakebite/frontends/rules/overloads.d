@@ -260,8 +260,17 @@ package InstanceIndex choose(Lookup)(
         // program, also when another template matches.
         if (match.isNull)
             return InstanceIndex.init;
-        if (match.get.isNone)
+        if (match.get.isNone) {
+            const canHaveFunction = isCall && hasOthers
+                && record.form == Template.Form.block;
+            if (canHaveFunction && hasFunction(elaboration, instance))
+                module_.notImplementedAt(
+                    module_.positionOf(record.parameters),
+                    "a call that gives the arguments of a template to the"
+                        ~ " function in it",
+                );
             continue;
+        }
         // dmd makes the instance of such a template. When that is no function,
         // the call has no function, also when another one matches
         // (`applyTemplate` in `functionResolve` in `templatesem.d`).
@@ -364,6 +373,31 @@ package InstanceIndex choose(Lookup)(
     return isAmbiguous || bestMatch.isRefused
         ? InstanceIndex.init
         : best;
+}
+
+
+// Whether the block of the template of `instance` has a function, and no
+// template, with the name of the template. dmd then takes the arguments of the
+// template from the ones of a call (`onemember` of `TemplateDeclaration`).
+private bool hasFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+) {
+    import snakebite.frontends.rules.declarations: memberAt, templateOf;
+    import snakebite.frontends.syntax.parser: Validity;
+
+    const own = elaboration.instance(instance);
+    if (elaboration.readBody(own.module_, own.template_) != Validity.valid)
+        return false;
+    const slot = elaboration.templateOf(instance).eponymousSlot;
+    if (slot.isNone)
+        return false;
+    const scope_ = elaboration.scopeOf(instance);
+    const member = memberAt(elaboration, scope_, slot);
+    return !member.isNone
+        && scope_.node(member).kind == Node.Kind.template_
+        && scope_.template_(templateOf(scope_, member)).form
+            == Template.Form.function_;
 }
 
 
@@ -1457,14 +1491,14 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                 break;
             case parameter, boolean, break_, continue_, plainName, null_,
                     string_, dollar, obsoleteType, typeKeyword, templateRecord,
-                    importedName, functionLiteral, fullImport, message,
-                    foreachForm, missing, variable, uninitialized, compound,
-                    expression, if_, while_, do_, for_, return_, comma, assign,
-                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                    postfixStep, cast_, call, addressOf, dereference, dot,
-                    instance, arrayLiteral, typeof_, vector, is_, traits,
-                    alias_, enumConstant, enumType, enumMember, aggregate,
-                    bases, super_, new_, typeid_, field, template_,
+                    importedName, functionLiteral, attribute, fullImport,
+                    message, foreachForm, missing, variable, uninitialized,
+                    compound, expression, if_, while_, do_, for_, return_,
+                    comma, assign, conditional, andAnd, orOr, binary, unary,
+                    not, prefixStep, postfixStep, cast_, call, addressOf,
+                    dereference, dot, instance, arrayLiteral, typeof_, vector,
+                    is_, traits, alias_, enumConstant, enumType, enumMember,
+                    aggregate, bases, super_, new_, typeid_, field, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
                     staticAssert, assert_, with_, namedArgument, floating_,
                     variableRecord, breakTo, continueTo, goto_, gotoDefault,

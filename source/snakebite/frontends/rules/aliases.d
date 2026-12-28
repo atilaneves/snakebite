@@ -21,9 +21,10 @@ package Meaning aliasedMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex written,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.compiletime: isName, meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
+    import snakebite.frontends.rules.traits: isRefusedName;
 
     const node = unmixed(elaboration, scope_, written);
     if (node.isNone)
@@ -31,9 +32,20 @@ package Meaning aliasedMeaning(Lookup)(
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.dot)
         return aliasedMember(elaboration, scope_, node);
+    if (kind == Node.Kind.qualified) {
+        // dmd drops the qualifier of a name that is no type.
+        const named = scope_.firstChild(node);
+        const inner = isName(scope_.node(named).kind)
+            ? aliasedMeaning(elaboration, scope_, named)
+            : Meaning.unset;
+        if (inner.isValid && !inner.isType && !inner.isSequence)
+            return inner;
+    }
     const meaning = meaningOf(elaboration, scope_, node);
     if (meaning.isRuntime)
         scope_.notImplemented(node, "an alias of this value");
+    if (isRefusedName(elaboration, scope_, meaning, node))
+        return Meaning.invalid;
     if (!meaning.isValue)
         return meaning;
     if (kind == Node.Kind.traits)
@@ -42,12 +54,12 @@ package Meaning aliasedMeaning(Lookup)(
     // know of an item if it was a name.
     if (kind == Node.Kind.index)
         scope_.notImplemented(node, "an alias of a value in a sequence");
-    const isName = scope_.node(node).isIdentifier
+    const hasName = scope_.node(node).isIdentifier
         || (kind == Node.Kind.moduleScope
             && propertyOfModule(elaboration, scope_, node) == Meaning.unset)
         || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral;
-    return isName ? meaning : Meaning.invalid;
+    return hasName ? meaning : Meaning.invalid;
 }
 
 

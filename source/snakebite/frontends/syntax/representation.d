@@ -14,7 +14,7 @@ private:
 import core.stdc.limits: CHAR_BIT;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, ConditionIndex, DeclarationIndex, GroupIndex,
+    AttributeIndex, BlockIndex, ConditionIndex, DeclarationIndex, GroupIndex,
     IdentifierNumber, ImportIndex, LiteralIndex, MemberSlot, NameIndex,
     NodeIndex, Number, StorageBits, StringIndex, TemplateIndex,
     VariableRecordIndex;
@@ -309,6 +309,10 @@ package(snakebite.frontends) struct Node {
         expansion,       // expression...; `memberSlot`
         // `mixin name!(argument...) name;`. The last child can be absent.
         templateMixin,   // instance or name, plainName; `memberSlot`
+        // An attribute that a source declares itself, after the declaration
+        // that has it or before the declarations that have it, or in the node
+        // of a parameter or of a member of an enum.
+        attribute,       // expression or type...; `attributeForm`
     }
 
     package(snakebite.frontends) Kind kind;
@@ -316,7 +320,68 @@ package(snakebite.frontends) struct Node {
     // can, but for one of a variable: it can mean a function, which the rules
     // find out. The parser knows this when it has read the node, so that a rule
     // reads a node again only when it can.
-    package(snakebite.frontends) bool assigns;
+    package(snakebite.frontends) bool assigns() const
+        @safe @nogc nothrow pure
+    {
+        return (_flags & Flag.assigns) != 0;
+    }
+
+    package void assigns(in bool value) @safe @nogc nothrow pure {
+        setFlag(Flag.assigns, value);
+    }
+
+    // Whether parentheses are around a name, or around what is named through
+    // another name: `(a)` or `(a.b)`. For D it can then be a value and not the
+    // thing that has the name.
+    package(snakebite.frontends) bool isInParentheses() const
+        @safe @nogc nothrow pure
+    {
+        return (_flags & Flag.isInParentheses) != 0;
+    }
+
+    package void setInParentheses() @safe @nogc nothrow pure {
+        setFlag(Flag.isInParentheses, true);
+    }
+
+    // Whether an `enumConstant` is a member of an enum with no name.
+    package(snakebite.frontends) bool isMemberOfEnum() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.enumConstant)
+    {
+        return (_flags & Flag.isMemberOfEnum) != 0;
+    }
+
+    package static Node ofMemberOfEnum() @safe @nogc nothrow pure {
+        // `auto`: it gets the flag.
+        auto node = Node.ofKind(Kind.enumConstant);
+        node.setFlag(Flag.isMemberOfEnum, true);
+        return node;
+    }
+
+    // Whether a `parameter` or an `enumMember` has an attribute of the source.
+    package(snakebite.frontends) bool hasUserAttributes() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.parameter || kind == Kind.enumMember)
+    {
+        return (_flags & Flag.hasUserAttributes) != 0;
+    }
+
+    package void setUserAttributes() @safe @nogc nothrow pure {
+        setFlag(Flag.hasUserAttributes, true);
+    }
+
+    private void setFlag(in Flag flag, in bool value) @safe @nogc nothrow pure {
+        _flags = cast(ubyte) (value ? _flags | flag : _flags & ~flag);
+    }
+
+    private enum Flag : ubyte {
+        assigns = 1,
+        isInParentheses = 2,
+        isMemberOfEnum = 4,
+        hasUserAttributes = 8,
+    }
+
+    private ubyte _flags;
     // The second value of a node that has two, or the one of a parent.
     private ushort _small;
     // The number that a leaf has. A parent has the index after its last
@@ -440,6 +505,31 @@ package(snakebite.frontends) struct Node {
 
     package static Node ofMessage() @safe @nogc nothrow pure {
         return Node(Kind.message, /*small*/ 0, /*operand*/ 0);
+    }
+
+    package(snakebite.frontends) enum AttributeForm : ubyte {
+        // The arguments of `@(...)`, or the one of `@a`.
+        user,
+        // As above, for a parameter, which is outside the function.
+        ofParameter,
+        // As above, for a member of an enum: dmd reads its arguments but does
+        // not run them.
+        ofEnumMember,
+        // The text in `deprecated(...)`.
+        message,
+    }
+
+    package static Node ofAttribute(in AttributeForm form)
+        @safe @nogc nothrow pure
+    {
+        return Node(Kind.attribute, form, /*operand*/ 0);
+    }
+
+    package(snakebite.frontends) AttributeForm attributeForm() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.attribute)
+    {
+        return cast(AttributeForm) _small;
     }
 
     // `slotsEnd` is the slot after the last one that the loop declares.
@@ -602,7 +692,7 @@ package(snakebite.frontends) struct Node {
                     arrayLiteral, namedArgument, qualified, pointer,
                     functionType, parameterType, typeof_, vector, is_, traits,
                     alias_, enumConstant, enumType, enumMember, successor,
-                    aggregate, bases, super_, new_, typeid_, field,
+                    aggregate, attribute, bases, super_, new_, typeid_, field,
                     staticVariable, template_, templateParameter, aliasAssign,
                     staticIf, staticForeach, staticAssert, mixedPart, expansion,
                     templateMixin, scopeGuard, tryFinally:
@@ -652,6 +742,23 @@ package(snakebite.frontends) struct Node {
     in (kind == Kind.index || kind == Kind.slice)
     {
         return (_small & valueAskedBit) != 0;
+    }
+
+    // For a `typeof` with a name after it, where D reads both as a type.
+    package void setInType() @safe @nogc nothrow pure
+    in (kind == Kind.typeof_)
+    {
+        _small = inTypeBit;
+    }
+
+    private enum inTypeBit = 1;
+
+
+    // See `setInType`.
+    package(snakebite.frontends) bool isInType() const @safe @nogc nothrow pure
+    in (kind == Kind.typeof_)
+    {
+        return _small == inTypeBit;
     }
 
     // The operator of an `is()` is after the type in the text.
@@ -788,9 +895,9 @@ package(snakebite.frontends) struct Node {
                     enumMember, successor, aggregate, bases, super_, new_,
                     typeid_, field, staticVariable, template_,
                     templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, templateMixin, fileName, lineNumber,
-                    scopeGuard, tryFinally:
+                    staticAssert, assert_, attribute, fullImport, message,
+                    lateName, mixedPart, expansion, templateMixin, fileName,
+                    lineNumber, scopeGuard, tryFinally:
                 return false;
         }
     }
@@ -811,11 +918,11 @@ package(snakebite.frontends) struct Node {
                 return true;
             case parameter, integer, boolean, absent, break_, continue_,
                     plainName, null_, floating_, string_, dollar, typeKeyword,
-                    templateRecord, importedName, functionLiteral, fullImport,
-                    message, foreachForm, missing, variable, uninitialized,
-                    compound, expression, if_, while_, do_, for_, return_,
-                    comma, assign, conditional, andAnd, orOr, binary, unary,
-                    not, prefixStep, postfixStep, cast_, call, addressOf,
+                    templateRecord, importedName, functionLiteral, attribute,
+                    fullImport, message, foreachForm, missing, variable,
+                    uninitialized, compound, expression, if_, while_, do_, for_,
+                    return_, comma, assign, conditional, andAnd, orOr, binary,
+                    unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, arrayLiteral, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, bases,
                     super_, new_, typeid_, field, template_, templateParameter,
@@ -873,9 +980,9 @@ package(snakebite.frontends) struct Node {
                     enumConstant, enumType, enumMember, successor, aggregate,
                     bases, super_, new_, typeid_, field, staticVariable,
                     template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, fullImport, message,
-                    lateName, expansion, templateMixin, fileName, lineNumber,
-                    scopeGuard, tryFinally:
+                    staticForeach, staticAssert, assert_, attribute, fullImport,
+                    message, lateName, expansion, templateMixin, fileName,
+                    lineNumber, scopeGuard, tryFinally:
                 return ConditionForm.other;
         }
     }
@@ -954,9 +1061,9 @@ package(snakebite.frontends) struct Node {
                     parameterType, typeof_, vector, is_, traits, enumMember,
                     successor, namedArgument, with_, templateParameter,
                     aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    fullImport, message, lateName, mixedPart, expansion,
-                    templateMixin, super_, new_, typeid_, bases, fileName,
-                    lineNumber, scopeGuard, tryFinally:
+                    attribute, fullImport, message, lateName, mixedPart,
+                    expansion, templateMixin, super_, new_, typeid_, bases,
+                    fileName, lineNumber, scopeGuard, tryFinally:
                 return false;
         }
     }
@@ -1531,6 +1638,9 @@ package(snakebite.frontends) struct VariableRecord {
     package(snakebite.frontends) bool isGshared;
     // Whether it has `extern` with no language: another object has it.
     package(snakebite.frontends) bool isExtern;
+    // Whether it is in a template of a struct with no `static`: dmd first takes
+    // it for a field.
+    package(snakebite.frontends) bool isLikeField;
     // Whether its value is `void`.
     package(snakebite.frontends) bool isUninitialized;
     // As those of `FunctionAttributes`.
@@ -1590,6 +1700,21 @@ package(snakebite.frontends) struct FunctionAttributes {
     package(snakebite.frontends) Linkage linkage = Linkage.default_;
     // The name that the text gives the symbol of the function, or none.
     package(snakebite.frontends) NameIndex symbolName;
+    // The last one of those that the source declares itself, or none: see
+    // `UserAttribute`.
+    package(snakebite.frontends) AttributeIndex lastUserAttribute;
+
+    // These without those that the source declares itself, which only
+    // `__traits(getAttributes)` can see.
+    package(snakebite.frontends) FunctionAttributes withoutUserAttributes() const
+        @safe @nogc nothrow pure
+    {
+        // Not `auto`, which is `const` here: it loses them.
+        FunctionAttributes result = this;
+        result.lastUserAttribute = AttributeIndex.init;
+        return result;
+    }
+
     // Whether that name is the one of an operation of the compiler.
     package(snakebite.frontends) bool isIntrinsic;
 
@@ -1633,6 +1758,9 @@ package(snakebite.frontends) struct FunctionAttributes {
         const isOfThread = isStatic || (qualifiers & Qualifiers.shared_);
         result.isGshared = isGshared || (outer.isGshared && !isOfThread);
         result.qualifiers = qualifiersWithin(outer.qualifiers);
+        // The first own one has the last outer one before it.
+        if (lastUserAttribute.isNone)
+            result.lastUserAttribute = outer.lastUserAttribute;
         return result;
     }
 
@@ -1926,23 +2054,50 @@ package(snakebite.frontends) struct TemplateName {
 package(snakebite.frontends) enum uint noEnd = uint.max;
 
 
-package(snakebite.frontends) enum Visibility : ubyte {
-    public_,
-    package_,
-    // `package(name)`.
-    namedPackage,
-    private_,
-    // For a declaration of a module as `private_`. But a module that imports
-    // the module also searches what the module imports with it.
-    protected_,
+// Which modules see a declaration.
+package(snakebite.frontends) struct Visibility {
+    package(snakebite.frontends) enum Kind : ubyte {
+        public_,
+        package_,
+        // `package(name)`.
+        namedPackage,
+        private_,
+        // For a declaration of a module as `private_`. But a module that
+        // imports the module also searches what the module imports with it.
+        protected_,
+    }
+
+    package(snakebite.frontends) enum public_ = Visibility(Kind.public_);
+    package(snakebite.frontends) enum package_ = Visibility(Kind.package_);
+    package(snakebite.frontends) enum private_ = Visibility(Kind.private_);
+    package(snakebite.frontends) enum protected_ = Visibility(Kind.protected_);
+
+    package(snakebite.frontends) Kind kind;
+    // Of `package(name)`. The package is one around the module, so the number
+    // of the parts of its name says which one.
+    package(snakebite.frontends) ubyte numNameParts;
 }
 
 
-// A node that counts only when the module has what is in a condition.
-package(snakebite.frontends) struct ConditionalNode {
+// An attribute that a source declares itself, such as `@a` or `@(b, 2)`, or the
+// message of a `deprecated`.
+package(snakebite.frontends) struct UserAttribute {
+    // An `attribute`.
     package(snakebite.frontends) NodeIndex node;
-    // The innermost condition around it, or none.
+    // The one before it for the same declaration, which can be around the
+    // declaration, or none.
+    package(snakebite.frontends) AttributeIndex before;
+    // The template that has the text of it, or none.
+    package(snakebite.frontends) TemplateIndex template_;
+    // The innermost condition of the module around it, or none.
     package(snakebite.frontends) ConditionIndex condition;
+}
+
+
+// A declaration with an attribute of the source.
+private struct Attributed {
+    private NodeIndex _node;
+    private AttributeIndex _last;
 }
 
 
@@ -2094,6 +2249,7 @@ package(snakebite.frontends) struct Extent {
     private NodeIndex _node = NodeIndex(0);
     private DeclarationIndex _declaration = DeclarationIndex(0);
     private ImportIndex _import = ImportIndex(0);
+    private AttributeIndex _attribute = AttributeIndex(0);
 
     // The first node after the place.
     package NodeIndex node() const {
@@ -2114,6 +2270,10 @@ package(snakebite.frontends) struct Extent {
 
     package(snakebite.frontends) auto importsTo(in Extent end) const {
         return indices(_import, end._import);
+    }
+
+    package(snakebite.frontends) auto attributesTo(in Extent end) const {
+        return indices(_attribute, end._attribute);
     }
 
     private static auto indices(Index)(in Index first, in Index end) {
@@ -2149,8 +2309,10 @@ package(snakebite.frontends) struct Representation {
     private Column!char _text;
     private Column!(Block, BlockIndex) _blocks;
     private Column!(Declaration, DeclarationIndex) _declarations;
-    // The attributes that the source gives the `unittest` blocks.
-    private Column!ConditionalNode _sourceAttributes;
+    private Column!(UserAttribute, AttributeIndex) _userAttributes;
+    // The declarations with such an attribute, but functions and templates, in
+    // the order of the nodes.
+    private Column!Attributed _attributed;
     // See `setMixedVisibility`. A module has few of them.
     private Visibility[NodeIndex] _mixedVisibilities;
     // The first declaration of the module with each name.
@@ -2890,6 +3052,9 @@ package(snakebite.frontends) struct Representation {
     package void takeBackNodes(in NodeIndex first) @safe @nogc nothrow pure {
         _nodes.truncate(first.value);
         _positions.truncate(first.value);
+        while (_attributed.length != 0
+                && _attributed.items[$ - 1]._node.value >= first.value)
+            _attributed.truncate(_attributed.length - 1);
     }
 
     // As `setNode` with no position, for a node whose text starts at the byte
@@ -3088,16 +3253,62 @@ package(snakebite.frontends) struct Representation {
         return Children(&this, first, _nodes.next);
     }
 
-    package void addSourceAttribute(in ConditionalNode attribute)
+    package AttributeIndex addAttribute(in UserAttribute attribute)
         @safe nothrow pure
     {
-        _sourceAttributes.put(attribute);
+        return _userAttributes.put(attribute);
     }
 
-    package(snakebite.frontends) const(ConditionalNode)[] sourceAttributes()
-        const return @safe @nogc nothrow pure
+    package void setAttribute(
+        in AttributeIndex index,
+        in UserAttribute attribute,
+    ) @safe @nogc nothrow pure {
+        _userAttributes[index] = attribute;
+    }
+
+    package(snakebite.frontends) UserAttribute attribute(
+        in AttributeIndex index,
+    ) const @safe @nogc nothrow pure {
+        return _userAttributes[index];
+    }
+
+    package(snakebite.frontends) const(UserAttribute)[] userAttributes() const
+        return @safe @nogc nothrow pure
     {
-        return _sourceAttributes.items;
+        return _userAttributes.items;
+    }
+
+    // The declaration at `node`, the last one that the parser came to, has the
+    // attribute `last` and those before it, or none.
+    package void setAttributes(in NodeIndex node, in AttributeIndex last)
+        @safe nothrow pure
+    in (_attributed.length == 0
+        || _attributed.items[$ - 1]._node.value < node.value)
+    {
+        pragma(inline, true);
+
+        if (!last.isNone)
+            _attributed.put(Attributed(node, last));
+    }
+
+    // The last attribute of the declaration at `node`, or none. A function and
+    // a template have it in `Template.attributes`.
+    package(snakebite.frontends) AttributeIndex attributesOf(
+        in NodeIndex node,
+    ) const @safe @nogc nothrow pure {
+        import std.algorithm.iteration: map;
+        import std.range: assumeSorted;
+
+        const numBefore = _attributed.items
+            .map!(each => each._node.value)
+            .assumeSorted
+            .lowerBound(node.value)
+            .length;
+        const isThere = numBefore != _attributed.length
+            && _attributed.items[numBefore]._node == node;
+        return isThere
+            ? _attributed.items[numBefore]._last
+            : AttributeIndex.init;
     }
 
     // The text around the mixin at `mixin_`, which is not in a template, gives
@@ -3136,6 +3347,7 @@ package(snakebite.frontends) struct Representation {
             _nodes.next,
             _declarations.next,
             _imports.next,
+            _userAttributes.next,
         );
     }
 

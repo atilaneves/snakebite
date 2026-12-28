@@ -73,6 +73,11 @@ public enum ObjectMember {
 }
 
 
+// The packages and the name of the module of druntime whose types have a meaning
+// for the compiler as attributes, such as `@standalone`.
+public immutable string[] moduleOfAttributes = ["core", "attribute"];
+
+
 // The hook that makes a new array, whose elements start with zero bytes only
 // when `isZero`.
 public DruntimeHook newArrayHook(in bool isZero) @safe @nogc nothrow pure {

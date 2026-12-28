@@ -89,7 +89,7 @@ package struct Parameters {
                     parameterType, parameter, absent, break_, continue_,
                     breakTo, continueTo, goto_, gotoDefault, gotoCase,
                     plainName, obsoleteType, typeKeyword, templateRecord,
-                    importedName, fullImport, message, foreachForm,
+                    importedName, attribute, fullImport, message, foreachForm,
                     variableRecord, missing, variable, uninitialized, if_,
                     while_, do_, for_, switch_, finalSwitch, case_, caseRange,
                     default_, label, foreach_, with_, return_, alias_,
@@ -420,7 +420,7 @@ private Match deduced(Lookup)(
                 enumType, enumMember, successor, aggregate, bases, super_, new_,
                 typeid_, field, template_, templateParameter, aliasAssign,
                 staticVariable, staticIf, staticForeach, staticAssert, assert_,
-                fullImport, message, lateName, mixedPart, expansion,
+                attribute, fullImport, message, lateName, mixedPart, expansion,
                 templateMixin, fileName, lineNumber, scopeGuard, tryFinally:
             break;
     }

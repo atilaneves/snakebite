@@ -187,8 +187,8 @@ package Meaning calledMeaning(Lookup)(
                 "the choice of a function for a zero of an enum",
             );
         const enum_ = value.conversions.enum_;
-        const isOfEnum = !enum_.isNone
-            && (enum_.isFolded || value.type.isBasic);
+        const isOfEnum =
+            !enum_.isNone && !enum_.isFolded && value.type.isBasic;
         if (isNumber)
             elaboration.hold(
                 elaboration.ofValue(TypedValue(value.type, value.constant)),
@@ -198,7 +198,10 @@ package Meaning calledMeaning(Lookup)(
                 elaboration.ofRuntime(value.type, enum_),
             );
         else
-            elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
+            // dmd folds an argument before it looks for the function.
+            elaboration.hold(
+                Meaning.ofRuntime(value.foldedType, value.hasAddress),
+            );
     }
     const Arguments arguments = {
         first: first,
@@ -524,8 +527,7 @@ package Meaning holdArguments(Lookup)(
         const meaning = argumentMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
-                || meaning.isField)
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",
@@ -567,25 +569,36 @@ private Meaning asArgument(Lookup)(
 
 // What the argument at `node` of a template means. D runs an expression that
 // makes a new value; another one can stand for a variable.
-private Meaning argumentMeaning(Lookup)(
+package Meaning argumentMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex written,
 ) {
+    // Nearly each argument is a name or a type. A call for each one costs 0.5 %
+    // of the instructions of a module of templates.
+    pragma(inline, true);
+    import snakebite.frontends.rules.checking: foldedMeaning, withTypeOfArm;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.mixins: unmixed;
 
-    const meaning = meaningOf(elaboration, scope_, written);
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
+    const item = scope_.node(node);
+    const meaning = item.kind == Node.Kind.conditional
+        ? foldedMeaning(elaboration, scope_, node)
+        : meaningOf(elaboration, scope_, node);
     if (!meaning.isRuntime)
         return meaning;
-    const node = unmixed(elaboration, scope_, written);
-    const item = scope_.node(node);
     const isMade =
         item.kind == Node.Kind.call || item.kind == Node.Kind.arrayLiteral;
-    return isMade || item.isOperator
-        ? withValue(elaboration, scope_, meaning, node)
-        : meaning;
+    if (!isMade && !item.isOperator)
+        return meaning;
+    const value = withValue(elaboration, scope_, meaning, node);
+    return item.kind == Node.Kind.conditional
+        ? withTypeOfArm(elaboration, scope_, value, node)
+        : value;
 }
 
 

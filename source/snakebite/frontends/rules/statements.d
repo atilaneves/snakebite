@@ -420,8 +420,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             );
             return Flow.of(falling);
         }
-        case alias_, enumConstant, enumType, importedName, message, template_,
-                 aggregate, staticVariable, staticAssert, aliasAssign:
+        case alias_, enumConstant, enumType, importedName, attribute, message,
+                template_, aggregate, staticVariable, staticAssert,
+                aliasAssign:
             // The block of a mixin of a template has an order in a function
             // too.
             if (reading.elaboration.isInnermost(reading.source.instance))
@@ -897,7 +898,13 @@ private Flow staticForeachStatement(Reading)(
     // `auto`: the elements change it.
     auto result = Flow.of(falling);
     size_t numDone;
+    const element = variablesOfStatic(source, node).element;
     const isValid = eachOfStatic(*reading.elaboration, source, node, {
+        checkLifetime(
+            reading,
+            reading.elaboration.meaningIn(source, element),
+            node,
+        );
         if (numDone == 1) {
             checkVisibleNames(reading, body_);
             checkNames(reading, body_);
@@ -921,6 +928,25 @@ private Flow staticForeachStatement(Reading)(
     if (!isValid)
         reading.invalid;
     return reading.isInvalid ? Flow.init : result;
+}
+
+
+// Stops at `element`, one of a loop at `node` that the compiler runs, when it is
+// a value whose copy or end runs code: dmd makes a variable for it.
+private void checkLifetime(Reading)(
+    ref Reading reading,
+    in Meaning element,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    const runsCode = element.isValue
+        && hasLifetime(reading, reading.elaboration.valueOf(element).type);
+    if (runsCode)
+        reading.notImplemented(
+            node,
+            "an element of a loop whose copy or end runs code",
+        );
 }
 
 
@@ -984,6 +1010,15 @@ package Flow overSequence(Reading)(
         sequence,
         variables,
         {
+            const element =
+                reading.elaboration.meaningIn(source, variables.element);
+            // The variable is a copy, which the body can change.
+            if (element.isRuntime || element.isVariable || element.isLocal)
+                reading.notImplemented(
+                    parts.variable,
+                    "a `foreach` over a sequence with a variable",
+                );
+            checkLifetime(reading, element, parts.variable);
             if (numDone == 1)
                 checkNames(reading, parts.body_);
             if (numDone++ != 0)
@@ -1198,8 +1233,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 for_, foreach_, switch_, finalSwitch, case_, caseRange,
                 default_, label, return_, break_, continue_, breakTo,
                 continueTo, goto_, gotoCase, gotoDefault, assert_, staticAssert,
-                importedName, fullImport, message, with_, missing, scopeGuard,
-                tryFinally:
+                importedName, attribute, fullImport, message, with_, missing,
+                scopeGuard, tryFinally:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -1331,14 +1366,13 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: it can get a value.
     auto declared = Local(type, place, /*isRef*/ false);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);
-    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
-    if (value.isNumber && (type.qualifiers & fixed)
-            && item.kind != Node.Kind.uninitialized) {
+    declared.node = node;
+    if (type.isFixed && item.kind != Node.Kind.uninitialized) {
         if (value.isInteger)
             declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
-        else {
+        else if (!isInitial) {
             declared.initializer = parts.initializer;
             declared.instance = reading.source.instance;
         }

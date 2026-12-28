@@ -9921,6 +9921,61 @@ def test_dependency_calls_a_stored_function_of_the_program(
         project.assert_prints(lines, frontend=runner)
 
 
+@pytest.mark.parametrize(
+    "members,expected,context",
+    [
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "main"),
+        ("long size; @(size.sizeof) int value;", 8, "main"),
+        ("static if (true) { @(size.sizeof) int value; long size; }", 8, "main"),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "with_test"),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "in_test"),
+    ],
+)
+def test_attribute_uses_the_name_visible_at_its_declaration(
+    tmp_path: Path, members: str, expected: int, context: str,
+) -> None:
+    declaration = f"struct S {{ {members} }}"
+    attribute = "__traits(getAttributes, S.value)[0]"
+    if context == "in_test":
+        use = f"unittest {{ {declaration} assert({attribute} == {expected}); }}"
+        program = f"int size;\n{use}\nvoid main() {{}}\n"
+        status = 0
+    else:
+        main = f"int main() {{ {declaration} return {attribute}; }}"
+        program = f"int size;\n{main}\n"
+        if context == "with_test":
+            program += "unittest {}\n"
+        status = expected
+    write(tmp_path / "app" / "app.d", program)
+    for frontend in ("dmd", "fused"):
+        args = (f"--frontend={frontend}", "app")
+        if context == "with_test":
+            tests = run_sb(*args, cwd=tmp_path)
+            assert tests.returncode == 0, output(tests)
+            args += ("--", "--DRT-testmode=run-main")
+        result = run_sb(*args, cwd=tmp_path)
+        assert result.returncode == status, output(result)
+
+
+def test_conditional_field_does_not_hide_a_template_argument_early(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path / "app" / "app.d", """
+struct S(int size) {
+    @(size.sizeof) int value;
+    enum earlier = size.sizeof;
+    static if (true) long size;
+}
+int main() {
+    static assert(S!1.earlier == int.sizeof);
+    return __traits(getAttributes, S!1.value)[0];
+}
+""")
+    for frontend in ("dmd", "fused"):
+        result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
+        assert result.returncode == 4, output(result)
+
+
 # The saved check (ADR-0023) on pairs of a program and an edit of it. The first
 # run makes the record. After the edit, the fused frontend must do what the dmd
 # frontend does, or stop at a construct that it does not have in a program that
@@ -10014,6 +10069,18 @@ unittest {
 APPEND = "int[] a = [1]; a ~= 2; assert(a.length == 2);"
 
 EDIT_PAIRS = {
+    "attribute_before_a_field_in_a_static_if": EditPair(
+        """unittest {
+    struct S {
+        static if (true) int field;
+        @(field.sizeof) int value;
+    }
+}
+""" + MAIN,
+        "static if (true) int field;\n        @(field.sizeof) int value;",
+        "@(field.sizeof) int value;\n        static if (true) int field;",
+        error="undefined identifier `field.sizeof`",
+    ),
     # An edit of a body changes what dmd finds in a later body.
     "types_of_two_functions": EditPair(
         MUTUAL_TYPES + """

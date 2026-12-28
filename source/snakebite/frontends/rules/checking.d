@@ -32,6 +32,85 @@ package Meaning checkedMeaning(Lookup)(
 }
 
 
+// As above, with the type that the expression has after dmd folds it: that of
+// `true ? e : 0` is the enum of `e`.
+package Meaning foldedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    const checked = checkedValue(elaboration, scope_, node);
+    if (checked.isNull || checked.get._lacksValue)
+        return Meaning.invalid;
+    const value = checked.get._value;
+    return value.isConstant
+        ? elaboration.ofValue(TypedValue(value.foldedType, value.constant))
+        : ofValue(elaboration, value);
+}
+
+
+// `result`, which a run gave for the `?:` at `node`, with the type that the run
+// of dmd gives it: that of the arm that it chooses, when dmd converts no arm.
+// `f ? e : 0` can be of the enum of `e`.
+//
+// It is not inlined, so that the meaning of each other argument stays small.
+pragma(inline, false)
+package Meaning withTypeOfArm(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning result,
+    in NodeIndex node,
+) {
+    if (!result.isValue)
+        return result;
+    const value = elaboration.valueOf(result);
+    const type = typeOfRun(elaboration, scope_, node);
+    return type.isNull || type.get == value.type
+        ? result
+        : elaboration.ofValue(TypedValue(type.get, value.bits));
+}
+
+
+// The type of the value that a run of dmd gives for the expression at `node`,
+// or null when it is not valid.
+private Nullable!Type typeOfRun(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: truthOf;
+    import snakebite.frontends.rules.conditions: isArmKept;
+    import snakebite.frontends.syntax.representation: ConditionalParts;
+
+    const checked = checkedValue(elaboration, scope_, node);
+    if (checked.isNull)
+        return Nullable!Type.init;
+    const value = checked.get._value;
+    if (scope_.node(node).kind != Node.Kind.conditional || value.isConstant)
+        return Nullable!Type(value.foldedType);
+    const parts = scope_.parts!ConditionalParts(node);
+    const truth = truthOf(elaboration, scope_, parts.condition);
+    const first = checkedValue(elaboration, scope_, parts.first);
+    const second = checkedValue(elaboration, scope_, parts.second);
+    if (truth.isNull || first.isNull || second.isNull)
+        return Nullable!Type.init;
+    const chosen = truth.get ? first.get._value : second.get._value;
+    const other = truth.get ? second.get._value : first.get._value;
+    // dmd converts no arm that has the type of the `?:`, and no enum that
+    // `isArmKept` knows of. A `const int` becomes an `int`.
+    const isEnumKept = !chosen.foldedType.isBasic
+        && isArmKept(chosen, other, value.basic);
+    const isKept = isEnumKept || chosen.type == value.type;
+    return isKept
+        ? typeOfRun(
+            elaboration,
+            scope_,
+            truth.get ? parts.first : parts.second,
+        )
+        : Nullable!Type(value.type);
+}
+
+
 // The type of the expression with an operator at `node`, or null when it is
 // not valid. The expression can be one that D cannot give a value, such as
 // `1 / 0`.
@@ -68,6 +147,7 @@ private Nullable!Checked checkedValue(Lookup)(
 
     // `auto`: the rules change it.
     auto reading = checkingOf(elaboration, scope_);
+    reading.startStatement(node);
     Checked checked;
     checked._lacksValue =
         reading.readDropped(() { checked._value = expression(reading, node); });

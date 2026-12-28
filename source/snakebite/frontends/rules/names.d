@@ -55,7 +55,7 @@ private enum variableInStruct = "a variable of a function in a struct";
 
 // Whether a struct is between the instance of `scope_` and `outer`, an instance
 // around it.
-private bool isInStruct(Lookup)(
+package bool isInStruct(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in InstanceIndex outer,
@@ -120,19 +120,28 @@ private Meaning meaningOutside(Lookup)(
     while (!place.instance.isNone) {
         const outer = elaboration.scopeOf(place.instance);
         const position = place.positionIn(elaboration);
+        const ownUse = outer.instance == scope_.instance ? node : NodeIndex.init;
         const meaning = meaningAround(
             elaboration,
             outer,
             identifier,
             position,
+            (in Meaning candidate) =>
+                isReadLater(elaboration, scope_, node, innermost, outer)
+                || isVisibleInOrder(
+                    elaboration,
+                    outer,
+                    identifier,
+                    position,
+                    candidate,
+                    ownUse,
+                ),
         );
         if (meaning != Meaning.unset) {
             const isOutside = meaning.isLocal
                 && isInStruct(elaboration, scope_, place.instance);
             if (isOutside)
                 scope_.notImplemented(node, variableInStruct);
-            if (!isReadLater(elaboration, scope_, node, innermost, outer))
-                checkOrder(elaboration, outer, identifier, position);
             if (elaboration.templateOf(place.instance).hasMembers)
                 checkHeaders(elaboration, scope_, node, innermost, outer);
             return meaning;
@@ -298,14 +307,16 @@ private bool isAfterDeclarations(
 }
 
 
-// Stops when `identifier`, which the text at the byte `position` uses and D
-// reads in the order of the text, has its meaning from a mixin or a `static if`
-// of the block of `scope_` that is after the use: D did not have the name yet.
-private void checkOrder(Lookup)(
+// Whether D sees `meaning` for `identifier` at `position`, or stops if the
+// order of declarations can change the meaning. `ownUse` is the name node
+// when it is in the scope that can declare the name.
+private bool isVisibleInOrder(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in IdentifierNumber identifier,
     in uint position,
+    in Meaning meaning,
+    in NodeIndex ownUse,
 ) {
     // The rules that call it for each node stay small without its code.
     pragma(inline, false);
@@ -315,10 +326,11 @@ private void checkOrder(Lookup)(
     const template_ = elaboration.instance(scope_.instance).template_;
     // A name of a function is not known before its declaration.
     if (scope_.template_(template_).isFunction)
-        return;
-    // D reads it now too. A loop can have given the name before.
-    if (elaboration.isReached(scope_, position))
-        return;
+        return true;
+    // D reads it now too. A loop can have given the name before. The rules know
+    // all fields before that.
+    if (!meaning.isField && elaboration.isReached(scope_, position))
+        return true;
     bool isAfter;
     foreach (name; elaboration.namesWith(scope_, identifier)) {
         if (name.isParameter
@@ -327,11 +339,39 @@ private void checkOrder(Lookup)(
         const isLater = name.kind == TemplateName.Kind.conditional
             && name.isDeclaredAfter(position);
         if (!isLater)
-            return;
+            return true;
         isAfter = true;
+    }
+    if (isAfter && meaning.isField && scope_.template_(template_).hasMembers
+            && elaboration.readsAtDeclaration(scope_, ownUse)) {
+        const field = elaboration.field(meaning.field);
+        if (field.owner == elaboration.instance(scope_.instance).result.type)
+            return !hasLaterCondition(scope_, template_, field.node, position);
     }
     if (isAfter || !isMixedBefore(elaboration, scope_, identifier, position))
         scope_.notImplementedAt(position, laterDeclared);
+    return true;
+}
+
+
+// D adds a branch's fields when it reads the `static if`, before it reads any
+// declaration in the branch. The field pass has already bound even the fields
+// of branches that D has yet to reach.
+private bool hasLaterCondition(
+    in Scope scope_,
+    in TemplateIndex template_,
+    in NodeIndex field,
+    in uint position,
+) @safe @nogc nothrow pure {
+    const body_ = scope_.bodyOf(template_);
+    foreach (value; body_.value .. field.value) {
+        const candidate = NodeIndex(value);
+        if (scope_.node(candidate).kind == Node.Kind.staticIf
+                && scope_.positionOf(candidate) > position
+                && field.value < scope_.after(candidate).value)
+            return true;
+    }
+    return false;
 }
 
 
@@ -412,12 +452,15 @@ private void stopAtLaterName(Lookup)(
 ) {
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
+    // dmd keeps the answer of a test in an attribute. The rules read the
+    // attribute a second time for its value, and then the name can be there.
+    const isLasting = elaboration.isInAttribute && elaboration.isInOperand;
     // Not `auto`, which is `const` here: they go out.
     InstanceIndex around = scope_.instance;
     ModuleIndex module_ = scope_.module_;
     for (; !around.isNone; around = elaboration.instance(around).outer) {
         const outer = elaboration.scopeOf(around);
-        const canGet = elaboration.readsInOrder(around)
+        const canGet = elaboration.readsInOrder(around) && !isLasting
             ? !elaboration.isInOperand && elaboration.isOpen(around)
                 && hasWaitingMixin(elaboration, outer)
             : elaboration.hasLaterBlock(outer);
@@ -427,7 +470,7 @@ private void stopAtLaterName(Lookup)(
             module_ = elaboration.mixinOf(around).module_;
     }
     const outermost = elaboration.scopeOf(module_);
-    const canGet = elaboration.readsInOrder(module_)
+    const canGet = elaboration.readsInOrder(module_) && !isLasting
         ? !elaboration.isInOperand && outermost.hasWaitingMixin
         : outermost.isWaiting;
     if (canGet)
@@ -458,28 +501,33 @@ private Meaning parameterAround(Lookup)(
 
 // What `identifier` means at the byte `position` as a name that the instance of
 // `scope_` has, or `Meaning.unset`. A declaration of a mixin hides a parameter
-// of the template.
-private Meaning meaningAround(Lookup)(
+// of the template. `isVisible` says whether D has a candidate at this use.
+private Meaning meaningAround(Lookup, Visible)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in IdentifierNumber identifier,
     in uint position,
+    scope Visible isVisible,
 ) {
     import snakebite.frontends.rules.mixins: mixedMeaning;
 
     const own = ownMeaning(elaboration, scope_, identifier, position);
-    if (own != Meaning.unset)
+    if (own != Meaning.unset && isVisible(own))
         return own;
     const mixed = mixedMeaning(elaboration, scope_, identifier, position);
-    return mixed == Meaning.unset
-        ? namedMeaning(
-            elaboration,
-            scope_,
-            identifier,
-            position,
-            AreParameters.yes,
-        )
-        : mixed;
+    if (mixed != Meaning.unset && isVisible(mixed))
+        return mixed;
+    const parameter = namedMeaning(
+        elaboration,
+        scope_,
+        identifier,
+        position,
+        AreParameters.yes,
+    );
+    // When D has yet to add a field with this name, it sees the parameter.
+    const canUse = parameter != Meaning.unset
+        && (own != Meaning.unset || isVisible(parameter));
+    return canUse ? parameter : Meaning.unset;
 }
 
 
@@ -1380,7 +1428,7 @@ private bool isVisible(Lookup)(
         return true;
     const scope_ = elaboration.scopeOf(from);
     const declaration = scope_.declaration(index);
-    final switch (declaration.visibility) with (Visibility) {
+    final switch (declaration.visibility.kind) with (Visibility.Kind) {
         case public_:
             return true;
         case private_, protected_:
@@ -1388,9 +1436,10 @@ private bool isVisible(Lookup)(
         case package_:
             return elaboration.isInPackageOf(user, from);
         case namedPackage:
-            scope_.notImplementedAt(
-                declaration.start,
-                "a declaration that is visible in a named package",
+            return elaboration.isInPackageOf(
+                user,
+                from,
+                declaration.visibility.numNameParts,
             );
     }
 }

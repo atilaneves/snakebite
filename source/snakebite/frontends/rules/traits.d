@@ -21,6 +21,7 @@ package Meaning traitsMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.attributes: attributesMeaning;
     import snakebite.frontends.rules.membertraits:
         declaredName, memberNames, parentOf;
     import snakebite.frontends.rules.checking: readMeaning;
@@ -194,7 +195,7 @@ package Meaning traitsMeaning(Lookup)(
                 Lifetime.destruction,
             );
         case getAttributes_.value:
-            return attributes(elaboration, scope_, node, arguments);
+            return attributesMeaning(elaboration, scope_, node, arguments);
         case isZeroInit_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (!meaning.isType)
@@ -235,7 +236,8 @@ private Meaning compiles(Lookup)(
         const meaning = isLogical
             ? checkedMeaning(elaboration, inside, argument)
             : meaningOf(elaboration, inside, argument);
-        if (!meaning.isValid)
+        if (!meaning.isValid
+                || isRefusedName(elaboration, inside, meaning, argument))
             return Meaning.ofBool(false);
     }
     return Meaning.ofBool(!arguments.empty);
@@ -375,6 +377,22 @@ private bool isFunction(Lookup)(
     const symbol = elaboration.symbolOf(meaning);
     return elaboration.scopeOf(symbol.module_).template_(symbol.template_)
         .form == Template.Form.function_;
+}
+
+
+// Whether D refuses the use at `node` of `meaning`, because it is the name alone
+// of a function with `@disable` and with no overload.
+package bool isRefusedName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    pragma(inline, true);
+
+    return meaning.isSymbol && scope_.node(node).isIdentifier
+        && elaboration.hasOneTemplate(elaboration.symbolOf(meaning))
+        && isDisabled(elaboration, meaning);
 }
 
 
@@ -644,34 +662,6 @@ private void checkIsNoDelegate(Lookup)(
 }
 
 
-private Meaning attributes(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Children arguments,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import std.range: walkLength;
-
-    if (arguments.save.walkLength != 1)
-        return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, arguments.front);
-    final switch (meaning.kind) with (Meaning.Kind) {
-        case type, symbol, function_, local, container, field, variable:
-            // The parser stops at each attribute of the program.
-            return elaboration.ofSequence(/*items*/ null);
-        case value, runtime, runtimeOfEnum:
-            scope_.notImplemented(node, "the attributes of a value");
-        case sequence:
-            scope_.notImplemented(node, "the attributes of a sequence");
-        case module_:
-            scope_.notImplemented(node, "the attributes of a module");
-        case none:
-            return Meaning.invalid;
-    }
-}
-
-
 // Whether the first argument of the trait at `node` has the member whose name
 // is the string that is the second one.
 private Meaning hasNamed(Lookup)(
@@ -856,6 +846,11 @@ private Meaning areSame(Lookup)(
             firstNode,
             "`__traits(isSame)` of a template that two imports name",
         );
+    if (areEqualButForQualifiers(elaboration, first, second))
+        scope_.notImplemented(
+            firstNode,
+            "`__traits(isSame)` of values whose types have other qualifiers",
+        );
     if (!first.isSequence && !second.isSequence)
         return Meaning.ofBool(
             isSameDeclaration(first, second) && (!first.isValue
@@ -873,7 +868,9 @@ private Meaning areSame(Lookup)(
     foreach (i; 0 .. numItems) {
         const item = elaboration.heldFrom(start)[i];
         const other = elaboration.heldFrom(start)[numItems + i];
-        if (!isSameDeclaration(item, other))
+        const isSame = isSameDeclaration(item, other)
+            || areEqualButForQualifiers(elaboration, item, other);
+        if (!isSame)
             return Meaning.ofBool(false);
         if (item.isValue)
             scope_.notImplemented(
@@ -892,6 +889,23 @@ private bool isSameDeclaration(in Meaning first, in Meaning second)
 {
     return first == second || (first.isField && second.isField
         && first.field == second.field);
+}
+
+
+// Whether only the qualifiers of their types make the values `first` and
+// `second` different. dmd takes a `const(int)` for an `int` here, but not a
+// `const(S)` for the struct `S`.
+private bool areEqualButForQualifiers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning first,
+    in Meaning second,
+) {
+    if (!first.isValue || !second.isValue || first == second)
+        return false;
+    const one = elaboration.valueOf(first);
+    const other = elaboration.valueOf(second);
+    return one.bits == other.bits
+        && one.type.unqualified == other.type.unqualified;
 }
 
 
