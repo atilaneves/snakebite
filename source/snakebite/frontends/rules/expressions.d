@@ -169,7 +169,7 @@ private Value knownAt(Reading)(ref Reading reading, in NodeIndex node) {
 // Stops at the expression at `node` when no function can have its value.
 package void checkRunnable(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.layouts: missingFor;
@@ -187,7 +187,7 @@ package void checkRunnable(Reading)(
 // program cannot use as a whole yet.
 package void checkConstant(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex node,
 ) {
     if (Reading.hasCode && value.isText && !staysInPlace(reading, value.type))
@@ -636,19 +636,50 @@ private bool canHaveEnum(in Node item) @safe pure {
 }
 
 
-// The value `value` as one of `type`, which is not `void`.
+// The value `value` as one of `type`, which is not `void`. Most values have the
+// type already, so there is no call for them.
+pragma(inline, true)
 package Value castTo(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
+    in BasicType type,
+) {
+    return needsCast(value, type)
+        ? castWithChange(reading, value, type)
+        : value;
+}
+
+
+private bool needsCast(in ref Value value, in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return value.isUsable && !value.type.isAny(type);
+}
+
+
+// Makes `value` what `castTo` gives, with no copy of a value that has the type.
+pragma(inline, true)
+package void castInPlace(Reading)(
+    ref Reading reading,
+    ref Value value,
+    in BasicType type,
+) {
+    if (needsCast(value, type))
+        value = castWithChange(reading, value, type);
+}
+
+
+// As `castTo`, for a value that does not have the type.
+private Value castWithChange(Reading)(
+    ref Reading reading,
+    in ref Value value,
     in BasicType type,
 ) {
     import snakebite.language.operators.integral: integralCast;
     import snakebite.native.value: CastKind;
 
-    if (!value.isUsable)
-        return value;
     if (value.basic == type)
-        return value.type.isBasic ? value : withoutType(value);
+        return withoutType(value);
     if (value.basic.isFloating || type.isFloating)
         return floatingCast(reading, value, type);
     if (value.isConstant) {
@@ -691,7 +722,7 @@ package Value castTo(Reading)(
 
 // `value`, which is of an enum, as one of the type that the values of the enum
 // have.
-private Value withoutType(in Value value) @safe @nogc nothrow pure {
+private Value withoutType(in ref Value value) @safe @nogc nothrow pure {
     import snakebite.frontends.rules.conversions: enumTargetAfterCast;
 
     // `auto`: it gets the enum.
@@ -705,7 +736,7 @@ private Value withoutType(in Value value) @safe @nogc nothrow pure {
 
 // The range of `value` after a cast to `type`.
 package imported!"snakebite.frontends.rules.ranges".Range castRange(
-    in Value value,
+    in ref Value value,
     in BasicType type,
 ) @safe @nogc nothrow pure {
     // `auto`: it can get `isExact`.

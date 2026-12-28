@@ -1428,12 +1428,20 @@ package struct Reading(Lookup, Writer) {
     // `value` with a place that stays when more code is written, or a
     // constant. Most values are that already, so there is no call for them.
     pragma(inline, true)
-    package Value settled(in Value value) {
+    package Value settled()(auto ref in Value value) {
         return value.isResult ? owned(value) : value;
     }
 
+    // Makes `value` what `settled` gives, with no copy of a value that is that
+    // already.
+    pragma(inline, true)
+    package void settle(ref Value value) {
+        if (value.isResult)
+            value = owned(value);
+    }
+
     // `value` in a place that an instruction can change.
-    package Value owned(in Value value) {
+    package Value owned()(auto ref in Value value) {
         const isElsewhere = value.isConstant || value.isResult
             || value.isShared;
         if (!isElsewhere)

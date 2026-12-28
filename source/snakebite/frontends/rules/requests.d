@@ -841,10 +841,22 @@ private InstanceIndex sameInstance(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: ofSize;
 
-    const scope_ = elaboration.scopeOf(chosen);
     const template_ = elaboration.templateOf(chosen);
+    const set = elaboration.symbolOf(symbol);
+    const index = elaboration.instance(chosen).template_;
+    // A function that is no template is one function, whatever calls it.
+    const isInSet = template_.form != Template.Form.function_
+        && elaboration.hasOneTemplate(set);
+    const isOnly = (set.isAlone || isInSet)
+        && !hasSpecialisation(elaboration.scopeOf(chosen), index);
+    const isSame = isOnly && !autoRefs.hasAny
+        && hasArgumentsOf(elaboration, chosen, request);
+    if (isSame)
+        return chosen;
+
     scope held = elaboration.startHolding;
     const first = held.first;
+    const scope_ = elaboration.scopeOf(chosen);
     foreach (slot; 0 .. template_.numParameters)
         elaboration.holdEach(elaboration.meaningIn(scope_, MemberSlot(slot)));
     // An `auto ref` parameter makes two functions of one template. Neither is
@@ -853,17 +865,6 @@ private InstanceIndex sameInstance(Lookup)(
         elaboration.hold(Meaning.open);
         elaboration.hold(ofSize(elaboration, autoRefs.refs));
     }
-    const set = elaboration.symbolOf(symbol);
-    const index = elaboration.instance(chosen).template_;
-    // A function that is no template is one function, whatever calls it.
-    const isInSet = template_.form != Template.Form.function_
-        && elaboration.hasOneTemplate(set);
-    const isOnly =
-        (set.isAlone || isInSet) && !hasSpecialisation(scope_, index);
-    if (isOnly
-            && elaboration.heldFrom(first) == elaboration.argumentsOf(request))
-        return chosen;
-
     // With one template, the request with all arguments is the same too.
     if (isOnly)
         return requestedBefore(elaboration, symbol, first, chosen);
@@ -873,6 +874,33 @@ private InstanceIndex sameInstance(Lookup)(
         Symbol(set.module_, index, set.instance, /*isAlone*/ true),
     );
     return requestedBefore(elaboration, alone, first, chosen);
+}
+
+
+// Whether the parameters of the template of `instance` mean the arguments of
+// `request`, in their order. This is so for most instances, and no list of the
+// meanings is made to find it.
+private bool hasArgumentsOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in InstanceIndex instance,
+    in RequestIndex request,
+) {
+    // `auto`: each parameter takes its arguments.
+    auto rest = elaboration.argumentsOf(request);
+    const scope_ = elaboration.scopeOf(instance);
+    foreach (slot; 0 .. elaboration.templateOf(instance).numParameters) {
+        const meaning = elaboration.meaningIn(scope_, MemberSlot(slot));
+        const areEqual = elaboration.allExpanded(meaning, (in Meaning item) {
+            pragma(inline, true);
+            if (rest.length == 0 || rest[0] != item)
+                return false;
+            rest = rest[1 .. $];
+            return true;
+        });
+        if (!areEqual)
+            return false;
+    }
+    return rest.length == 0;
 }
 
 

@@ -39,6 +39,17 @@ necessary: without it, the compiler made calls of such functions again when a
 change gave them more callers.
 _Avoid_: accessor, getter
 
+**Large value**:
+A value that the rules of the fused frontend pass for almost each expression
+and that does not fit in two registers: a `Value`, an `Operands` or an `Entity`.
+An `in` parameter of such a type is a copy that the caller makes. So a function
+that runs for most expressions takes it with `in ref`, or with `auto ref in`
+when it also gets a new one. A function that runs seldom takes it with `in`:
+the compiler makes two versions of a function with `auto ref`, and too many of
+them cost more than the copies. Nothing checks this; the instruction counts of
+the programs in #1256 show it.
+_Avoid_: big struct, heavy value
+
 **Barrier**:
 The boundary between guest and host code. A call that crosses the
 barrier in either direction is an FFI call.
