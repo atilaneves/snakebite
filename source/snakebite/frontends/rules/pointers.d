@@ -286,7 +286,7 @@ private Nullable!bool canBeCondition(Reading)(
 // a slice when it is not all zero. An integer is itself.
 package Value asCondition(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex node,
 ) {
     // Almost each condition is an integer.

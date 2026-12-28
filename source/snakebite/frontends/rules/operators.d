@@ -7,7 +7,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastNumber, valueOperand;
+    anyOperand, castInPlace, castRange, castTo, lastNumber, valueOperand;
 import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
     floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
@@ -89,7 +89,7 @@ private Value operandOf(Reading)(
 // is `left`.
 private Operands operandsAfter(Reading)(
     ref Reading reading,
-    in Value left,
+    auto ref in Value left,
     in NodeIndex node,
 ) {
     // Each expression with an operator comes here.
@@ -174,7 +174,7 @@ private Operands operandsInMemory(Reading)(
 // where it is, after the right operand ran.
 private bool isComparedInMemory(Reading)(
     ref Reading reading,
-    in Value left,
+    auto ref in Value left,
     in NodeIndex node,
 ) {
     if (left.type.isBasic)
@@ -189,7 +189,7 @@ private bool isComparedInMemory(Reading)(
 // The operands of an operator on integers, converted to one type.
 package Operands unified(Reading)(
     ref Reading reading,
-    in Operands operands,
+    auto ref in Operands operands,
     in BoolOperands bools,
 ) {
     if (reading.isInvalid)
@@ -208,13 +208,14 @@ package Operands unified(Reading)(
 
 private Operands convertedTo(Reading)(
     ref Reading reading,
-    in Operands operands,
+    Operands operands,
     in BasicType type,
 ) {
-    Operands result;
-    result.left = reading.settled(castTo(reading, operands.left, type));
-    result.right = reading.settled(castTo(reading, operands.right, type));
-    return result;
+    castInPlace(reading, operands.left, type);
+    reading.settle(operands.left);
+    castInPlace(reading, operands.right, type);
+    reading.settle(operands.right);
+    return operands;
 }
 
 
@@ -238,7 +239,7 @@ package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
 private Value resultOfAll(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     if (reading.isInvalid)
         return Value.init;
@@ -260,7 +261,7 @@ private Value resultOfAll(Reading)(
 private bool areComparable(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     const left = operands.left.type.unqualified;
     const right = operands.right.type.unqualified;
@@ -282,7 +283,7 @@ private bool areComparable(Reading)(
 private Value withQualifiersOf(
     Value value,
     in Operator operator,
-    in Operands operands,
+    in ref Operands operands,
 ) @safe @nogc nothrow pure {
     const left = operands.left.type;
     const right = operands.right.type;
@@ -305,7 +306,7 @@ private Value withQualifiersOf(
 package Value resultOf(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     // Each expression with an operator comes here.
     pragma(inline, true);
@@ -590,7 +591,7 @@ private void guardPointers(Reading)(
 private Value arithmetic(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     if (operands.areConstant)
         return foldedOperands(reading, operator, operands);
@@ -607,7 +608,7 @@ private Value arithmetic(Reading)(
 private Value bitwise(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands written,
+    auto ref in Operands written,
 ) {
     import snakebite.frontends.rules.conversions:
         enumTargetOfBoth, enumTargetOfOperand, isKeptBeside;
@@ -643,7 +644,7 @@ private Value bitwise(Reading)(
 package Value foldedOperands(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     import snakebite.frontends.rules.constants: folded;
 
@@ -809,7 +810,7 @@ package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
 private Value shift(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     import snakebite.backends.bytecode.writer: shiftHandler;
     import snakebite.language.operators.integral: ShiftPlan;
@@ -887,7 +888,7 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
 private Value comparison(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     import snakebite.backends.bytecode.writer: comparisonHandler;
 

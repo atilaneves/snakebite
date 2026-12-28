@@ -506,7 +506,9 @@ package(snakebite.frontends) struct Value {
     private Truth _truth;
 
     // The rules copy a value often, and a copy of this size is a few
-    // instructions and no call.
+    // instructions and no call. An `in` parameter is such a copy too, so the
+    // rules that run for most operands take a value with `in ref`, or with
+    // `auto ref in` when they also get a new one.
     private enum maxSize = 64;
     static assert(Value.sizeof <= maxSize);
 
