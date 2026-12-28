@@ -10664,6 +10664,50 @@ def test_gshared_const_with_immutable_indirections_keeps_safety(tmp_path: Path) 
     assert guest_lines(fused) == guest_lines(native)
 
 
+def test_const_local_aggregates_keep_their_storage(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+
+        struct Point {
+            int x;
+            int y;
+        }
+
+        static immutable letters = ['a', 'b'];
+
+        int length() {
+            immutable(char)[2] start = "ab";
+            return cast(int) (start ~ *&letters).length;
+        }
+
+        int main() {
+            const char[2] chars = "\u00e9";
+            static if (chars[0] != 0xc3)
+                static assert(false);
+            @(chars[0]) int tagged;
+            static assert(__traits(getAttributes, tagged)[0] == 0xc3);
+            const Point point = Point(3, 4);
+            static if (point.x != 3)
+                static assert(false);
+            assert(point.y == 4);
+            assert(&point.x is cast(const(int)*) &point);
+            assert(chars[0] == 0xc3);
+            assert(&chars[0] is chars.ptr);
+            assert(length() == 4);
+            return 0;
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

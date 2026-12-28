@@ -487,8 +487,12 @@ private Value localValue(Reading)(
     // A function literal can return a `ref` to a variable of the function
     // around it.
     const ownerOfOwn = local.isRef ? Owner.caller : Owner.function_;
-    const owner = reading.isOwn(meaning.local) ? ownerOfOwn : Owner.other;
-    if (!local.constant.isNull) {
+    const isOwn = reading.isOwn(meaning.local);
+    const owner = isOwn ? ownerOfOwn : Owner.other;
+    // Numeric operands can need folding for checks such as static array bounds.
+    // A compile-time expression can read the initial value outside its frame.
+    const usesConstant = !isOwn || local.type.isNumber;
+    if (usesConstant && !local.constant.isNull) {
         // `auto`: it gets what D knows of the variable.
         auto constant =
             valueOfTyped(TypedValue(local.type, local.constant.get));
@@ -497,8 +501,7 @@ private Value localValue(Reading)(
         return constant;
     }
     // Only the type of a part that D drops counts.
-    if (Reading.hasCode && !reading.isOwn(meaning.local)
-            && !reading.isDropped) {
+    if (Reading.hasCode && !isOwn && !reading.isDropped) {
         if (!local.initializer.isNone) {
             import snakebite.frontends.rules.checking: knownValue, ofLocal;
 
@@ -2470,7 +2473,7 @@ private size_t elementPlace(Reading)(
             reading.addHidden;
         if (!isSlice && index.isConstant)
             return CodeWriter
-                .placeAfter(array.place, stride * index.constant);
+                .placeAfter(reading.placeOf(array), stride * index.constant);
         // D knows that the static array has the element.
         if (!operands.isChecked
                 && (isSlice || !isInside(reading, array, index)))
