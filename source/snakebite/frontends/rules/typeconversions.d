@@ -35,6 +35,33 @@ package Match conversionOf(Lookup)(
     in Type from,
     in Type to,
 ) {
+    import snakebite.frontends.rules.aggregates: AliasUse, eachAliasThisField;
+    import snakebite.frontends.rules.meanings: FieldIndex;
+
+    const ordinary = ordinaryConversionOf(elaboration, from, to);
+    if (ordinary != Match.none)
+        return ordinary;
+    eachAliasThisField(
+        elaboration,
+        from,
+        AliasUse.conversion,
+        (in Type type, in FieldIndex[] fields) {
+            if (ordinaryConversionOf(elaboration, type, to) != Match.none)
+                elaboration.notImplementedAt(
+                    from, "a conversion through `alias this`",
+                );
+            return true;
+        },
+    );
+    return ordinary;
+}
+
+
+private Match ordinaryConversionOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
+) {
     if (from == to)
         return Match.exact;
     final switch (elaboration.kindOf(from)) with (TypeTable.Kind) {

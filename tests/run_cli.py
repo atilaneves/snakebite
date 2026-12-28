@@ -11506,6 +11506,80 @@ def test_throw_statement_runs_finally(tmp_path: Path) -> None:
         assert guest_lines(result) == ["finally"]
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_alias_this_forwards_to_the_field_receiver(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Inner {
+            int number;
+            void put(int n) { number += n; }
+            int observe() { return number; }
+            int observe() const { return number + 100; }
+            int direct() const { return 42; }
+        }
+
+        struct Middle {
+            Inner inner;
+            alias this = inner;
+        }
+
+        struct Outer {
+            Middle middle;
+            alias middle this;
+            this(int number) { this.middle.inner.number = number; }
+            int direct() const { return -1; }
+        }
+
+        struct Pointer {
+            Inner* inner;
+            alias inner this;
+        }
+
+        class Base {
+            Inner inner;
+            alias inner this;
+        }
+
+        class Derived : Base {}
+
+        struct CycleA { CycleB* next; alias next this; }
+        struct CycleB { CycleA* next; alias next this; }
+
+        static assert(__traits(getAliasThis, Outer)[0] == "middle");
+        static assert(__traits(hasMember, Outer, "observe"));
+        static assert(!__traits(compiles, CycleA.init.missing));
+
+        void main() {
+            Outer value = Outer(2);
+            value.put(11);
+            assert(value.middle.inner.number == 13);
+            const Outer* view = &value;
+            assert(view.observe() == 113);
+            assert(view.direct() == -1);
+            Pointer through = Pointer(&value.middle.inner);
+            through.put(3);
+            assert(value.observe() == 16);
+
+            auto child = new Derived;
+            child.put(8);
+            assert(child.number == 8);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 def test_throw_statement_can_reach_a_return_on_another_path(
     tmp_path: Path,
 ) -> None:

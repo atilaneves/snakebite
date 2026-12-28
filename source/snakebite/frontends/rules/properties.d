@@ -208,7 +208,7 @@ package Meaning ofType(Lookup)(
     in IdentifierNumber name,
 ) {
     import snakebite.frontends.rules.aggregates:
-        checkGenerated, checkInitial, fieldsOf, memberOf;
+        checkGenerated, checkInitial, fieldsOf, forwardedMemberOf, memberOf;
     import snakebite.frontends.rules.compiletime: ofSize;
     import snakebite.frontends.rules.completeness:
         demandComplete, demandDeclared;
@@ -322,9 +322,18 @@ package Meaning ofType(Lookup)(
             );
         case mangleof_.value, offsetof_.value, classinfo_.value:
             break;
-        default:
-            // No other name is a member of a type of the language.
-            return Meaning.invalid;
+        default: {
+            const forwarded = forwardedMemberOf(
+                elaboration, type, name, scope_, node,
+            );
+            if (forwarded.meaning.isField)
+                return Meaning(
+                    forwarded.meaning.field, forwarded.receiverType.qualifiers,
+                );
+            return forwarded.meaning == Meaning.unset
+                ? Meaning.invalid
+                : forwarded.meaning;
+        }
     }
     scope_.notImplemented(node, "this property of a type");
 }

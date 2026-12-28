@@ -877,6 +877,9 @@ private void aliasDeclaration(ref Parser parser) @safe {
     const alias_ = parser.open(Node.Kind.alias_);
     parser.advance;
     const next = parser.peek;
+    if (parser.token == Keyword.this_
+            || (parser.token.isName && next == Keyword.this_))
+        return aliasThisDeclaration(parser, alias_);
     if (!parser.token.isName
             || (next != Token.Kind.assign && next != Token.Kind.parenOpen))
         return missingInstead(
@@ -894,6 +897,34 @@ private void aliasDeclaration(ref Parser parser) @safe {
     endOfDeclaration(parser);
     parser.close(alias_);
 }
+
+// The keyword has a member slot so that the aggregate can resolve the target
+// with the same declaration storage it uses for other aliases.
+private void aliasThisDeclaration(ref Parser parser, in NodeIndex alias_)
+    @safe
+{
+    if (!parser.isInMembers)
+        return missingInstead(parser, alias_, "`alias this` in this scope");
+    const first = parser.token.start;
+    if (parser.accept(Keyword.this_)) {
+        parser.addPlainName(aliasThisIdentifier, first);
+        parser.expect(Token.Kind.assign);
+        parser.plainName;
+    } else {
+        const target = parser.identifier;
+        parser.addPlainName(aliasThisIdentifier, parser.token.start);
+        parser.accept(Keyword.this_);
+        parser.addPlainName(target, first);
+    }
+    setSlot(parser, alias_, parser.nameOf(aliasThisIdentifier));
+    endOfDeclaration(parser);
+    parser.close(alias_);
+}
+
+// This keyword cannot name an ordinary member. The `this` slot remains the
+// receiver of a method.
+package(snakebite.frontends) enum aliasThisIdentifier =
+    IdentifierNumber(Keyword.alias_);
 
 
 // Puts a node for `construct`, which this frontend does not have, in the place
