@@ -674,9 +674,17 @@ private void openCode(Reading)(
     in UsesMark start,
     in bool hasClosure,
 ) {
+    import std.algorithm.searching: any;
+
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const index = reading.function_;
+    const uses = elaboration.outerUses.items[start._numUses .. $];
+    // Only a function around this one can still ask for a closure.
+    const isFinal = !hasClosure
+        && !isInFunction(*elaboration, elaboration.functionAt(index).instance);
+    if (isFinal && uses.any!(use => use.isOfVariableOf(index)))
+        return elaboration.outerContexts.truncate(start._numContexts);
     OpenFunction open = {
         _index: index,
         _hasClosure: hasClosure,
@@ -684,7 +692,7 @@ private void openCode(Reading)(
             .items[start._numContexts .. $].dup,
     };
     elaboration.outerContexts.truncate(start._numContexts);
-    addVariables(open, elaboration.outerUses.items[start._numUses .. $]);
+    addVariables(open, uses);
     if (open._variables.length == 0) {
         reading.giveOwnContext(elaboration.functionAt(index).hasFirstWord);
         foreach (ref inner; elaboration.openFunctions
