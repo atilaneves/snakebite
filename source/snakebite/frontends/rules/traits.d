@@ -195,6 +195,7 @@ private Meaning compiles(Lookup)(
     import snakebite.frontends.rules.checking: checkedMeaning, uncalledMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.requests: isNamedValid;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
@@ -203,8 +204,12 @@ private Meaning compiles(Lookup)(
         const argument = unmixed(elaboration, inside, written);
         if (argument.isNone)
             return Meaning.ofBool(false);
-        if (uncalledMeaning(elaboration, inside, argument) != Meaning.unset)
+        const function_ = uncalledMeaning(elaboration, inside, argument);
+        if (function_ != Meaning.unset) {
+            if (!isNamedValid(elaboration, function_))
+                return Meaning.ofBool(false);
             continue;
+        }
         // The operands need no value that is known at compile time.
         const isLogical = scope_.node(argument).isLogical;
         const meaning = isLogical
@@ -240,12 +245,11 @@ private Meaning firstOf(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
     import std.range: walkLength;
 
     if (arguments.save.walkLength != 1)
         return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, arguments.front);
+    const meaning = namedMeaning(elaboration, scope_, arguments.front);
     if (!meaning.isSequence)
         return meaning;
     const items = elaboration.itemsOf(meaning);
@@ -439,12 +443,11 @@ private Meaning attributes(Lookup)(
     in NodeIndex node,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
     import std.range: walkLength;
 
     if (arguments.save.walkLength != 1)
         return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, arguments.front);
+    const meaning = namedMeaning(elaboration, scope_, arguments.front);
     final switch (meaning.kind) with (Meaning.Kind) {
         case type, symbol, function_, local, container, field, variable:
             // The parser stops at each attribute of the program.
@@ -602,10 +605,8 @@ private bool holdArguments(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
     foreach (argument; arguments.save) {
-        const meaning = meaningOf(elaboration, scope_, argument);
+        const meaning = namedMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return false;
         elaboration.holdEach(meaning);
@@ -614,12 +615,26 @@ private bool holdArguments(Lookup)(
 }
 
 
+// What the argument of a trait at `node` means. It is not valid when it names a
+// function whose body, which gives the type of the result, is not valid.
+private Meaning namedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.requests: isNamedValid;
+
+    const meaning = meaningOf(elaboration, scope_, node);
+    return isNamedValid(elaboration, meaning) ? meaning : Meaning.invalid;
+}
+
+
 private Meaning areSame(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.samevalues: areSameValues;
 
     // `auto`: it goes to the second argument and past it.
@@ -635,8 +650,8 @@ private Meaning areSame(Lookup)(
     if (!nodes.empty)
         return Meaning.invalid;
 
-    const first = meaningOf(elaboration, scope_, firstNode);
-    const second = meaningOf(elaboration, scope_, secondNode);
+    const first = namedMeaning(elaboration, scope_, firstNode);
+    const second = namedMeaning(elaboration, scope_, secondNode);
     if (!first.isValid || !second.isValid)
         return Meaning.invalid;
     if (elaboration.isImportedTwice(first)

@@ -410,9 +410,42 @@ package Meaning demandPlain(Lookup)(
 }
 
 
+// Whether `meaning`, what an argument of a template or of a trait means, is
+// valid when it is a function with no type for its result: for such a name, dmd
+// finds the type, so it reads the body. A name with overloads is the first one.
+// Few arguments are functions, so only the first test is in line.
+pragma(inline, true)
+package bool isNamedValid(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    return !meaning.isSymbol || isValidSymbol(elaboration, meaning);
+}
+
+
+private bool isValidSymbol(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.functions: readNow;
+
+    const symbol = elaboration.symbolOf(meaning);
+    const scope_ = elaboration.scopeOf(symbol.module_);
+    const template_ = &scope_.template_(symbol.template_);
+    const infersType = template_.form == Template.Form.function_
+        && scope_.isAbsent(template_.type);
+    if (!infersType)
+        return true;
+    const function_ =
+        demandPlain(elaboration, scope_, meaning, symbol.template_);
+    // The body gives the type also when another object has the code.
+    return function_.isValid && readNow(elaboration, function_.function_);
+}
+
+
 // Whether the members with the scope `members` are those of a struct in an
 // instance of a template, and not in a function or in a module.
-private bool isInInstance(Lookup)(
+package bool isInInstance(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex members,
 ) {
@@ -522,7 +555,7 @@ package Meaning holdArguments(Lookup)(
     bool canHaveFields;
     foreach (argument; scope_.childrenAfter(node, templateNode)) {
         const meaning = argumentMeaning(elaboration, scope_, argument);
-        if (!meaning.isValid)
+        if (!meaning.isValid || !isNamedValid(elaboration, meaning))
             return Meaning.invalid;
         if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
                 || meaning.isField)

@@ -9605,6 +9605,46 @@ SMALL_LIBRARY = {
     "viabad.d": "module viabad;\nint viaBad()() { import bad; return 1; }\n",
 }
 
+# A function of the library with an error in its body, which gives the type of
+# the result. dmd reads the body only when something names the function, and it
+# reports the error also when that is in a test for errors.
+BAD_BODIES = {
+    "inferred.d": """module inferred;
+auto bad() { return noSuchName; }
+auto callsBad() { return bad(); }
+auto callsBadInTemplate()() { return bad(); }
+auto importsBad() { import bad; return 1; }
+struct S { auto front() { return noSuchName; } }
+enum isRange(R) = is(typeof(R.init.front));
+enum always(alias a) = true;
+int ifValid()() if (is(typeof(bad()))) { return 1; }
+""",
+    "bad.d": 'module bad;\nint ok;\nint x = "s";\n',
+}
+
+USES_OF_BAD_BODIES = {
+    "type_of_a_call": "static assert(!is(typeof(bad())));",
+    "compiled_call": "static assert(!__traits(compiles, bad()));",
+    "address": "static assert(!__traits(compiles, &bad));",
+    "run_time_assert": "assert(is(typeof(bad())));",
+    "constraint": "static assert(!__traits(compiles, ifValid()));",
+    "method": "static assert(!isRange!S);",
+    "function_that_calls_it": "static assert(!is(typeof(callsBad())));",
+    "template_that_calls_it":
+        "static assert(!is(typeof(callsBadInTemplate())));",
+    "template_argument": "static assert(always!bad);",
+    "late_module": "static assert(__traits(isStaticFunction, importsBad));",
+} | {
+    trait: f"enum x = __traits({trait}, bad);"
+    for trait in (
+        "identifier", "isArithmetic", "isDisabled", "isRef",
+        "isStaticFunction", "isTemplate", "isVirtualMethod",
+    )
+} | {
+    "getAttributes": "alias x = __traits(getAttributes, bad);",
+    "isSame": "enum x = __traits(isSame, bad, bad);",
+}
+
 SMALL_APP = """module app;
 import lib;
 enum tag = 1;
@@ -9963,6 +10003,13 @@ enum e = line!();
         "// here", "// here\n",
         error="another line",
     ),
+} | {
+    f"error_in_an_inferred_body_{name}": EditPair(
+        "module app;\nimport inferred;\nunittest {\n// here\n}\n" + MAIN,
+        "// here", use, BAD_BODIES,
+        error="noSuchName" if name != "late_module" else 'bad.d',
+    )
+    for name, use in USES_OF_BAD_BODIES.items()
 }
 
 
