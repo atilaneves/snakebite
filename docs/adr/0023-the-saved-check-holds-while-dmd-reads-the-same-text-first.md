@@ -37,10 +37,10 @@ point.
 3. The record says nothing of the function bodies and of the instances that
    they make. The fused frontend must analyse these as dmd does, or stop
    (ADR-0022). The record is exact only where it does so: a record cannot
-   correct another result of the fused frontend. Three classes of such results
+   correct another result of the fused frontend. Two classes of such results
    are open: an error in the body of a function that dmd analyses for its
-   return type (#1289), a `static if` that sees a member that dmd adds later
-   (#1290), and a unit test that counts as a member (#1291).
+   return type (#1289), and a `static if` that sees a member that dmd adds later
+   (#1290).
 4. When the fused frontend comes to an import of a module that dmd did not check
    for the record, or of one with an error that dmd did not report, dmd checks
    the program before the fused frontend goes on.
