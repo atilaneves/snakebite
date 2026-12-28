@@ -477,6 +477,16 @@ public struct Names {
         return made;
     }
 
+    // Drops the address that each name keeps, for a program that did not run
+    // yet: the next question looks for the symbol again.
+    package void forgetAddresses() {
+        import core.atomic: atomicStore, MemoryOrder;
+
+        foreach (chunk; _chunks)
+            foreach (ref name; chunk)
+                atomicStore!(MemoryOrder.rel)(name.address, null);
+    }
+
     // `defined` is the definition of `symbol` in an SBC file: a compile to
     // an SBC file gives each function and datum that it defines, and a load
     // each that an SBC file holds. As a linker does, a strong definition goes
