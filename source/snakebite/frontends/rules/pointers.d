@@ -282,21 +282,20 @@ private Nullable!bool canBeCondition(Reading)(
 }
 
 
-// The value `value` as a condition: an address is true when it is not null, and
-// a slice when it is not all zero. An integer is itself.
-package Value asCondition(Reading)(
+// Makes `value` a condition: an address is true when it is not null, and a slice
+// when it is not all zero. An integer is itself. Almost each condition is an
+// integer, so the change is in its place, with no copy.
+package void makeCondition(Reading)(
     ref Reading reading,
-    auto ref in Value value,
+    ref Value value,
     in NodeIndex node,
 ) {
-    // Almost each condition is an integer.
-    return reading.isInvalid || value.isInteger
-        ? value
-        : otherAsCondition(reading, value, node);
+    if (!reading.isInvalid && !value.isInteger)
+        value = otherAsCondition(reading, value, node);
 }
 
 
-// As `asCondition`, for a value that is no integer. It is seldom one, and its
+// As `makeCondition`, for a value that is no integer. It is seldom one, and its
 // code would only make that of each condition larger.
 pragma(inline, false)
 private Value otherAsCondition(Reading)(

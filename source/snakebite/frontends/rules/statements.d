@@ -1550,7 +1550,7 @@ private Flow expressionStatement(Reading)(
 
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.pointers: asCondition;
+    import snakebite.frontends.rules.pointers: makeCondition;
     import snakebite.frontends.rules.typetable: isClassOrInterface;
     import snakebite.frontends.rules.value: Assignment;
     import snakebite.language.call.druntimehook: defaultAssertMessage;
@@ -1558,12 +1558,13 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
     beginExpression(reading);
-    const condition = anyOperand(reading, parts.condition);
+    // `auto`: it becomes a condition.
+    auto value = anyOperand(reading, parts.condition);
     // D also checks the invariant of an object.
-    if (reading.elaboration.kindOf(condition.type).isClassOrInterface)
+    if (reading.elaboration.kindOf(value.type).isClassOrInterface)
         reading.notImplemented(node, "an `assert` of an object");
-    const value =
-        reading.settled(asCondition(reading, condition, parts.condition));
+    makeCondition(reading, value, parts.condition);
+    reading.settle(value);
     if (reading.isInvalid)
         return Flow.init;
     if (value.assignment != Assignment.none)

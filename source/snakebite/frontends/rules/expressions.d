@@ -230,8 +230,11 @@ private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
 
 // As `expression`, for an operand: an expression with no value is an error.
 package Value anyOperand(Reading)(ref Reading reading, in NodeIndex node) {
-    const value = expression(reading, node);
-    return value.isUsable ? value : reading.invalid;
+    // `auto`: one variable for each result, so that no copy of it is necessary.
+    auto value = expression(reading, node);
+    if (!value.isUsable)
+        value = reading.invalid;
+    return value;
 }
 
 
