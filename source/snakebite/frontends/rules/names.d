@@ -1034,11 +1034,23 @@ package(snakebite.frontends) bool isActive(Lookup)(
     if (condition.isNone)
         return true;
     const state = scope_.condition(condition).state;
+    // What dmd finds here depends on where it started: it has only the
+    // declarations that it came to before.
+    if (state == Condition.State.inProgress)
+        scope_.notImplementedAt(
+            scope_.condition(condition).start,
+            "a `static if` with a condition that asks for what is in it",
+        );
     if (state != Condition.State.unknown)
         return state == Condition.State.taken;
     if (!isActive(elaboration, scope_, scope_.condition(condition).outer))
         return false;
     elaboration.demandCondition(scope_.module_, condition);
+    elaboration.setState(
+        scope_.module_,
+        condition,
+        Condition.State.inProgress,
+    );
     const item = scope_.condition(condition);
     const truth = staticCondition(elaboration, scope_, item.node);
     if (truth.isNull)
