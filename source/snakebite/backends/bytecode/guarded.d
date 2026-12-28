@@ -14,6 +14,7 @@ import snakebite.backends.bytecode.homes;
 import snakebite.backends.bytecode.positions;
 import snakebite.backends.bytecode.runner: Runner;
 import snakebite.backends.bytecode.vm;
+import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.failure.report: internalFailure;
 import snakebite.language.operators.integral:
     CompoundRule, numBitsPerByte;
@@ -543,8 +544,7 @@ package(snakebite) struct GuardedFunction {
     private GuardedHost* _host;
     // What the host knows the function by.
     private uint _key;
-    // As `Facts.isExpression`.
-    private bool _isExpression;
+    private CodeWriter.Kind _kind;
     // Whether the storage of an activation can have an address.
     private bool _hasAddresses;
     // Whether the program can take the address of an element that it finds with
@@ -568,10 +568,8 @@ package(snakebite) struct GuardedFunction {
         // The number of bytes of each parameter that is a static array and not
         // `ref`, or 0 for another one, in the same order.
         package(snakebite) const(uint)[] arraySizes;
-        // Whether it is no function of the program, but the expression that the
-        // run is for. Its instructions have the handlers that the writer gave
-        // them: see `CodeWriter.Passes`.
-        package(snakebite) bool isExpression;
+        // What the writer completed it as, which says what handlers it has.
+        package(snakebite) CodeWriter.Kind kind;
     }
 
     // Makes `own` the function with the checks that its instructions and
@@ -580,7 +578,7 @@ package(snakebite) struct GuardedFunction {
         _function = own;
         _guards = inOrder(facts.guards);
         _key = facts.key;
-        _isExpression = facts.isExpression;
+        _kind = facts.kind;
         _host = host;
         // The JIT makes code from the instructions, with no checks.
         _function.keepInterpreted;
@@ -593,7 +591,7 @@ package(snakebite) struct GuardedFunction {
         findHomed(facts.arraySizes);
         addAddressSlots;
         // No call makes the homes of an expression, whose code has no loop.
-        if (facts.isExpression && _homed.length != 0)
+        if (facts.kind == CodeWriter.Kind.expression && _homed.length != 0)
             _guards = Guard(Guard.Kind.entered) ~ _guards;
         foreach (i, isReference; facts.areReferences)
             _parameters ~= CheckedParameter(
@@ -622,9 +620,7 @@ package(snakebite) struct GuardedFunction {
             return own + cast(uint) operand;
         }
         foreach (ref instruction; _function.instructions) {
-            const form = formOf(instruction.handler);
-            if (form is null || form.isAmbiguous)
-                internalFailure("the VM does not know what a handler does");
+            const form = knownFormOf(instruction.handler);
             if (form.general is &opReturnVoid) {
                 instruction.handler = &opReturn;
                 instruction.source = own;
@@ -656,10 +652,27 @@ package(snakebite) struct GuardedFunction {
     }
 
     // The form of `handler`, one of the instructions of this function, or null.
-    private const(HandlerForm)* formOf(in Instruction.Handler handler) const {
-        return _isExpression
-            ? generalForms.find(handler)
-            : handlerForms.find(handler);
+    private const(HandlerForm)* formOf(in Instruction.Handler handler) const
+        nothrow
+    {
+        final switch (_kind) with (CodeWriter.Kind) {
+            case function_:
+                return handlerForms.find(handler);
+            case expression:
+                return generalForms.find(handler);
+        }
+    }
+
+    // As above, for a handler whose form has to be certain. That of a function
+    // can be ambiguous. That of an expression cannot, because each general
+    // handler has one entry.
+    private const(HandlerForm)* knownFormOf(in Instruction.Handler handler)
+        const nothrow
+    {
+        const form = formOf(handler);
+        if (form is null || form.isAmbiguous)
+            internalFailure("the VM does not know what a handler does");
+        return form;
     }
 
     // Whether the function has nothing left to do after each instruction that
@@ -1020,9 +1033,7 @@ package(snakebite) struct GuardedFunction {
         Guard[] active;
         foreach (index, ref instruction; _function.instructions) {
             // Not `auto`, which is `const` here: a home gives another one.
-            const(HandlerForm)* form = formOf(instruction.handler);
-            if (form is null || form.isAmbiguous)
-                internalFailure("the VM does not know what a handler does");
+            const(HandlerForm)* form = knownFormOf(instruction.handler);
             Guard[] loads;
             if (_homed.length != 0)
                 form = throughHomes(

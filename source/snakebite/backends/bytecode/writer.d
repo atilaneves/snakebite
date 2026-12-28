@@ -1980,13 +1980,16 @@ package(snakebite) struct CodeWriter {
         return result;
     }
 
-    // What `completeInto` does for the speed of a function.
-    package(snakebite) enum Passes {
-        // The function can run often: it gets the handlers of `chooseHandlers`.
-        forSpeed,
-        // It runs one time, and to choose the handlers takes longer than that.
-        // It also counts no events for the JIT.
-        none,
+    // What the code is. `completeInto` and the run with checks
+    // (`GuardedFunction`) have to agree on it.
+    package(snakebite) enum Kind {
+        // A function of the program. It can run often, so it gets the handlers
+        // of `chooseHandlers`, and it counts its events for the JIT.
+        function_,
+        // An expression that runs one time while the program compiles. To
+        // choose its handlers takes longer than that run, so it keeps the
+        // general ones. The JIT does not compile it, so it counts no events.
+        expression,
     }
 
     // Completes a function that no other function copies and that has no
@@ -1996,7 +1999,7 @@ package(snakebite) struct CodeWriter {
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
     // guards of the function, for a run while the program compiles.
     package(snakebite) Guard[] completeInto(
-        in Passes passes,
+        in Kind kind,
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
@@ -2009,7 +2012,7 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
-        if (passes == Passes.forSpeed)
+        if (kind == Kind.function_)
             code.chooseHandlers;
         guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
@@ -2035,14 +2038,21 @@ package(snakebite) struct CodeWriter {
         code.assertSites.data = arrays.assertSites.keep(code.assertSites);
         // `auto`: it gets its records.
         auto result = withFacts(shape, resultPlace);
-        recordLocalReferences(
-            result.instructions,
-            _targetWords,
-            _countingSites,
-        );
+        final switch (kind) with (Kind) {
+            case function_:
+                recordLocalReferences(
+                    result.instructions,
+                    _targetWords,
+                    _countingSites,
+                );
+                result.countingSites =
+                    arrays.countingSites.keep(_countingSites);
+                break;
+            case expression:
+                recordTargets(result.instructions, _targetWords);
+                break;
+        }
         result.targetWords = arrays.targetWords.keep(_targetWords);
-        if (passes == Passes.forSpeed)
-            result.countingSites = arrays.countingSites.keep(_countingSites);
         writeHostCodeDistances(result);
         *function_ = result;
         if (const reason = Program.complete(
