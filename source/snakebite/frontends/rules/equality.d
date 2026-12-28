@@ -236,7 +236,7 @@ private size_t valuesEqual(Reading)(
     const type = operands.left.type;
     const isStruct = elaboration.kindOf(type).isAggregate;
     const isEmptyStruct = isStruct
-        && demandFields(*elaboration, type).numFields == 0;
+        && demandFields(*elaboration, type).isEmpty;
     const plan = EqualityPlan.ofValues(
         reading.factsOf(type).size,
         isEmptyStruct,

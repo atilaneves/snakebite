@@ -534,6 +534,7 @@ package Meaning holdArguments(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
+    import snakebite.frontends.rules.closures: isNestedFunction;
     import std.algorithm.searching: any;
 
     const templateNode = scope_.firstChild(node);
@@ -547,7 +548,8 @@ package Meaning holdArguments(Lookup)(
         const meaning = argumentMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return Meaning.invalid;
-        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction)
+        if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
+                || isNestedFunction(elaboration, meaning))
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",
@@ -784,6 +786,7 @@ private Meaning newMeaning(Lookup)(
     in RequestIndex request,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.laternames: checkNoLaterName;
     import snakebite.frontends.rules.nesting:
         checkOrigin, countedFunction, nestingOfBlock, originIn;
     import snakebite.frontends.rules.overloads: autoRefsOf, choose;
@@ -796,6 +799,8 @@ private Meaning newMeaning(Lookup)(
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const origin = originIn(elaboration, scope_);
+    if (!elaboration.symbolOf(symbol).instance.isNone)
+        checkNoLaterName(elaboration, symbol);
     const chosen = choose(elaboration, symbol, arguments, origin);
     const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
         == Template.Form.functionTemplate;

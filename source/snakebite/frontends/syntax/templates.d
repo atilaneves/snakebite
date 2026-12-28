@@ -46,6 +46,8 @@ package(snakebite.frontends) Validity parseTemplateBody(
         parser.close(body_);
         if (!record.isFunction)
             bindInBlock(parser, body_);
+        else if (record.form == Template.Form.functionTemplate)
+            delayLocalNames(parser, template_, body_);
     }
 
     finish(parser);
@@ -56,6 +58,28 @@ package(snakebite.frontends) Validity parseTemplateBody(
         );
     parser.moveIntoTemplate(TemplateIndex.init, /*start*/ 0);
     return parser.validity;
+}
+
+
+// A local template can see names that its declaration block gains before
+// instantiation. Keep these uses open until the rules have the instance.
+private void delayLocalNames(
+    ref Parser parser,
+    in TemplateIndex index,
+    in NodeIndex body_,
+) @safe {
+    if (parser.isInvalid)
+        return;
+    if (parser.syntax.localFunctionTemplate(index).isNull)
+        return;
+    bool hasLaterName(ref Parser parser, in Node node) @safe {
+        return parser.syntax.hasLaterLocalName(
+            index,
+            parser.identifierOf(node.name),
+        );
+    }
+
+    delayNames!hasLaterName(parser, body_, parser.nextNode, /*depth*/ 0);
 }
 
 
@@ -202,7 +226,7 @@ private Node useOf(in SlotUse use, in NameIndex name)
 // Makes each name from `index` to `end` one that the rules look for later when
 // the template that the text is in, whose block has a mixin, does not declare
 // it itself. `depth` is as for `bindLaterNames`.
-private void delayNames(
+private void delayNames(alias accepts = null)(
     ref Parser parser,
     NodeIndex index,
     in NodeIndex end,
@@ -212,8 +236,8 @@ private void delayNames(
         const node = parser.node(index);
         if (isScope(parser, index)) {
             const inside = insideScope(parser, index);
-            delayNames(parser, parser.firstChild(index), inside, depth);
-            delayNames(
+            delayNames!accepts(parser, parser.firstChild(index), inside, depth);
+            delayNames!accepts(
                 parser,
                 inside,
                 node.end,
@@ -225,8 +249,12 @@ private void delayNames(
         const isOutside = node.kind == Node.Kind.slot
             && (node.slotUse.depth > depth || (node.slotUse.depth == depth
                 && isParameter(parser, node.slotUse.slot)));
-        if (isOutside || node.kind == Node.Kind.name)
-            parser.setNode(index, Node.ofLateName(node.name));
+        if (isOutside || node.kind == Node.Kind.name) {
+            static if (is(typeof(accepts) == typeof(null)))
+                parser.setNode(index, Node.ofLateName(node.name));
+            else if (accepts(parser, node))
+                parser.setNode(index, Node.ofLateName(node.name));
+        }
         index = NodeIndex(index.value + 1);
     }
 }
@@ -281,20 +309,15 @@ private void addUse(
 
 
 // Adds the node of the `this` at the position, a parameter that the text does
-// not declare. A function literal and a mixin of statements use the one of the
-// function around them.
+// not declare. A function in a function uses the one of the function around it.
 package void addThis(ref Parser parser) @safe {
-    bool isPart(in TemplateIndex template_) {
-        const form = parser.template_(template_).form;
-        return form == Template.Form.literal
-            || form == Template.Form.mixedStatements;
-    }
-
+    const name = parser.templateNameOf(thisIdentifier);
     // `auto`: it goes out to the function.
     auto template_ = parser.templatePosition.template_;
-    while (!template_.isNone && isPart(template_))
+    while (!template_.isNone && !name.isNull
+            && parser.template_(template_).isFunction
+            && parser.template_(template_).level != name.get.level)
         template_ = parser.template_(template_).outer;
-    const name = parser.templateNameOf(thisIdentifier);
     const isInFunction = !template_.isNone && !name.isNull
         && parser.template_(template_).level == name.get.level;
     if (!isInFunction)

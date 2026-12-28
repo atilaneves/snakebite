@@ -218,7 +218,7 @@ private void joinPathsOfConstructor(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     uint number;
-    foreach (index; elaboration.aggregateOf(typeOfMade(reading)).indices) {
+    foreach (index; elaboration.aggregateOf(typeOfMade(reading)).declared) {
         const field = number++;
         if (field >= FieldsSet.maxNumFields
                 || !before.isSkippedWith(other, field))
@@ -575,7 +575,7 @@ package void checkFieldsSet(Reading)(ref Reading reading, in NodeIndex node) {
     auto elaboration = reading.elaboration;
     const own = typeOfMade(reading);
     uint number;
-    foreach (index; demandFields(*elaboration, own).indices) {
+    foreach (index; demandFields(*elaboration, own).declared) {
         const field = number++;
         const type = elaboration.field(index).type;
         const needsValue = hasContext(reading, type)

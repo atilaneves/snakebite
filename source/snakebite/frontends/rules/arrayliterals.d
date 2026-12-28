@@ -75,12 +75,7 @@ package Value literalValue(Reading)(ref Reading reading, in NodeIndex node) {
 // Whether the program needs the expression that the rules read to compile, and
 // no function has it.
 private bool isForCompile(Reading)(ref Reading reading) {
-    if (reading.elaboration.isInTypeof)
-        return false;
-    static if (Reading.hasCode)
-        return reading.function_.isNone;
-    else
-        return true;
+    return !reading.elaboration.isInTypeof && !reading.isOfBody;
 }
 
 

@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    FunctionAttributes, Node, Qualifiers, VariableRecord;
+    FunctionAttributes, Node, Qualifiers, TemplateName, VariableRecord;
 import snakebite.frontends.syntax.token: Token;
 import std.typecons: Nullable;
 
@@ -122,7 +122,11 @@ private void variable(
     parser.close(variable);
     if (!parser.isInTemplate)
         return;
-    const slot = declaredSlot(parser, parser.identifierOf(name));
+    const slot = declaredSlot(
+        parser,
+        parser.identifierOf(name),
+        TemplateName.Kind.numbered,
+    );
     if (!parser.isInvalid)
         parser.setMemberSlot(variable, slot);
 }

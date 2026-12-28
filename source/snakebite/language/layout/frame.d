@@ -474,7 +474,8 @@ package(snakebite) struct FrameLayout {
 // regardless of whether a tree walker or bytecode VM consumes it.
 package(snakebite) struct ClosureLayout {
     import snakebite.frontend.ast: FuncDeclaration, VarDeclaration;
-    import snakebite.native.value: alignUp, TypeFacts;
+    import snakebite.language.context.closure: ClosureFrame;
+    import snakebite.native.value: TypeFacts;
 
     package(snakebite) struct Slot {
         package(snakebite) size_t offset;
@@ -482,17 +483,21 @@ package(snakebite) struct ClosureLayout {
         package(snakebite) bool isRef;
     }
 
-    package(snakebite) size_t size;
-    package(snakebite) uint alignment = 1;
+    private ClosureFrame _frame;
     private Slot[VarDeclaration] _slots;
+
+    package(snakebite) size_t size() const @safe @nogc nothrow pure {
+        return _frame.size;
+    }
+
+    package(snakebite) uint alignment() const @safe @nogc nothrow pure {
+        return _frame.alignment;
+    }
 
     package(snakebite) static ClosureLayout of(FuncDeclaration function_) {
         import snakebite.frontend.ast: STC;
 
         ClosureLayout closure;
-        closure.size = size_t.sizeof;
-        closure.alignment = size_t.sizeof;
-
         foreach (variable; function_.closureVars) {
             const isRef = (variable.storage_class
                 & (STC.ref_ | STC.out_)) != 0;
@@ -501,11 +506,8 @@ package(snakebite) struct ClosureLayout {
                 : isRef
                     ? TypeFacts.pointer
                     : storageFacts(variable);
-            const offset = alignUp(closure.size, facts.alignment);
-            closure._slots[variable] = Slot(offset, facts, isRef);
-            closure.size = offset + facts.size;
-            if (facts.alignment > closure.alignment)
-                closure.alignment = facts.alignment;
+            closure._slots[variable] =
+                Slot(closure._frame.add(facts), facts, isRef);
         }
 
         return closure;

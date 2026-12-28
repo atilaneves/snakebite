@@ -30,18 +30,11 @@ package Meaning slotMeaning(Lookup)(
 ) {
     const use = scope_.node(node).slotUse;
     const meaning = elaboration.meaningOfUse(scope_, use);
-    // The function around a struct is not there when a function of the struct
-    // runs.
-    if (meaning.isLocal && use.depth != 0) {
-        const owner = elaboration.ownerOf(scope_, use);
-        if (isInStruct(elaboration, scope_, owner))
-            scope_.notImplemented(node, variableInStruct);
-    }
     if (meaning.isValid)
         return meaning;
     if (meaning == Meaning.inProgress)
         scope_.notImplemented(node, orderOfAnalysis);
-    // The rules read the functions of a struct after the function around it.
+    // Something asked for a template of a struct after the function around it.
     if (meaning == Meaning.ended)
         scope_.notImplemented(node, variableInStruct);
     return meaning == Meaning.unset
@@ -113,13 +106,24 @@ private Meaning meaningOutside(Lookup)(
     in InstanceIndex innermost,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.laternames: localTemplateName;
+
     const name = scope_.node(node).name;
     const identifier = scope_.identifierOf(name);
     // `auto`: it goes out.
     auto place = UsePlace(innermost, scope_.module_, scope_.positionOf(node));
+    InstanceIndex inner;
     while (!place.instance.isNone) {
         const outer = elaboration.scopeOf(place.instance);
         const position = place.positionIn(elaboration);
+        if (!inner.isNone) {
+            const later =
+                localTemplateName(elaboration, outer, inner, identifier);
+            if (later == Meaning.ended)
+                scope_.notImplemented(node, variableInStruct);
+            if (later != Meaning.unset)
+                return later;
+        }
         const ownUse = outer.instance == scope_.instance ? node : NodeIndex.init;
         const meaning = meaningAround(
             elaboration,
@@ -138,10 +142,6 @@ private Meaning meaningOutside(Lookup)(
                 ),
         );
         if (meaning != Meaning.unset) {
-            const isOutside = meaning.isLocal
-                && isInStruct(elaboration, scope_, place.instance);
-            if (isOutside)
-                scope_.notImplemented(node, variableInStruct);
             if (elaboration.templateOf(place.instance).hasMembers)
                 checkHeaders(elaboration, scope_, node, innermost, outer);
             return meaning;
@@ -159,6 +159,7 @@ private Meaning meaningOutside(Lookup)(
                 return inherited;
         }
         noteMissing(elaboration, outer, identifier);
+        inner = place.instance;
         const definition = place.goOut(elaboration);
         if (definition.isNone)
             continue;
