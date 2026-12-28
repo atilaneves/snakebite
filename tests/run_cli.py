@@ -11063,6 +11063,72 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 1, id="qualified_use_leaves_an_active_module_in_place",
         ),
+        pytest.param(
+            {
+                "lib/ma.d": "import mb;\nimport mc;\n" + ASK,
+                "lib/mb.d": "public import md : aa;\n",
+                "lib/mc.d": "public import md;\n",
+                "lib/md.d": "enum aa = 1;\n",
+            },
+            "v", 2, id="two_import_routes_to_the_same_declaration",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mb;\n"
+                ),
+                "lib/mb.d": "import ma;\nprivate enum aa = 1;\n",
+            },
+            "v", 81, id="name_use_applies_protection_in_an_active_module",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(mb.aa));\n" + ASK + "import mb;\n"
+                ),
+                "lib/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 2, id="later_declaration_sees_the_effect_of_an_initializer",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "alias V = typeof(is(typeof(mb.aa)));\n"
+                    "enum v = is(typeof(aa)) ? 3 "
+                    ": (is(typeof(mb.aa)) ? 2 : 1);\nimport mb;\n"
+                ),
+                "app/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 2, id="unused_library_alias_does_not_force_an_import",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(mb.aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mc.bb)) ? 2 : 0);\nimport mb;\nimport mc;\n"
+                ),
+                "app/mb.d": "import ma;\nstatic if (false) enum aa = 1;\n",
+                "app/mc.d": "static if (true) enum bb = 1;\n",
+            },
+            "v", 82, id="qualified_lookups_with_independent_targets",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(bb)) ? 2 : 0);\n"
+                    "import first;\nimport second;\nimport mb;\nimport md;\n"
+                ),
+                "lib/first.d": "enum aa = 1;\n",
+                "lib/second.d": "enum aa = 2;\n",
+                "lib/mb.d": "import md : aa;\n",
+                "lib/md.d": "static if (true) { enum aa = 3; enum bb = 1; }\n",
+            },
+            "v", 80, id="ambiguous_name_does_not_read_the_next_import",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(

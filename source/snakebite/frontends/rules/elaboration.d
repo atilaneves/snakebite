@@ -54,6 +54,7 @@ import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
 import std.typecons: Nullable;
+import snakebite.frontends.syntax.restored: Restored;
 
 
 // What is missing for a use of a meaning that is not known yet because it needs
@@ -1685,11 +1686,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.syntaxOf(module_);
     }
 
-    package AnalysisPlace analysisPlace() const @safe @nogc nothrow pure {
+    package AnalysisPlace analysisPlace() @safe @nogc nothrow pure {
         return _analysisPlace;
     }
 
-    package void analysisPlace(in AnalysisPlace place)
+    package void analysisPlace(AnalysisPlace place)
         @safe @nogc nothrow pure
     {
         _analysisPlace = place;
@@ -1697,13 +1698,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // A declaration of a library is read on demand. Its lookup still takes
     // place when dmd analyses the declaration, possibly at an earlier use.
-    package auto analyseAt(in Scope scope_, in uint position) return {
+    package Restored!AnalysisPlace analyseAt(
+        in Scope scope_,
+        in uint position,
+        in bool isAtDeclaration = true,
+    ) return {
         import snakebite.frontends.rules.analysisorder:
             DeclarationPhase, declarationPhase;
         import snakebite.frontends.syntax.restored: setUntilEnd;
         import std.algorithm.comparison: min;
 
-        const outer = _analysisPlace;
+        if (!isAtDeclaration)
+            return _analysisPlace.setUntilEnd(_analysisPlace);
+        // `auto`: the progress of the first pass stays mutable.
+        auto outer = _analysisPlace;
         const hasEarlierUse = !isRoot(scope_.module_) && !outer.module_.isNone
             && outer.module_ != scope_.module_
             && declarationPhase(this, scope_.module_, position)
@@ -1714,26 +1722,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const start = outer.module_ == scope_.module_
             ? min(outer.position, place)
             : place;
-        const imports = outer.module_ == scope_.module_ && start == outer.position
-            ? outer.completedImports
+        // `auto`: the next lookup can advance the same pass.
+        auto progress = outer.module_ == scope_.module_ && start == outer.position
+            ? outer.progress
             : null;
         return _analysisPlace.setUntilEnd(
-            AnalysisPlace(scope_.module_, start, imports),
+            AnalysisPlace(scope_.module_, start, progress),
         );
-    }
-
-    // The qualifier can finish the module only if the first pass is not
-    // already working in it.
-    package void completeQualifiedImport(in ModuleIndex module_) {
-        import snakebite.frontends.rules.analysisorder: completesAtUse;
-
-        if (completesAtUse(this, module_))
-            _analysisPlace.completedImports ~= module_;
     }
 
     // A module aggregate's members can be read before any later use of it.
     // An instance of a template is analysed when the instance is needed.
-    package auto analyseAt(in Type type) return {
+    package Restored!AnalysisPlace analyseAt(in Type type) return {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         const declaration = declaredType(type);
@@ -1743,7 +1743,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return analyseAt(scope_, scope_.positionOf(declaration.node));
     }
 
-    package auto analyseAt(in Nullable!Type aggregate) return {
+    package Restored!AnalysisPlace analyseAt(in Nullable!Type aggregate) return {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         return aggregate.isNull

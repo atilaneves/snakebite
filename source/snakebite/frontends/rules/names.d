@@ -5,8 +5,9 @@ private:
 
 
 import snakebite.frontends.rules.analysisorder:
-    AnalysisPlace, checkIsAdded, checkIsAnalysed, checkIsReached,
-    DeclarationPhase, declarationPhase, NameUse, stopAtHidden;
+    analyseImportedModule, applyingSelectiveImport, checkIsAdded,
+    checkIsAnalysed, checkIsReached, DeclarationPhase, declarationPhase,
+    DeclarationSite, NameUse, stopAtHidden;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.importedmodules: OnlyPublic;
@@ -753,17 +754,25 @@ package Meaning moduleMeaning(Lookup)(
 }
 
 
+package enum NameRead {
+    lookup,
+    analyse,
+}
+
+
 // As `moduleMeaning`, for a use at the byte `position` of the text.
 package Meaning moduleMeaningAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NameIndex name,
     in uint position,
+    in NameRead read = NameRead.lookup,
 ) {
     const known = elaboration.meaningOfName(scope_.module_, name);
     if (known == Meaning.inProgress)
         scope_.notImplementedAt(position, orderOfAnalysis);
-    if (known != Meaning.unset && canUseCachedName(elaboration, scope_, name))
+    if (read == NameRead.lookup && known != Meaning.unset
+            && canUseCachedName(elaboration, scope_, name))
         return known;
     elaboration.checkStackAt(scope_, position);
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
@@ -778,7 +787,7 @@ package Meaning moduleMeaningAt(Lookup)(
     elaboration.bindName(
         scope_.module_,
         name,
-        canChange || isOrdered ? known : meaning,
+        canChange || (isOrdered && read == NameRead.lookup) ? known : meaning,
     );
     if (canChange)
         stopAtLaterName(
@@ -904,13 +913,14 @@ private Meaning foundInModule(Lookup)(
             elaboration.pathOf(identifier),
             use,
         );
-    return importedMeaning(
+    const imported = importedMeaning(
         elaboration,
         outermost,
         identifier,
         OnlyPublic.no,
         use,
-    ).meaning;
+    );
+    return readFound(elaboration, imported);
 }
 
 
@@ -1026,10 +1036,9 @@ package Meaning memberOfModule(Lookup)(
     }
     if (from.isNone)
         return Meaning.invalid;
-    elaboration.completeQualifiedImport(from);
-    const meaning =
-        publicMeaning(elaboration, scope_.module_, from, identifier, use)
-            .meaning;
+    analyseImportedModule(elaboration, from);
+    const found = publicMeaning(elaboration, scope_.module_, from, identifier, use);
+    const meaning = readFound(elaboration, found, NameAccess.qualified);
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
@@ -1273,14 +1282,18 @@ private Found boundName(Lookup)(
 ) {
     const from = elaboration.importedModule(scope_.module_, binding.import_);
     const identifier = scope_.identifierOf(binding.importedName);
-    const outerPlace = elaboration.analysisPlace;
-    elaboration.analysisPlace =
-        AnalysisPlace(
-            outerPlace.module_,
-            outerPlace.position,
-            outerPlace.completedImports ~ from,
-        );
-    scope(exit) elaboration.analysisPlace = outerPlace;
+    // `auto`: an outer lookup can still be analysing its module.
+    auto outer = elaboration.analysisPlace;
+    const isRootCheck = outer.progress is null
+        && elaboration.isRoot(outer.module_);
+    if (isRootCheck)
+        applyingSelectiveImport(elaboration, from);
+    else
+        analyseImportedModule(elaboration, from);
+    scope(exit) {
+        if (isRootCheck)
+            elaboration.analysisPlace = outer;
+    }
     const use = NameUse(scope_.module_, binding.start);
     return publicMeaning(elaboration, scope_.module_, from, identifier, use);
 }
@@ -1309,15 +1322,70 @@ private struct Found {
     // is none for a name that is not one of a declaration.
     private ModuleIndex _module;
     private DeclarationIndex _declaration;
+    // When a selective import gives the name, the declaration it names.
+    private DeclarationSite _resolved;
+
+    private DeclarationSite identity() const @safe @nogc nothrow pure {
+        return _resolved.declaration.isNone
+            ? DeclarationSite(_module, _declaration)
+            : _resolved;
+    }
 
     // Two declarations can be constants with one value: they are not the same
     // thing, and an alias of one of them is.
     private bool isSameAs(in Found other) const @safe @nogc nothrow pure {
         return meaning == other.meaning
-            && (!meaning.isValue
-                || (_module == other._module
-                    && _declaration == other._declaration));
+            && (!meaning.isValue || identity == other.identity);
     }
+}
+
+
+private enum NameAccess {
+    open,
+    qualified,
+}
+
+
+// DMD applies protection when it analyses a declaration that a use selects.
+// The lookup itself sees the protection from before that analysis.
+private Meaning readFound(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Found found,
+    in NameAccess access = NameAccess.open,
+) {
+    // `auto`: the declaration can advance the first pass.
+    auto progress = elaboration.analysisPlace.progress;
+    if (found.meaning.isValid && progress !is null
+            && !found._declaration.isNone) {
+        const scope_ = elaboration.scopeOf(found._module);
+        const declaration = scope_.declaration(found._declaration);
+        if (access == NameAccess.open || needsDeclaration(scope_, declaration))
+            progress.noteAnalysis(
+                DeclarationSite(found._module, found._declaration),
+            );
+    }
+    return found.meaning;
+}
+
+
+// A qualified access can use a variable's explicit type before analysing its
+// declaration. An unqualified access in `typeof` analyses the variable.
+private bool needsDeclaration(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.representation".Declaration declaration,
+) @safe @nogc nothrow pure {
+    import snakebite.frontends.syntax.representation:
+        EnumConstantParts, StaticVariableParts;
+
+    if (!declaration.import_.isNone)
+        return true;
+    const node = declaration.node;
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.enumConstant)
+        return scope_.isAbsent(scope_.parts!EnumConstantParts(node).type);
+    if (kind == Node.Kind.staticVariable)
+        return scope_.isAbsent(scope_.parts!StaticVariableParts(node).type);
+    return true;
 }
 
 
@@ -1376,7 +1444,7 @@ private Found searchedMeaning(Lookup)(
     in NameUse use,
 ) {
     Found result;
-    void search(in ModuleIndex from, in uint position) {
+    bool search(in ModuleIndex from, in uint position) {
         const found = publicMeaning(
             elaboration,
             scope_.module_,
@@ -1385,12 +1453,12 @@ private Found searchedMeaning(Lookup)(
             use,
         );
         if (found.meaning == Meaning.unset || found.isSameAs(result))
-            return;
+            return true;
         if (result.meaning == Meaning.invalid)
-            return;
+            return true;
         if (result.meaning == Meaning.unset) {
             result = found;
-            return;
+            return true;
         }
         const canOverload =
             (found.meaning.isSymbol || found.meaning.isFunction)
@@ -1398,6 +1466,9 @@ private Found searchedMeaning(Lookup)(
         if (canOverload)
             scope_.notImplementedAt(position, "one name in two imported modules");
         result = Found(Meaning.invalid);
+        // DMD does not search another import after two valid declarations
+        // make the name ambiguous.
+        return !found.meaning.isValid;
     }
 
     // Each module imports `object` before its other imports.
@@ -1407,11 +1478,12 @@ private Found searchedMeaning(Lookup)(
         const import_ = scope_.import_(index);
         const canHave = import_.isOpen && !import_.isLocal
             && (!onlyPublic || import_.isPublic);
-        if (canHave && isActive(elaboration, scope_, import_.condition))
-            search(
+        if (canHave && isActive(elaboration, scope_, import_.condition)
+                && !search(
                 elaboration.importedModule(scope_.module_, index),
                 import_.start,
-            );
+            ))
+            break;
     }
     return result;
 }
@@ -1478,11 +1550,14 @@ private OwnMeaning meaningIn(Lookup)(
             isHidden = true;
             continue;
         }
-        if (!isVisibleNow && !declaration.importedName.isNone)
+        if (!declaration.importedName.isNone
+                && (declaration.next.isNone || !isVisibleNow)) {
+            const alias_ = boundName(elaboration, scope_, declaration);
             return OwnMeaning(
-                boundName(elaboration, scope_, declaration),
+                Found(alias_.meaning, from, index, alias_.identity),
                 /*isNamed*/ true,
             );
+        }
         const isProtected = user != from
             && declaration.visibility == Visibility.package_
             && hasProtected(elaboration, user, from, identifier, use);
@@ -1530,8 +1605,11 @@ private bool isVisibleAtUse(Lookup)(
         return false;
     }
     elaboration.noteOrderedUse;
-    final switch (declarationPhase(elaboration, from, declaration.start))
-            with (DeclarationPhase) {
+    const phase = declarationPhase(elaboration, from, declaration.start);
+    const progress = elaboration.analysisPlace.progress;
+    if (progress !is null && progress.analysedEarly(DeclarationSite(from, index)))
+        return false;
+    final switch (phase) with (DeclarationPhase) {
         case earlier:
             return false;
         case later:

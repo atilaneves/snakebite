@@ -215,11 +215,17 @@ private bool demandInitial(Lookup)(
             .notImplemented(variable.node, orderOfAnalysis);
     if (variable.state != State.unread)
         return variable.state == State.valid;
+    const own = elaboration.scopeOf(variable);
+    const isLater = isInitialReadLater(elaboration, variable);
+    const atDeclaration = elaboration.analyseAt(
+        own,
+        own.positionOf(variable.node),
+        /*isAtDeclaration*/ variable.instance.isNone && !isLater,
+    );
     elaboration.variableAt(index).state = State.inProgress;
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
-    const isValid = readInitial(elaboration, index);
-    const own = elaboration.scopeOf(variable);
+    const isValid = readInitial(elaboration, index, isLater);
     // dmd reads the value of a variable that is not fixed after all the
     // declarations.
     if (!isValid && !variable.isFixed && variable.instance.isNone
@@ -236,6 +242,7 @@ private bool demandInitial(Lookup)(
 private bool readInitial(Lookup)(
     ref Elaboration!Lookup elaboration,
     in VariableIndex index,
+    in bool isLater,
 ) {
     import snakebite.frontends.rules.aggregates: hasDefault;
 
@@ -249,8 +256,7 @@ private bool readInitial(Lookup)(
         scope_.notImplemented(variable.node, "a variable of this type");
     if (isInParts(elaboration, scope_, parts.initializer, variable.type))
         return true;
-    const later =
-        elaboration.readLater(isInitialReadLater(elaboration, variable));
+    const later = elaboration.readLater(isLater);
     const meaning =
         valueAt(elaboration, scope_, parts.initializer, variable.type);
     elaboration.variableAt(index).initial = meaning;
@@ -261,7 +267,7 @@ private bool readInitial(Lookup)(
 // Whether dmd reads the value of `variable` after the declarations around the
 // variable, or when something asks for it. It reads the value of a constant of
 // a module, and one that gives the variable its type, at the declaration.
-private bool isInitialReadLater(Lookup)(
+package bool isInitialReadLater(Lookup)(
     ref Elaboration!Lookup elaboration,
     in DeclaredVariable variable,
 ) {

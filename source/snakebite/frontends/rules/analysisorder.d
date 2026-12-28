@@ -8,7 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.importedmodules: isAdded;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, ImportIndex, ModuleIndex;
-import std.algorithm.searching: any, canFind;
+import std.algorithm.searching: any;
 import std.typecons: Nullable;
 
 
@@ -23,17 +23,47 @@ package struct AnalysisPlace {
     package ModuleIndex module_;
     // The byte of the file of the module that the check is at.
     package uint position;
-    // Modules that a qualified or selective lookup has made dmd analyse at
-    // this place, including for another lookup in the same expression.
-    package const(ModuleIndex)[] completedImports;
+    package AnalysisProgress* progress;
 
     package bool completed(in ModuleIndex module_) const
         @safe @nogc nothrow pure
     {
-        return completedImports.canFind(module_);
+        return progress !is null && progress.completed(module_);
     }
 }
 
+
+// A declaration can have the same value as another declaration in its module.
+package struct DeclarationSite {
+    package ModuleIndex module_;
+    package DeclarationIndex declaration;
+}
+
+
+// What the first pass has reached. A lookup can analyse a declaration before
+// the pass comes to its position in the module.
+package struct AnalysisProgress {
+    private enum endOfModule = uint.max;
+    // A null position means that an event could not be analysed.
+    private Nullable!uint[ModuleIndex] _position;
+    private bool[DeclarationSite] _early;
+
+    package bool completed(in ModuleIndex module_) const
+        @safe @nogc nothrow pure
+    {
+        const position = module_ in _position;
+        return position !is null && !position.isNull
+            && position.get == endOfModule;
+    }
+
+    package void noteAnalysis(in DeclarationSite site) {
+        _early[site] = true;
+    }
+
+    package bool analysedEarly(in DeclarationSite site) const {
+        return (site in _early) !is null;
+    }
+}
 
 // Stops when dmd can read a use in the module `user` before the byte
 // `position` of the module `from`, where something is that changes the answer.
@@ -47,6 +77,11 @@ package void checkIsAnalysed(Lookup)(
     // The conditions of a module of the program say what the module has now.
     if (place.module_.isNone || place.completed(from)
             || (user == from && from == place.module_))
+        return;
+    // The cursor can see that an earlier initializer already read an import.
+    if (!elaboration.isRoot(place.module_)
+            && declarationPhase(elaboration, from, position)
+                == DeclarationPhase.earlier)
         return;
     // Another module that is not analysed yet has asked for `user`.
     const isUserOther = user != place.module_
@@ -111,7 +146,7 @@ private bool isImportedAt(Lookup)(
     bool isIn(in ModuleIndex imported) {
         return leadsTo(elaboration, imported, from, place.module_, searched);
     }
-    if (place.completedImports.any!isIn || isIn(elaboration.objectModule))
+    if (place.completed(from) || isIn(elaboration.objectModule))
         return true;
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
@@ -217,124 +252,233 @@ package DeclarationPhase declarationPhase(Lookup)(
             : DeclarationPhase.later;
     if (place.completed(module_))
         return DeclarationPhase.earlier;
-    if (elaboration.isRoot(place.module_))
-        return !canImport(elaboration, module_, place.module_)
-            && isImportedAt(elaboration, place, module_)
-            ? DeclarationPhase.earlier
-            : DeclarationPhase.uncertain;
-    return phaseAtUse(elaboration, place, module_, Nullable!uint(start));
-}
-
-
-// Whether a qualified use can finish analysing `module_`: dmd leaves a
-// module alone when the first pass is already in it.
-package bool completesAtUse(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
-) {
-    const place = elaboration.analysisPlace;
-    return !place.module_.isNone && place.module_ != module_
-        && !place.completed(module_)
-        && phaseAtUse(elaboration, place, module_, Nullable!uint.init)
-            == DeclarationPhase.earlier;
-}
-
-
-// Follow the first pass from the first root to the use. For a declaration,
-// report whether the pass has reached its position. For a qualified lookup,
-// report whether it can see the completed module.
-private DeclarationPhase phaseAtUse(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in AnalysisPlace place,
-    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex wanted,
-    in Nullable!uint declarationPosition,
-) {
-    // `auto`: visiting the import of the declaration's module can change it.
-    auto phase = DeclarationPhase.later;
-    bool[ModuleIndex] entered;
-    bool visit(in ModuleIndex module_) {
-        if (module_ in entered)
-            return false;
-        entered[module_] = true;
-        const scope_ = elaboration.scopeOf(module_);
-        const hasUse = module_ == place.module_;
-        const limit = hasUse ? place.position : uint.max;
-        const demand = firstDemand(elaboration, scope_, limit);
-        void advance(in uint until) {
-            if (!declarationPosition.isNull && module_ == wanted
-                    && declarationPosition.get < until
-                    && declarationPosition.get < demand)
-                phase = DeclarationPhase.earlier;
-            else if (demand < until)
-                phase = DeclarationPhase.uncertain;
-        }
-        foreach (index; scope_.importIndices) {
-            const import_ = scope_.import_(index);
-            const start = scope_.source.placeInFile(import_.start);
-            if (import_.isLocal || start >= limit)
-                continue;
-            advance(start);
-            if (phase != DeclarationPhase.later)
-                return true;
-            if (isAdded(scope_, import_)) {
-                phase = DeclarationPhase.uncertain;
-                return true;
-            }
-            const path = elaboration.pathOf(module_, index);
-            const imported = elaboration.moduleAt(path);
-            if (imported.isNone) {
-                phase = DeclarationPhase.uncertain;
-                return true;
-            }
-            if (visit(imported))
-                return true;
-        }
-        advance(limit);
-        if (declarationPosition.isNull && phase == DeclarationPhase.later) {
-            if ((!hasUse && module_ == wanted)
-                    || (hasUse && wanted !in entered))
-                phase = DeclarationPhase.earlier;
-        }
-        return hasUse || phase != DeclarationPhase.later;
+    const progress = progressAtUse(elaboration);
+    if (progress !is null) {
+        const reached = module_ in progress._position;
+        if (reached !is null && !reached.isNull && start < reached.get)
+            return DeclarationPhase.earlier;
+        if (progress._position[place.module_].isNull
+                || (reached !is null && reached.isNull))
+            return DeclarationPhase.uncertain;
+        return DeclarationPhase.later;
     }
-
-    if (place.completedImports.length != 0 || wanted == elaboration.objectModule)
-        return DeclarationPhase.uncertain;
-    entered[elaboration.objectModule] = true;
-    foreach (root; elaboration.roots)
-        if (visit(root))
-            return phase;
+    if (elaboration.isRoot(place.module_)
+            && !canImport(elaboration, module_, place.module_)
+            && isImportedAt(elaboration, place, module_))
+        return DeclarationPhase.earlier;
     return DeclarationPhase.uncertain;
 }
 
 
-// A declaration can ask for something from an import that follows it.
-private uint firstDemand(Lookup)(
+// DMD analyses an unentered module when an expression names it. It leaves an
+// active module at its current position.
+package void analyseImportedModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
+) {
+    if (elaboration.analysisPlace.module_.isNone)
+        return;
+    // `auto`: the module can advance the first pass.
+    auto progress = progressAtUse(elaboration, ReadOrder.atImport);
+    if (progress !is null
+            && !progress._position[elaboration.analysisPlace.module_].isNull
+            && advanceModule(
+            elaboration, *progress, module_, AnalysisPlace.init,
+        ) == Advance.uncertain)
+        progress._position[module_].nullify;
+}
+
+
+// The root declaration check reads the bound name at the import, when DMD has
+// analysed its target. The check already owns the positions of the roots.
+package void applyingSelectiveImport(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
+) {
+    // `auto`: the duration of the lookup gives it a target.
+    auto place = elaboration.analysisPlace;
+    place.progress = new AnalysisProgress;
+    place.progress._position[module_] =
+        Nullable!uint(AnalysisProgress.endOfModule);
+    elaboration.analysisPlace = place;
+}
+
+
+// The place of a use can be known before Fused reads the use. Reconstruct the
+// first pass to that place with the same rules used for an import.
+private AnalysisProgress* progressAtUse(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ReadOrder read = ReadOrder.atName,
+) {
+    const place = elaboration.analysisPlace;
+    if (place.progress !is null && place.module_ in place.progress._position)
+        return elaboration.analysisPlace.progress;
+    if (read == ReadOrder.atName && elaboration.isRoot(place.module_))
+        return null;
+    // `auto`: the first pass changes it.
+    auto progress = new AnalysisProgress;
+    progress._position[elaboration.objectModule] =
+        Nullable!uint(AnalysisProgress.endOfModule);
+    foreach (root; elaboration.roots) {
+        final switch (advanceModule(elaboration, *progress, root, place))
+                with (Advance) {
+            case atUse:
+                elaboration.analysisPlace =
+                    AnalysisPlace(place.module_, place.position, progress);
+                return progress;
+            case uncertain:
+                // A later event cannot undo an import already analysed.
+                progress._position[place.module_] = Nullable!uint.init;
+                elaboration.analysisPlace =
+                    AnalysisPlace(place.module_, place.position, progress);
+                return progress;
+            case complete:
+                break;
+        }
+    }
+    return null;
+}
+
+
+private enum ReadOrder {
+    atName,
+    atImport,
+}
+
+private enum Advance {
+    complete,
+    atUse,
+    uncertain,
+}
+
+
+// Follows a module to its end or to the use, which can be in a module that it
+// imports. Each of the three ranges is in the order of the source.
+private Advance advanceModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref AnalysisProgress progress,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
+    in AnalysisPlace use,
+) {
+    import snakebite.frontends.rules.names: isActive;
+    import snakebite.frontends.syntax.representation: Condition;
+    import std.algorithm.comparison: min;
+
+    if (module_ in progress._position)
+        return Advance.complete;
+    progress._position[module_] = Nullable!uint(uint.min);
+    const scope_ = elaboration.scopeOf(module_);
+    if (scope_.hasHiddenNames)
+        return Advance.uncertain;
+    // `auto`: the saved first pass can remain active.
+    auto saved = elaboration.analysisPlace;
+    scope(exit) elaboration.analysisPlace = saved;
+    const hasUse = module_ == use.module_;
+    const end = hasUse ? use.position : AnalysisProgress.endOfModule;
+    // `auto`: each range advances through the declarations of one kind.
+    auto declarations = scope_.declarationIndices;
+    auto conditions = scope_.conditionIndices;
+    auto imports = scope_.importIndices;
+    while (true) {
+        const nextDeclaration = declarations.empty
+            ? end
+            : scope_.source.placeInFile(scope_.declaration(declarations.front).start);
+        const nextCondition = conditions.empty
+            ? end
+            : scope_.condition(conditions.front).start;
+        const nextImport = imports.empty
+            ? end
+            : scope_.source.placeInFile(scope_.import_(imports.front).start);
+        const next = min(end, nextDeclaration, nextCondition, nextImport);
+        progress._position[module_] = Nullable!uint(next);
+        if (next == end)
+            return hasUse ? Advance.atUse : Advance.complete;
+        elaboration.analysisPlace = AnalysisPlace(module_, next, &progress);
+        if (next == nextCondition) {
+            const index = conditions.front;
+            conditions.popFront;
+            const item = scope_.condition(index);
+            if (item.state == Condition.State.waiting)
+                return Advance.uncertain;
+            if (item.isElse)
+                continue;
+            const taken = isActive(elaboration, scope_, index);
+            if (!conditions.empty) {
+                const other = scope_.condition(conditions.front);
+                if (other.isElse && other.start == item.start
+                        && scope_.condition(index).state != Condition.State.unknown)
+                    elaboration.setState(
+                        module_,
+                        conditions.front,
+                        taken ? Condition.State.left : Condition.State.taken,
+                    );
+            }
+        } else if (next == nextImport) {
+            const index = imports.front;
+            imports.popFront;
+            const item = scope_.import_(index);
+            if (item.isLocal || !isActive(elaboration, scope_, item.condition))
+                continue;
+            const imported = elaboration.moduleAt(
+                elaboration.pathOf(module_, index),
+            );
+            if (imported.isNone)
+                return Advance.uncertain;
+            const result = advanceModule(elaboration, progress, imported, use);
+            if (result != Advance.complete)
+                return result;
+        } else {
+            const index = declarations.front;
+            declarations.popFront;
+            const item = scope_.declaration(index);
+            if (item.isLocal || !item.import_.isNone
+                    || !isActive(elaboration, scope_, item.condition))
+                continue;
+            if (!advanceDeclaration(elaboration, scope_, index))
+                return Advance.uncertain;
+        }
+    }
+}
+
+
+// An imported alias gets its protection in the first pass, but DMD does not
+// resolve it until a use. An initializer of a manifest constant runs now.
+private bool advanceDeclaration(Lookup)(
     ref Elaboration!Lookup elaboration,
     in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
-    uint first,
+    in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
 ) {
-    import std.algorithm.comparison: min;
+    import snakebite.frontends.rules.names: moduleMeaningAt, NameRead;
+    import snakebite.frontends.rules.variables:
+        isInitialReadLater, isValidVariable;
     import snakebite.frontends.syntax.representation: Node;
 
-    if (scope_.hasHiddenNames)
-        return uint.min;
-    foreach (index; scope_.conditionIndices) {
-        const start = scope_.condition(index).start;
-        if (start >= first)
-            continue;
-        elaboration.demandCondition(scope_.module_, index);
-        if (scope_.node(scope_.condition(index).node).kind != Node.Kind.boolean)
-            first = min(first, start);
-    }
-    foreach (index; scope_.declarationIndices) {
-        const declaration = scope_.declaration(index);
-        const start = scope_.source.placeInFile(declaration.start);
-        if (start < first && !declaration.isLocal && declaration.import_.isNone
-                && canDemandModule(elaboration, scope_, index))
-            first = start;
-    }
-    return first;
+    const item = scope_.declaration(index);
+    if (!item.group.isNone)
+        return false;
+    elaboration.demandDeclaration(scope_.module_, index);
+    const node = scope_.declaration(index).node;
+    if (!scope_.attributesOf(node).isNone)
+        return false;
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.alias_ && !elaboration.isRoot(scope_.module_))
+        return true;
+    if (!canDemandModule(elaboration, scope_, index))
+        return true;
+    if (kind != Node.Kind.enumConstant && kind != Node.Kind.staticVariable)
+        return false;
+    const site = DeclarationSite(scope_.module_, index);
+    if (elaboration.analysisPlace.progress.analysedEarly(site))
+        return true;
+    elaboration.analysisPlace.progress.noteAnalysis(site);
+    const meaning = moduleMeaningAt(
+        elaboration, scope_, item.name, item.start, NameRead.analyse,
+    );
+    if (!meaning.isVariable)
+        return meaning.isValid;
+    const variable = elaboration.variableAt(meaning.variable);
+    return isInitialReadLater(elaboration, variable)
+        || isValidVariable(elaboration, meaning.variable);
 }
 
 
