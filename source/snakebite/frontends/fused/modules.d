@@ -256,7 +256,7 @@ package(snakebite.frontends) struct Modules {
         return _places[path];
     }
 
-    package auto roots() const @safe @nogc nothrow pure {
+    package(snakebite.frontends) auto roots() const @safe @nogc nothrow pure {
         import std.algorithm.iteration: map;
         import std.range: iota;
 

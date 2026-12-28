@@ -5,8 +5,8 @@ private:
 
 
 import snakebite.frontends.rules.analysisorder:
-    AnalysisPlace, checkIsAdded, checkIsAnalysed, checkIsHidden,
-    checkIsReached, NameUse, stopAtHidden;
+    AnalysisPlace, checkIsAdded, checkIsAnalysed, checkIsReached,
+    DeclarationPhase, declarationPhase, NameUse, stopAtHidden;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Scope;
 import snakebite.frontends.rules.importedmodules: OnlyPublic;
@@ -747,7 +747,7 @@ package Meaning moduleMeaning(Lookup)(
     in NodeIndex node,
 ) {
     const known = elaboration.meaningOfName(scope_.module_, name);
-    return known.isValid
+    return known.isValid && canUseCachedName(elaboration, scope_, name)
         ? known
         : moduleMeaningAt(elaboration, scope_, name, scope_.positionOf(node));
 }
@@ -760,33 +760,15 @@ package Meaning moduleMeaningAt(Lookup)(
     in NameIndex name,
     in uint position,
 ) {
-    const use = NameUse(scope_.module_, position);
-    return moduleMeaningAt(elaboration, scope_, name, position, use);
-}
-
-
-// As above, for `use`, which can be in another module: `position` is then where
-// the module has the name. The answer is kept when it is the same for each use.
-private Meaning moduleMeaningAt(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NameIndex name,
-    in uint position,
-    in NameUse use,
-) {
     const known = elaboration.meaningOfName(scope_.module_, name);
     if (known == Meaning.inProgress)
         scope_.notImplementedAt(position, orderOfAnalysis);
-    if (known != Meaning.unset)
+    if (known != Meaning.unset && canUseCachedName(elaboration, scope_, name))
         return known;
     elaboration.checkStackAt(scope_, position);
     elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const numOrderedUses = elaboration.numOrderedUses;
-    const numHiddenImports = elaboration.numHiddenImports;
     const meaning = found(elaboration, scope_, name, position);
-    if (!meaning.isValid && elaboration.numHiddenImports != numHiddenImports)
-        stopAtHidden(elaboration, use);
-    checkDeclarations(elaboration, scope_, name, use);
     const isOrdered = elaboration.numOrderedUses != numOrderedUses;
     // The text after a mixin can use the names that this declares. A name that
     // the module declares already keeps its error.
@@ -796,7 +778,7 @@ private Meaning moduleMeaningAt(Lookup)(
     elaboration.bindName(
         scope_.module_,
         name,
-        canChange || isOrdered ? Meaning.unset : meaning,
+        canChange || isOrdered ? known : meaning,
     );
     if (canChange)
         stopAtLaterName(
@@ -808,25 +790,26 @@ private Meaning moduleMeaningAt(Lookup)(
 }
 
 
-// Checks that dmd comes to each declaration of `name` that the module has
-// before `use`.
-private void checkDeclarations(Lookup)(
+// A cached result from a function body can include a name that a declaration
+// read earlier cannot see.
+private bool canUseCachedName(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NameIndex name,
-    in NameUse use,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NameIndex name,
 ) {
     pragma(inline, true);
 
-    if (elaboration.isRoot(scope_.module_) || scope_.conditionIndices.empty)
-        return;
+    if (scope_.conditionIndices.empty || elaboration.isRoot(scope_.module_))
+        return true;
+    if (elaboration.analysisPlace.module_.isNone && scope_.instance.isNone)
+        return true;
     // `auto`: it goes to each declaration.
     auto index = scope_.declarationOf(name);
     for (; !index.isNone; index = scope_.declaration(index).next) {
-        const condition = scope_.declaration(index).condition;
-        if (!condition.isNone && isActive(elaboration, scope_, condition))
-            checkIsReached(elaboration, scope_, use, condition);
+        if (!scope_.declaration(index).condition.isNone)
+            return false;
     }
+    return true;
 }
 
 
@@ -896,7 +879,8 @@ private Meaning foundInModule(Lookup)(
     import snakebite.frontends.rules.mixins: mixedInModule;
 
     const outermost = elaboration.scopeOf(scope_.module_);
-    const own = declaredMeaning(elaboration, outermost, name);
+    const use = NameUse(scope_.module_, position);
+    const own = declaredMeaning(elaboration, outermost, name, use);
     if (own != Meaning.unset)
         return own;
     const mixed =
@@ -907,7 +891,6 @@ private Meaning foundInModule(Lookup)(
         scope_.notImplementedAt(position, hiddenName);
 
     const identifier = scope_.identifierOf(name);
-    const use = NameUse(scope_.module_, position);
     if (isNamedByImport(
         elaboration,
         outermost,
@@ -1043,15 +1026,10 @@ package Meaning memberOfModule(Lookup)(
     }
     if (from.isNone)
         return Meaning.invalid;
-    const numHiddenImports = elaboration.numHiddenImports;
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier, use)
             .meaning;
-    if (meaning != Meaning.unset)
-        return meaning;
-    if (elaboration.numHiddenImports != numHiddenImports)
-        stopAtHidden(elaboration, use);
-    return Meaning.invalid;
+    return meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
 
@@ -1069,7 +1047,7 @@ package Meaning objectMeaning(Lookup)(
         object,
         object,
         Identifiers.identifierOf(member),
-        NameUse(object, /*position*/ 0),
+        NameUse.init,
     ).meaning;
     return elaboration.objectMembers[member] = meaning;
 }
@@ -1121,6 +1099,7 @@ private Meaning declaredMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NameIndex name,
+    in NameUse use,
 ) {
     import snakebite.frontends.rules.declarations: moduleDeclaration;
 
@@ -1134,14 +1113,7 @@ private Meaning declaredMeaning(Lookup)(
     auto index = scope_.declarationOf(name);
     for (; !index.isNone; index = scope_.declaration(index).next) {
         const declaration = scope_.declaration(index);
-        checkIsAdded(
-            elaboration,
-            scope_.module_,
-            scope_,
-            declaration.condition,
-            declaration.start,
-        );
-        if (!isActive(elaboration, scope_, declaration.condition))
+        if (!isPresent(elaboration, scope_.module_, scope_, declaration, use))
             continue;
         const meaning = declaration.import_.isNone
             ? moduleDeclaration(elaboration, scope_, index)
@@ -1182,6 +1154,46 @@ private Meaning declaredMeaning(Lookup)(
 }
 
 
+// DMD adds the branch before it analyses its declarations. The condition's
+// result can already be in memory when the use predates the condition.
+private bool isPresent(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex user,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.representation".Declaration declaration,
+    in imported!"snakebite.frontends.rules.analysisorder".NameUse use,
+) {
+    const place = elaboration.analysisPlace;
+    const condition = declaration.condition;
+    if (!condition.isNone && !place.module_.isNone
+            && !elaboration.isRoot(place.module_)) {
+        elaboration.noteOrderedUse;
+        const start = scope_.condition(condition).start;
+        final switch (declarationPhase(elaboration, scope_.module_, start))
+                with (DeclarationPhase) {
+            case later:
+                return false;
+            case earlier:
+                break;
+            case uncertain:
+                elaboration.scopeOf(place.module_).notImplementedAt(
+                    place.position,
+                    "a name whose conditional declaration can come later",
+                );
+        }
+    } else
+        checkIsAdded(elaboration, user, scope_, condition, declaration.start);
+    const isTaken = isActive(elaboration, scope_, condition);
+    // A template can have been instantiated at an earlier use of its name.
+    const isEarlierText = use.module_ == place.module_
+        && scope_.module_ == use.module_
+        && scope_.source.placeInFile(use.position) < place.position;
+    if (isTaken && (place.module_.isNone || isEarlierText))
+        checkIsReached(elaboration, scope_, use, condition);
+    return isTaken;
+}
+
+
 private bool declaresTemplate(in Scope scope_, in Declaration declaration)
     @safe @nogc nothrow pure
 {
@@ -1218,6 +1230,7 @@ package(snakebite.frontends) bool isActive(Lookup)(
         Condition.State.inProgress,
     );
     const item = scope_.condition(condition);
+    const atCondition = elaboration.analyseAt(scope_, item.start);
     const truth = staticCondition(elaboration, scope_, item.node);
     if (truth.isNull)
         scope_.notImplementedAt(
@@ -1246,17 +1259,25 @@ package Meaning boundMeaning(Lookup)(
             elaboration.pathOf(scope_.module_, binding.import_),
             /*isImported*/ true,
         );
+    const found = boundName(elaboration, scope_, binding);
+    return found.meaning == Meaning.unset ? Meaning.invalid : found.meaning;
+}
+
+
+// A selective import gives a second name to the same declaration.
+private Found boundName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.representation".Declaration binding,
+) {
     const from = elaboration.importedModule(scope_.module_, binding.import_);
     const identifier = scope_.identifierOf(binding.importedName);
     const outerPlace = elaboration.analysisPlace;
     elaboration.analysisPlace =
         AnalysisPlace(outerPlace.module_, outerPlace.position, from);
+    scope(exit) elaboration.analysisPlace = outerPlace;
     const use = NameUse(scope_.module_, binding.start);
-    const meaning =
-        publicMeaning(elaboration, scope_.module_, from, identifier, use)
-            .meaning;
-    elaboration.analysisPlace = outerPlace;
-    return meaning == Meaning.unset ? Meaning.invalid : meaning;
+    return publicMeaning(elaboration, scope_.module_, from, identifier, use);
 }
 
 
@@ -1360,9 +1381,18 @@ private Found searchedMeaning(Lookup)(
         );
         if (found.meaning == Meaning.unset || found.isSameAs(result))
             return;
-        if (result.meaning != Meaning.unset)
+        if (result.meaning == Meaning.invalid)
+            return;
+        if (result.meaning == Meaning.unset) {
+            result = found;
+            return;
+        }
+        const canOverload =
+            (found.meaning.isSymbol || found.meaning.isFunction)
+            && (result.meaning.isSymbol || result.meaning.isFunction);
+        if (canOverload)
             scope_.notImplementedAt(position, "one name in two imported modules");
-        result = found;
+        result = Found(Meaning.invalid);
     }
 
     // Each module imports `object` before its other imports.
@@ -1404,8 +1434,9 @@ private Found publicMeaning(Lookup)(
     scope(exit) elaboration.setSearched(from, /*isSearched*/ false);
     const found =
         importedMeaning(elaboration, scope_, identifier, OnlyPublic.yes, use);
-    const isSeen = found._declaration.isNone
-        || isVisible(elaboration, user, found._module, found._declaration);
+    const isSeen = found._declaration.isNone || isVisibleAtUse(
+        elaboration, user, found._module, found._declaration, use,
+    );
     return isSeen ? found : Found.init;
 }
 
@@ -1434,22 +1465,19 @@ private OwnMeaning meaningIn(Lookup)(
     auto index = scope_.declarationOf(identifier);
     for (; !index.isNone; index = scope_.declaration(index).next) {
         const declaration = scope_.declaration(index);
-        checkIsAdded(
-            elaboration,
-            user,
-            scope_,
-            declaration.condition,
-            declaration.start,
-        );
-        if (!isActive(elaboration, scope_, declaration.condition))
+        if (!isPresent(elaboration, user, scope_, declaration, use))
             continue;
-        if (!isVisible(elaboration, user, from, index)) {
-            // dmd sees it before it analyses the declaration.
-            checkIsAnalysed(elaboration, user, from, declaration.start);
-            checkIsHidden(elaboration, scope_, use, declaration);
+        const isVisibleNow = isVisible(elaboration, user, from, index);
+        if (!isVisibleNow
+                && !isVisibleAtUse(elaboration, user, from, index, use)) {
             isHidden = true;
             continue;
         }
+        if (!isVisibleNow && !declaration.importedName.isNone)
+            return OwnMeaning(
+                boundName(elaboration, scope_, declaration),
+                /*isNamed*/ true,
+            );
         const isProtected = user != from
             && declaration.visibility == Visibility.package_
             && hasProtected(elaboration, user, from, identifier, use);
@@ -1460,7 +1488,6 @@ private OwnMeaning meaningIn(Lookup)(
             scope_,
             declaration.name,
             declaration.start,
-            use,
         );
         return OwnMeaning(Found(meaning, from, index), /*isNamed*/ true);
     }
@@ -1476,6 +1503,41 @@ private OwnMeaning meaningIn(Lookup)(
     const meaning =
         moduleAs(elaboration, scope_, elaboration.pathOf(identifier), use);
     return OwnMeaning(Found(meaning, from), /*isNamed*/ true);
+}
+
+
+// DMD applies protection when it analyses the declaration. A name which
+// the import will hide can take part in this earlier lookup.
+private bool isVisibleAtUse(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex user,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex from,
+    in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
+    in imported!"snakebite.frontends.rules.analysisorder".NameUse use,
+) {
+    if (isVisible(elaboration, user, from, index))
+        return true;
+    const scope_ = elaboration.scopeOf(from);
+    const declaration = scope_.declaration(index);
+    const place = elaboration.analysisPlace;
+    if (place.module_.isNone || elaboration.isRoot(place.module_)) {
+        checkIsAnalysed(elaboration, user, from, declaration.start);
+        return false;
+    }
+    elaboration.noteOrderedUse;
+    final switch (declarationPhase(elaboration, from, declaration.start))
+            with (DeclarationPhase) {
+        case earlier:
+            return false;
+        case later:
+            return true;
+        case uncertain:
+            if (!use.module_.isNone)
+                stopAtHidden(elaboration, use);
+            elaboration.scopeOf(place.module_).notImplementedAt(
+                place.position, "a name whose protection can come later",
+            );
+    }
 }
 
 

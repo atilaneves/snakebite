@@ -10935,12 +10935,6 @@ ORDER_CASES = {
         "static if (true) int aa;\n}\nenum v = S.v;\n",
         is_root=True,
     ),
-    "static_if_after_a_field_of_a_static_if": OrderCase(
-        "struct S {\nstatic if (true) int aa;\n"
-        "static if (__traits(compiles, aa)) enum v = 2; else enum v = 1;\n}\n"
-        "enum v = S.v;\n",
-        is_root=True,
-    ),
 }
 
 
@@ -10970,6 +10964,75 @@ def test_constant_sees_the_declarations_that_dmd_has(
     if case.is_exact or NOT_IMPLEMENTED not in output(fused):
         assert fused.returncode == dmd.returncode, output(fused)
         assert guest_lines(fused) == guest_lines(dmd)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "modules, expression, expected",
+    [
+        pytest.param(
+            {
+                "lib/ma.d": ASK_IN_STATIC_IF + "import mb;\n",
+                "app/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 1, id="conditional_name_in_mixed_cycle",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK_IN_STATIC_IF + "import mb;\n",
+                "app/mb.d": "import ma;\nprivate int aa;\n",
+            },
+            "v", 2, id="private_name_in_mixed_cycle",
+        ),
+        pytest.param(
+            {"lib/ma.d": ASK + "static if (true) enum aa = 1;\n"},
+            "aa + v", 2, id="cached_name_in_later_static_if",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK + "import mb;\nimport mc;\n",
+                "lib/mb.d": "import md : aa;\n",
+                "lib/mc.d": "enum aa = 1;\n",
+                "lib/md.d": "enum aa = 2;\n",
+            },
+            "v", 1, id="hidden_selective_import_and_other_visible_name",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": (
+                    "struct S {\nstatic if (true) int aa;\n"
+                    "static if (__traits(compiles, aa)) enum v = 2; "
+                    "else enum v = 1;\n}\n"
+                    "enum v = S.v;\n"
+                ),
+            },
+            "v", 2, id="static_if_after_a_field_of_a_static_if",
+        ),
+    ],
+)
+def test_name_uses_dmd_declaration_order(
+    tmp_path: Path, runner: str, modules: dict[str, str],
+    expression: str, expected: int,
+) -> None:
+    for name, declarations in modules.items():
+        path = Path(name)
+        write(tmp_path / path, f"module {path.stem};\n" + declarations)
+    write(
+        tmp_path / "app" / "app.d",
+        "module app;\nimport ma;\n"
+        f"int main() {{ return {expression}; }}\n",
+    )
+    if runner == "native":
+        sources = sorted(str(path) for path in (tmp_path / "app").glob("*.d"))
+        result = run_native(tmp_path, ["-Ilib"], sources)
+    else:
+        option = (
+            "--frontend=fused" if runner == "fused" else f"--backend={runner}"
+        )
+        result = run_sb(option, "-I", "lib", "app", cwd=tmp_path)
+
+    assert result.returncode == expected, output(result)
+    assert result.stderr == "", output(result)
 
 
 # The members of a struct are those with a name in the program: a unit test has a

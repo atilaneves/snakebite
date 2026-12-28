@@ -269,7 +269,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(Names*, ModuleIndex) _names;
     private AnalysisPlace _analysisPlace;
     private uint _numOrderedUses;
-    private uint _numHiddenImports;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
@@ -1534,13 +1533,28 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _fields[index];
     }
 
-    // The place that the next field gets.
-    package FieldIndex nextField() const @safe @nogc nothrow pure {
-        return _fields.next;
+    // A field can ask for another aggregate's fields while its type is read.
+    // Reserve the indices of the enclosing aggregate before that can happen.
+    package FieldIndex reserveFields(in uint numFields) @safe nothrow pure {
+        const first = _fields.next;
+        _fields.addUnset(numFields);
+        return first;
     }
 
-    package void addField(Field field) @safe nothrow pure {
-        _fields.put(field);
+    package void setField(in FieldIndex index, in Field field)
+        @safe @nogc nothrow pure
+    {
+        _fields[index] = field;
+    }
+
+    // A nested aggregate can already use the indices after this range.
+    package void releaseUnusedFields(
+        in FieldIndex first,
+        in uint capacity,
+        in uint numFields,
+    ) @safe @nogc nothrow pure {
+        if (first.value + capacity == _fields.length)
+            _fields.truncate(first.value + numFields);
     }
 
     package void setFieldOffset(in FieldIndex index, in ulong offset)
@@ -1681,6 +1695,30 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _analysisPlace = place;
     }
 
+    // A declaration of a library is read on demand. Its lookup still takes
+    // place when dmd analyses the declaration, possibly at an earlier use.
+    package auto analyseAt(in Scope scope_, in uint position) return {
+        import snakebite.frontends.rules.analysisorder:
+            DeclarationPhase, declarationPhase;
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+        import std.algorithm.comparison: min;
+
+        const outer = _analysisPlace;
+        const hasEarlierUse = !isRoot(scope_.module_) && !outer.module_.isNone
+            && outer.module_ != scope_.module_
+            && declarationPhase(this, scope_.module_, position)
+                != DeclarationPhase.earlier;
+        if (isRoot(scope_.module_) || hasEarlierUse)
+            return _analysisPlace.setUntilEnd(_analysisPlace);
+        const place = scope_.source.placeInFile(position);
+        const start = outer.module_ == scope_.module_
+            ? min(outer.position, place)
+            : place;
+        return _analysisPlace.setUntilEnd(
+            AnalysisPlace(scope_.module_, start, outer.importedFirst),
+        );
+    }
+
     // A use found a name whose meaning is not the same for each use of it: see
     // `checkIsReached`.
     package void noteOrderedUse() @safe @nogc nothrow pure {
@@ -1689,16 +1727,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package uint numOrderedUses() const @safe @nogc nothrow pure {
         return _numOrderedUses;
-    }
-
-    // A lookup came to a name that an import binds in a module and that the
-    // module that asks does not see: see `checkIsHidden`.
-    package void noteHiddenImport() @safe @nogc nothrow pure {
-        ++_numHiddenImports;
-    }
-
-    package uint numHiddenImports() const @safe @nogc nothrow pure {
-        return _numHiddenImports;
     }
 
     // Records that the public imports of the module are being searched, or
@@ -1826,6 +1854,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package bool isRoot(in ModuleIndex module_) const {
         return _lookup.isRoot(module_);
+    }
+
+    package auto roots() const {
+        return _lookup.roots;
     }
 
     package IdentifierNumber numberOf(in char[] spelling) {

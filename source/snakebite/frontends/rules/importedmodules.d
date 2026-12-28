@@ -12,7 +12,6 @@ import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, ModuleIndex, Number;
 import snakebite.frontends.syntax.numbertable: NumberTable;
-import snakebite.frontends.syntax.representation: Import;
 
 
 package(snakebite.frontends) enum OnlyPublic : bool {
@@ -120,7 +119,10 @@ package ImportedModules* importedModulesOf(Lookup)(
 
 
 // Whether dmd has `import_` only when it comes to a `static if` or a mixin.
-private bool isAdded(in Scope scope_, in Import import_) @safe {
+package bool isAdded(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.representation".Import import_,
+) @safe @nogc nothrow pure {
     return !import_.condition.isNone || scope_.source.isMixed(import_.start);
 }
 

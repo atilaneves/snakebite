@@ -4,11 +4,10 @@ module snakebite.frontends.rules.analysisorder;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.importedmodules: isAdded;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, DeclarationIndex, ImportIndex, ModuleIndex, NodeIndex;
-import snakebite.frontends.syntax.representation: Declaration;
+    DeclarationIndex, ImportIndex, ModuleIndex;
 import std.algorithm.searching: any;
 
 
@@ -34,8 +33,8 @@ package struct AnalysisPlace {
 // `position` of the module `from`, where something is that changes the answer.
 package void checkIsAnalysed(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in ModuleIndex user,
-    in ModuleIndex from,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex user,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex from,
     in uint position,
 ) {
     const place = elaboration.analysisPlace;
@@ -63,9 +62,9 @@ package void checkIsAnalysed(Lookup)(
 // order. An imported module has no such check.
 package void checkDelegateOrder(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Type type,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
 ) {
     const place = elaboration.analysisPlace;
     if (scope_.module_ == place.module_
@@ -88,7 +87,7 @@ package void checkDelegateOrder(Lookup)(
 private bool isImportedAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in AnalysisPlace place,
-    in ModuleIndex from,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex from,
 ) {
     import snakebite.frontends.rules.names: isActive;
 
@@ -126,10 +125,10 @@ private bool isImportedAt(Lookup)(
 // that need no other search.
 private bool leadsTo(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in ModuleIndex from,
-    in ModuleIndex wanted,
-    in ModuleIndex current,
-    ref bool[ModuleIndex] searched,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex from,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex wanted,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex current,
+    ref bool[imported!"snakebite.frontends.syntax.numbers".ModuleIndex] searched,
 ) {
     if (from.isNone || from in searched)
         return false;
@@ -141,9 +140,7 @@ private bool leadsTo(Lookup)(
     const scope_ = elaboration.scopeOf(from);
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
-        const isAdded = !import_.condition.isNone
-            || scope_.source.isMixed(import_.start);
-        if (import_.isLocal || isAdded)
+        if (import_.isLocal || isAdded(scope_, import_))
             continue;
         const path = elaboration.pathOf(from, index);
         const imported = elaboration.loadedModule(path);
@@ -161,9 +158,9 @@ private bool leadsTo(Lookup)(
 pragma(inline, true)
 package void checkIsAdded(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in ModuleIndex user,
-    in Scope from,
-    in ConditionIndex condition,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex user,
+    in imported!"snakebite.frontends.rules.elaboration".Scope from,
+    in imported!"snakebite.frontends.syntax.numbers".ConditionIndex condition,
     in uint position,
 ) {
     if (!condition.isNone)
@@ -187,6 +184,159 @@ package struct NameUse {
 }
 
 
+// Whether DMD has started semantic analysis of a declaration at the use.
+package enum DeclarationPhase {
+    earlier,
+    later,
+    uncertain,
+}
+
+
+// DMD can reach the declaration via an earlier import or a use of its name.
+// The source order gives an answer only when neither route can change it.
+package DeclarationPhase declarationPhase(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
+    in uint position,
+) {
+    const place = elaboration.analysisPlace;
+    const scope_ = elaboration.scopeOf(module_);
+    const start = scope_.source.placeInFile(position);
+    if (place.module_.isNone)
+        return DeclarationPhase.earlier;
+    if (place.module_ == module_)
+        return start < place.position
+            ? DeclarationPhase.earlier
+            : DeclarationPhase.later;
+    if (place.importedFirst == module_)
+        return DeclarationPhase.earlier;
+    if (elaboration.isRoot(place.module_))
+        return !canImport(elaboration, module_, place.module_)
+            && isImportedAt(elaboration, place, module_)
+            ? DeclarationPhase.earlier
+            : DeclarationPhase.uncertain;
+    return phaseAtLibraryUse(elaboration, place, module_, start);
+}
+
+
+// The first pass starts at the first root and follows each import at its
+// position. Follow that order only up to the use or the first declaration that
+// could make dmd analyse a module before its import.
+private DeclarationPhase phaseAtLibraryUse(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in AnalysisPlace place,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex wanted,
+    in uint position,
+) {
+    // `auto`: visiting the import of the declaration's module can change it.
+    auto phase = DeclarationPhase.later;
+    bool[ModuleIndex] entered;
+    bool visit(in ModuleIndex module_) {
+        if (module_ in entered)
+            return false;
+        entered[module_] = true;
+        const scope_ = elaboration.scopeOf(module_);
+        const hasUse = module_ == place.module_;
+        const limit = hasUse ? place.position : uint.max;
+        const demand = firstDemand(elaboration, scope_, limit);
+        void advance(in uint until) {
+            if (module_ == wanted && position < until && position < demand)
+                phase = DeclarationPhase.earlier;
+            else if (demand < until)
+                phase = DeclarationPhase.uncertain;
+        }
+        foreach (index; scope_.importIndices) {
+            const import_ = scope_.import_(index);
+            const start = scope_.source.placeInFile(import_.start);
+            if (import_.isLocal || start >= limit)
+                continue;
+            advance(start);
+            if (phase != DeclarationPhase.later)
+                return true;
+            if (isAdded(scope_, import_)) {
+                phase = DeclarationPhase.uncertain;
+                return true;
+            }
+            const path = elaboration.pathOf(module_, index);
+            const imported = elaboration.moduleAt(path);
+            if (imported.isNone) {
+                phase = DeclarationPhase.uncertain;
+                return true;
+            }
+            if (visit(imported))
+                return true;
+        }
+        advance(limit);
+        return hasUse || phase != DeclarationPhase.later;
+    }
+
+    if (!place.importedFirst.isNone || wanted == elaboration.objectModule)
+        return DeclarationPhase.uncertain;
+    entered[elaboration.objectModule] = true;
+    foreach (root; elaboration.roots)
+        if (visit(root))
+            return phase;
+    return DeclarationPhase.uncertain;
+}
+
+
+// A declaration can ask for something from an import that follows it.
+private uint firstDemand(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    uint first,
+) {
+    import std.algorithm.comparison: min;
+
+    if (scope_.hasHiddenNames)
+        return uint.min;
+    foreach (index; scope_.conditionIndices)
+        first = min(first, scope_.condition(index).start);
+    foreach (index; scope_.declarationIndices) {
+        const declaration = scope_.declaration(index);
+        const start = scope_.source.placeInFile(declaration.start);
+        if (start < first && !declaration.isLocal && declaration.import_.isNone
+                && canDemandModule(elaboration, scope_, index))
+            first = start;
+    }
+    return first;
+}
+
+
+// A literal of a built-in type requires no name lookup or compile-time call.
+private bool canDemandModule(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
+) {
+    import snakebite.frontends.syntax.representation:
+        EnumConstantParts, Node, StaticVariableParts;
+
+    if (!scope_.declaration(index).group.isNone)
+        return true;
+    elaboration.demandDeclaration(scope_.module_, index);
+    const node = scope_.declaration(index).node;
+    if (!scope_.attributesOf(node).isNone)
+        return true;
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.staticVariable) {
+        const parts = scope_.parts!StaticVariableParts(node);
+        return scope_.node(parts.type).kind != Node.Kind.basicType
+            || !scope_.isAbsent(parts.initializer);
+    }
+    if (kind != Node.Kind.enumConstant)
+        return true;
+    const parts = scope_.parts!EnumConstantParts(node);
+    if (scope_.isAbsent(parts.value))
+        return true;
+    const value = scope_.node(parts.value).kind;
+    const hasLiteral = value == Node.Kind.boolean || value == Node.Kind.integer
+        || value == Node.Kind.floating_ || value == Node.Kind.string_
+        || value == Node.Kind.null_;
+    return !hasLiteral || !scope_.isAbsent(parts.type);
+}
+
+
 // Stops when dmd can read `use`, which finds something in the branch of
 // `condition`, before it comes to the `static if`: dmd does not have what is in
 // the branch then. The module of `scope_` has the branch. `condition` can be
@@ -198,11 +348,11 @@ package struct NameUse {
 // something needs, so they do not know the place.
 package void checkIsReached(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
     in NameUse use,
-    in ConditionIndex condition,
+    in imported!"snakebite.frontends.syntax.numbers".ConditionIndex condition,
 ) {
-    if (condition.isNone || elaboration.isRoot(scope_.module_)
+    if (condition.isNone || use.module_.isNone || elaboration.isRoot(scope_.module_)
             || elaboration.isRoot(use.module_))
         return;
     elaboration.noteOrderedUse;
@@ -215,27 +365,6 @@ package void checkIsReached(Lookup)(
             use.position,
             "a use in an imported module of a name that a `static if` declares",
         );
-}
-
-
-// Stops when dmd can read `use` before it analyses `declaration` of the module
-// of `scope_`, which the module that asks does not see: dmd sees it before
-// that. This is for a module that is not of the program, as `checkIsReached`.
-// Many modules import a name that others have too, so such an import is only
-// noted: it matters when the lookup finds nothing else.
-package void checkIsHidden(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NameUse use,
-    in Declaration declaration,
-) {
-    const isOfProgram = elaboration.isRoot(scope_.module_)
-        || elaboration.isRoot(use.module_);
-    if (isOfProgram)
-        return;
-    if (declaration.import_.isNone)
-        stopAtHidden(elaboration, use);
-    elaboration.noteHiddenImport;
 }
 
 
@@ -253,7 +382,7 @@ package noreturn stopAtHidden(Lookup)(
 // Whether the byte `position` of the module is in a declaration in a `static
 // if` that starts at the byte `start` or after it.
 private bool isInStaticIfFrom(
-    in Scope scope_,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
     in uint position,
     in uint start,
 ) @safe {
@@ -282,12 +411,11 @@ private bool isInStaticIfFrom(
 }
 
 
-// Whether the module `from` imports the root module `wanted`, itself or through
-// the root modules that it imports.
+// Whether the imports that the rules have read lead from `from` to `wanted`.
 package bool canImport(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in ModuleIndex from,
-    in ModuleIndex wanted,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex from,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex wanted,
 ) {
     bool[ModuleIndex] searched;
     return canImport(elaboration, from, wanted, searched);
@@ -297,15 +425,17 @@ package bool canImport(Lookup)(
 // `searched` has the modules that need no other search.
 private bool canImport(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in ModuleIndex from,
-    in ModuleIndex wanted,
-    ref bool[ModuleIndex] searched,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex from,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex wanted,
+    ref bool[imported!"snakebite.frontends.syntax.numbers".ModuleIndex] searched,
 ) {
-    if (!elaboration.isRoot(from) || from in searched)
+    if (from.isNone || from in searched)
         return false;
     searched[from] = true;
     const scope_ = elaboration.scopeOf(from);
     foreach (index; scope_.importIndices) {
+        if (scope_.import_(index).isLocal)
+            continue;
         const path = elaboration.pathOf(from, index);
         const imported = elaboration.loadedModule(path);
         if (!imported.isNone && (imported == wanted

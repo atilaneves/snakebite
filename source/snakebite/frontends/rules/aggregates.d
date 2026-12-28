@@ -276,6 +276,7 @@ private Aggregate.State readTypes(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.classes: readBase;
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
@@ -291,8 +292,9 @@ private Aggregate.State readTypes(Lookup)(
     if (elaboration.kindOf(type).isClassOrInterface
             && readBase(elaboration, type) != Aggregate.State.known)
         return ended(Aggregate.State.invalid, body_);
-    const missing =
-        hasScope ? missingMember(scope_, body_) : NodeIndex.init;
+    uint capacity;
+    const missingMember = fieldCapacity(scope_, body_, capacity);
+    const missing = hasScope ? missingMember : NodeIndex.init;
     // The fields of a class before a missing member have their places without
     // it: no value has the fields in it.
     if (!missing.isNone && !elaboration.kindOf(type).isClassOrInterface)
@@ -303,29 +305,25 @@ private Aggregate.State readTypes(Lookup)(
     }
 
     elaboration.aggregateOf(type).state = Aggregate.State.inProgress;
-    // The type of a field can ask for the fields of another aggregate, and
-    // those of this one have to follow each other.
-    scope held = elaboration.startHolding;
-    const firstHeld = held.first;
-    const invalid = holdFields(elaboration, scope_, body_);
-    if (!invalid.isNone && scope_.node(invalid).kind != Node.Kind.missing)
-        return ended(Aggregate.State.invalid, invalid);
-
-    const first = elaboration.nextField;
-    // Not `auto`, which is `const` here: it goes from each member to the next.
-    uint each = firstHeld;
-    eachField(elaboration, scope_, body_, (in NodeIndex member) {
+    const contextFunction = elaboration.aggregateOf(type).contextFunction;
+    if (!contextFunction.isNone && missing.isNone)
+        ++capacity;
+    const first = elaboration.reserveFields(capacity);
+    uint numFields;
+    const invalid = eachField(elaboration, scope_, body_, (in NodeIndex member) {
         const parts = scope_.parts!FieldParts(member);
+        const fieldType = typeAt(elaboration, scope_, parts.type);
+        if (fieldType.isNull || fieldType.get.isAny(BasicType.void_))
+            return false;
         const Field field = {
-            type: elaboration.heldFrom(each)[0].type,
+            type: fieldType.get,
             name: scope_.identifierAt(parts.name),
             owner: type.unqualified,
             node: member,
             initializer: parts.initializer,
         };
-        const index = elaboration.nextField;
-        elaboration.addField(field);
-        ++each;
+        const index = FieldIndex(first.value + numFields++);
+        elaboration.setField(index, field);
         if (!hasScope)
             return true;
         const slot = scope_.node(member).memberSlot;
@@ -334,21 +332,36 @@ private Aggregate.State readTypes(Lookup)(
             elaboration.bind(scope_, slot, Meaning(index));
         return true;
     });
+    if (!invalid.isNone && scope_.node(invalid).kind != Node.Kind.missing) {
+        if (hasScope)
+            foreach (value; first.value .. first.value + numFields) {
+                const index = FieldIndex(value);
+                const slot = scope_.node(elaboration.field(index).node)
+                    .memberSlot;
+                if (elaboration.meaningIn(scope_, slot) == Meaning(index))
+                    elaboration.bind(scope_, slot, Meaning.unset);
+            }
+        elaboration.releaseUnusedFields(first, capacity, /*numFields*/ 0);
+        return ended(Aggregate.State.invalid, invalid);
+    }
     // `auto`: it gets the fields.
     auto aggregate = &elaboration.aggregateOf(type);
     aggregate.first = first;
-    aggregate.numFields = elaboration.nextField.value - first.value;
-    if (!missing.isNone)
+    aggregate.numFields = numFields;
+    if (!missing.isNone) {
+        elaboration.releaseUnusedFields(first, capacity, numFields);
         return ended(Aggregate.State.missing, missing);
+    }
     aggregate.state = Aggregate.State.known;
-    if (!aggregate.contextFunction.isNone) {
+    if (!contextFunction.isNone) {
         const Field context = {
             type: elaboration.pointerTo(Type(BasicType.void_)),
             owner: type.unqualified,
             node: elaboration.declaredType(type).node,
         };
-        elaboration.addField(context);
+        elaboration.setField(FieldIndex(first.value + numFields++), context);
     }
+    elaboration.releaseUnusedFields(first, capacity, numFields);
     // An imported type can be queried for its layout before its declarations
     // are checked. Check the mixins before relying on the direct fields alone.
     if (hasScope && !elaboration.isRoot(scope_.module_)
@@ -448,47 +461,38 @@ private NodeIndex bodyOfMembers(Lookup)(
 }
 
 
-// A member in the node `body_` that this frontend does not have, or none.
-private NodeIndex missingMember(in Scope scope_, in NodeIndex body_)
-    @safe @nogc nothrow pure
-{
+// Counts the fields before the conditions are known. Only one branch of a
+// `static if` can contribute fields. Returns the first missing member, if any.
+private imported!"snakebite.frontends.syntax.numbers".NodeIndex fieldCapacity(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex body_,
+    ref uint numFields,
+) @safe @nogc nothrow pure {
+    import std.algorithm.comparison: max;
+
+    NodeIndex missing;
     foreach (member; scope_.children(body_)) {
-        if (scope_.node(member).kind == Node.Kind.missing)
-            return member;
-        if (scope_.node(member).kind != Node.Kind.staticIf)
+        const kind = scope_.node(member).kind;
+        if (kind == Node.Kind.field)
+            ++numFields;
+        if (kind == Node.Kind.missing && missing.isNone)
+            missing = member;
+        if (kind != Node.Kind.staticIf)
             continue;
         const parts = scope_.parts!StaticIfParts(member);
+        uint largestBranch;
         foreach (branch; [parts.body_, parts.else_]) {
-            const missing = scope_.isAbsent(branch)
-                ? NodeIndex.init
-                : missingMember(scope_, branch);
-            if (!missing.isNone)
-                return missing;
+            if (scope_.isAbsent(branch))
+                continue;
+            uint branchFields;
+            const branchMissing = fieldCapacity(scope_, branch, branchFields);
+            largestBranch = max(largestBranch, branchFields);
+            if (missing.isNone)
+                missing = branchMissing;
         }
+        numFields += largestBranch;
     }
-    return NodeIndex.init;
-}
-
-
-// Holds the type of each field in the node `body_`, up to a member that this
-// frontend does not have. Returns that one, or one that has no valid type, or
-// none.
-private NodeIndex holdFields(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex body_,
-) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.syntax.representation: BasicType;
-
-    return eachField(elaboration, scope_, body_, (in NodeIndex member) {
-        const typeNode = scope_.parts!FieldParts(member).type;
-        const type = typeAt(elaboration, scope_, typeNode);
-        if (type.isNull || type.get.isAny(BasicType.void_))
-            return false;
-        elaboration.hold(Meaning(type.get));
-        return true;
-    });
+    return missing;
 }
 
 

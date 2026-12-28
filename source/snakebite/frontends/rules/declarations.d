@@ -28,12 +28,15 @@ package Meaning moduleDeclaration(Lookup)(
     import std.conv: text;
 
     elaboration.demandDeclaration(scope_.module_, index);
-    const node = scope_.declaration(index).node;
+    const declaration = scope_.declaration(index);
+    const node = declaration.node;
     const kind = scope_.node(node).kind;
     final switch (kind) with (Node.Kind) {
         case alias_, enumConstant, template_, aggregate, enumType,
-                staticVariable:
+                staticVariable: {
+            const atDeclaration = elaboration.analyseAt(scope_, declaration.start);
             return declared(elaboration, scope_, node);
+        }
         case templateMixin:
             return namedMixin(elaboration, scope_, node);
         case missing:
