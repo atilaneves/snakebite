@@ -210,6 +210,27 @@ package struct Lexer {
         return true;
     }
 
+    // Moves past an attribute of the source, such as `@a!int(1)` or `@(b, 2)`.
+    // `next` is the token after its `@`, which was read, and gets the one after
+    // the attribute. False if the text of it does not end.
+    package bool skipAttribute(ref Token next) @safe nothrow pure {
+        if (next.isName) {
+            next = this.next;
+            if (next == Token.Kind.bang) {
+                next = this.next;
+                if (next == Token.Kind.parenOpen && !skipGroup)
+                    return false;
+                next = this.next;
+            }
+            if (next != Token.Kind.parenOpen)
+                return true;
+        }
+        if (next == Token.Kind.parenOpen && !skipGroup)
+            return false;
+        next = this.next;
+        return true;
+    }
+
     private Token malformedToken(in uint start) const @safe @nogc nothrow pure {
         return Token(Token.Kind.malformed, start, _position);
     }

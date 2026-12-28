@@ -53,7 +53,8 @@ package void writeInitial(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return writeWord(type.initialBits, bytes);
-        case pointer, dynamicArray, class_:
+        case pointer, delegate_, dynamicArray, associativeArray, class_,
+                interface_:
             return;
         case staticArray: {
             const element = elaboration.nextOf(type);
@@ -72,8 +73,7 @@ package void writeInitial(Lookup)(
                 elaboration.valueOf(initialValue(elaboration, type)),
                 bytes,
             );
-        case associativeArray, functionLiteral, function_, parameter,
-                placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             internalFailure(noValueOf(elaboration.kindOf(type)));
     }
 }
@@ -85,7 +85,7 @@ private void writeFields(Lookup)(
     in Type type,
     scope ubyte[] bytes,
 ) {
-    foreach (index; elaboration.aggregateOf(type).indices) {
+    foreach (index; elaboration.aggregateOf(type).declared) {
         writeField(elaboration, scope_, type, index, bytes);
         // The first field gives a union its value.
         if (elaboration.kindOf(type) == TypeTable.Kind.union_)

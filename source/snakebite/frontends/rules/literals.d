@@ -28,7 +28,7 @@ package Value structLiteral(Reading)(
         canBeAbsent, checkInitial, demandFields, hasDefault, memberOf;
     import snakebite.frontends.rules.completeness: demandComplete;
     import snakebite.frontends.rules.contexts:
-        giveContext, giveContexts, hasContext;
+        giveContext, giveDefaultFieldContext, hasContext;
     import snakebite.frontends.rules.expressions: checkRunnable;
     import snakebite.frontends.rules.lifetimes: StoredValue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
@@ -57,7 +57,8 @@ package Value structLiteral(Reading)(
         demandComplete(*elaboration, reading.source, node, type);
     if (numArguments == 0 && !hasDefault(*elaboration, type))
         return reading.invalid;
-    if (numArguments == 0 && !hasContext(reading, type))
+    const hasNestedContext = hasContext(reading, type);
+    if (numArguments == 0 && !hasNestedContext)
         return Value.ofInitial(type);
     const isUnion = elaboration.kindOf(type) == TypeTable.Kind.union_;
     if (isUnion && numArguments > 1)
@@ -69,24 +70,20 @@ package Value structLiteral(Reading)(
     const stored = StoredValue(type, place, node);
     if (isNamed || !isFilled(reading, type, numArguments))
         reading.store(Value.ofInitial(type), place);
-    if (numArguments == 0)
-        giveContexts(reading, stored);
-    else if (numArguments == aggregate.numFields)
-        giveContext(reading, stored);
-    else if (hasContext(reading, type)) {
-        // dmd gives the fields with no value in the text their context.
-        giveContexts(reading, stored);
-    }
+    giveContext(reading, stored);
     // `auto`: it gets the owner of what the fields refer to.
     auto result = Value.ofNew(place, type);
     result.origin = Origin.structLiteral;
     if (isNamed) {
-        storeNamed(reading, type, arguments, result);
+        storeNamed(reading, stored, arguments, result);
         return reading.isInvalid ? Value.init : result;
     }
-    foreach (rest; aggregate.indices[numArguments .. $])
+    foreach (rest; aggregate.declared[numArguments .. $]) {
         if (!canBeAbsent(*elaboration, type, rest))
             return reading.invalid;
+        if (hasNestedContext)
+            giveDefaultFieldContext(reading, stored, rest);
+    }
     // Not `auto`, which is `const` here: it goes from each field to the next.
     uint index = aggregate.first.value;
     foreach (argument; arguments) {
@@ -111,15 +108,19 @@ package Value structLiteral(Reading)(
 // fields.
 private void storeNamed(Reading)(
     ref Reading reading,
-    in Type type,
+    in imported!"snakebite.frontends.rules.lifetimes".StoredValue stored,
     imported!"snakebite.frontends.syntax.representation".Children arguments,
     ref Value result,
 ) {
     import snakebite.frontends.rules.aggregates: canBeAbsent, memberOf;
+    import snakebite.frontends.rules.contexts:
+        giveDefaultFieldContext, hasContext;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const type = stored.type;
     const aggregate = elaboration.aggregateOf(type);
+    const hasNestedContext = hasContext(reading, type);
     // The node of the value of each field that has one.
     enum maxNumFields = FieldsSet.maxNumFields;
     NodeIndex[maxNumFields] values;
@@ -152,16 +153,19 @@ private void storeNamed(Reading)(
     foreach (i, value; values[0 .. aggregate.numFields]) {
         if (value.isNone) {
             const absent = FieldIndex(cast(uint) (aggregate.first.value + i));
-            if (canBeAbsent(*elaboration, type, absent))
-                continue;
-            reading.invalid;
-            return;
+            if (!canBeAbsent(*elaboration, type, absent)) {
+                reading.invalid;
+                return;
+            }
+            if (hasNestedContext)
+                giveDefaultFieldContext(reading, stored, absent);
+            continue;
         }
         const field = FieldIndex(cast(uint) (aggregate.first.value + i));
-        const stored = storeField(reading, type, field, value, result.place);
+        const fieldValue = storeField(reading, type, field, value, stored.place);
         if (reading.isInvalid)
             return;
-        result.points = result.points.joined(stored.points);
+        result.points = result.points.joined(fieldValue.points);
     }
 }
 
@@ -177,7 +181,7 @@ private bool isFilled(Reading)(
     auto elaboration = reading.elaboration;
     const aggregate = elaboration.aggregateOf(type);
     size_t numBytes;
-    foreach (index; aggregate.indices[0 .. numGiven])
+    foreach (index; aggregate.declared[0 .. numGiven])
         numBytes += reading.factsOf(elaboration.field(index).type).size;
     return numBytes == aggregate.layout.size;
 }

@@ -4,39 +4,13 @@ module snakebite.frontends.rules.value;
 private:
 
 
+import snakebite.frontends.rules.downcasts: IsDowncast;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
 import std.bitmanip: bitfields;
-
-
-private struct TypeSet {
-    // A bit for each type of the rules for functions. The rules copy the sets
-    // of a value for each operand, so they are small.
-    private ushort _bits;
-
-    private bool has(in BasicType type) const @safe @nogc nothrow pure {
-        return (_bits & 1U << type) != 0;
-    }
-
-    private void add(in BasicType type) @safe @nogc nothrow pure
-    in (type.isIntegerOrVoid)
-    {
-        _bits |= cast(ushort) (1U << type);
-    }
-
-    // `&` gives the types that both sets have, and `|` the types that one of
-    // them has.
-    private TypeSet opBinary(string op)(in TypeSet other) const
-        @safe @nogc nothrow pure
-    if (op == "&" || op == "|")
-    {
-        const bits = mixin("_bits " ~ op ~ " other._bits");
-        return TypeSet(cast(ushort) bits);
-    }
-}
 
 
 // The types that D converts an expression to with no cast.
@@ -49,36 +23,49 @@ package struct Targets {
         undecided,
     }
 
-    private TypeSet _permitted;
-    // It can also have types that are permitted.
-    private TypeSet _undecided;
+    // Two sets with a bit for each type of the rules for functions: the types
+    // that are permitted, and above them the types that are not refused. The
+    // rules join the targets of a value for each operand, so one operation on
+    // one small number does it for both sets.
+    private uint _bits;
+
+    // The number of bits of one set.
+    private enum bitsOfSet = 16;
+    private enum uint permittedTypes = (1U << bitsOfSet) - 1;
 
     package Answer answerFor(in BasicType type) const
         @safe @nogc nothrow pure
     {
-        if (_permitted.has(type))
+        // A type that is no integer type has no bit in either set, also when its
+        // number is more than the number of the bits.
+        const permitted = _bits & permittedTypes;
+        const possible = _bits >> bitsOfSet;
+        if (permitted >> type & 1)
             return Answer.permitted;
-        return _undecided.has(type) ? Answer.undecided : Answer.refused;
+        return possible >> type & 1 ? Answer.undecided : Answer.refused;
     }
 
     package void add(in BasicType type, in Answer answer)
         @safe @nogc nothrow pure
+    in (type.isIntegerOrVoid)
     {
+        const permittedBit = 1U << type;
+        const possibleBit = permittedBit << bitsOfSet;
         final switch (answer) with (Answer) {
             case refused:
                 break;
             case permitted:
-                _permitted.add(type);
+                _bits |= permittedBit | possibleBit;
                 break;
             case undecided:
-                _undecided.add(type);
+                _bits |= possibleBit;
                 break;
         }
     }
 
     // The same types, but none of them is certain.
     package Targets doubted() const @safe @nogc nothrow pure {
-        return Targets(TypeSet.init, _permitted | _undecided);
+        return Targets(_bits & ~permittedTypes);
     }
 
     // The targets of both, or of one of them.
@@ -86,12 +73,7 @@ package struct Targets {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        const permitted = mixin("_permitted " ~ op ~ " other._permitted");
-        const possible = mixin(
-            "(_permitted | _undecided) " ~ op
-                ~ " (other._permitted | other._undecided)",
-        );
-        return Targets(permitted, possible);
+        return Targets(mixin("_bits " ~ op ~ " other._bits"));
     }
 }
 
@@ -200,10 +182,47 @@ package Truth truthOf(in bool value) @safe @nogc nothrow pure {
 // is usually a `==` with a fault.
 package enum Assignment : ubyte {
     none,
+    // It is below a cast that hides it. But dmd folds the condition of a loop
+    // before it looks for an assignment, and that can take the cast away.
+    belowCast,
     // It is the arm of a `?:` that D does not choose. D refuses this too, but
     // for the condition of a loop.
     inDroppedArm,
+    // One arm is as `belowCast`, and another one as `inDroppedArm`.
+    belowCastAndDropped,
     itself,
+}
+
+
+// Whether D refuses such an expression as a condition that is not the one of a
+// loop.
+package bool isSeen(in Assignment assignment) @safe @nogc nothrow pure {
+    return assignment >= Assignment.inDroppedArm;
+}
+
+
+// What a `?:` is whose arms are `first` and `second`, when D keeps both.
+package Assignment assignmentOfBoth(in Assignment first, in Assignment second)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.comparison: max, min;
+
+    const less = min(first, second);
+    const more = max(first, second);
+    return less == Assignment.belowCast && more == Assignment.inDroppedArm
+        ? Assignment.belowCastAndDropped
+        : more;
+}
+
+
+// As `assignmentOfBoth`, when D always chooses the arm `chosen` and drops `other`.
+package Assignment assignmentWithDropped(
+    in Assignment chosen,
+    in Assignment other,
+) @safe @nogc nothrow pure {
+    return chosen.assignmentOfBoth(
+        other.isSeen ? Assignment.inDroppedArm : Assignment.none,
+    );
 }
 
 
@@ -233,6 +252,8 @@ package enum Unused : ubyte {
     // It is a static member of a value, for which dmd makes `value, member`. D
     // permits it, also below a cast.
     ofComma,
+    // An operator makes a call, so the rules for a call decide.
+    ofCall,
 }
 
 
@@ -485,7 +506,10 @@ package(snakebite.frontends) struct Value {
         // `snakebite.language.operators.floating.keepsExcess`.
         bool, "hasExcess", 1,
         Computed, "computed", 2,
-        uint, "", 5,
+        // A conversion of such a value to a base class can use the operand of
+        // the cast.
+        IsDowncast, "isDowncast", 3,
+        uint, "", 2,
     ));
     package Path path;
     // The values that an integer can have, or the lengths that a slice can
@@ -723,6 +747,7 @@ package(snakebite.frontends) struct Value {
         value.access = Access.direct;
         value.origin = Origin.other;
         value.isOfCall = false;
+        value.isDowncast = IsDowncast.no;
         value.dropAddress;
         value.owner = Owner.other;
         return value;

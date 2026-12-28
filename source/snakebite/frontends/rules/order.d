@@ -48,7 +48,7 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.mixins: readPart, unmixed;
 import snakebite.frontends.rules.reading: CodeTurn;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable: hasMembers, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -66,20 +66,22 @@ package enum Division {
 }
 
 
-// The operand `value`, whose value counts, for use after the code of the
-// expression at `later` ran.
-package Value heldBefore(Reading)(
+// Makes the operand `value`, whose value counts, one for use after the code of
+// the expression at `later` ran. Almost each operand is that already, so the
+// change is in its place, with no copy.
+package void hold(Reading)(
     ref Reading reading,
-    auto ref in Value value,
+    ref Value value,
     in NodeIndex later,
     in Division division = Division.inOrder,
 ) {
     if (!value.isShared)
-        return reading.settled(value);
+        return reading.settle(value);
     const canFail = value.access != Access.direct;
     const isLoaded = canAssign(reading, later)
         || (canFail && canStop(reading, later, division));
-    return isLoaded ? reading.owned(value) : value;
+    if (isLoaded)
+        value = reading.owned(value);
 }
 
 
@@ -108,7 +110,7 @@ package bool canBeSeen(Reading)(ref Reading reading, in NodeIndex node) {
 
 // Whether a node of the kind `kind` is a name that can be a variable of the
 // function.
-private bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
+package bool isOwnName(in Node.Kind kind) @safe @nogc nothrow pure {
     return kind == Node.Kind.slot || kind == Node.Kind.lateName;
 }
 
@@ -284,19 +286,19 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
         return meansFunction(reading, node);
     final switch (item.kind) with (Node.Kind) {
         // An instance can be a call with no parentheses.
-        case assign, prefixStep, postfixStep, call, instance, new_, missing:
+        case assign, prefixStep, postfixStep, call, instance, missing, new_:
             return true;
         case dot:
             return partType(reading, node).isNull;
         // Nothing of these runs here.
         case basicType, qualified, pointer, functionType, parameterType,
-                typeof_, vector, is_, traits, typeid_, fileName, lineNumber,
-                functionLiteral, obsoleteType, integer, boolean, null_,
-                floating_, string_, dollar:
+                typeof_, vector, is_, traits, functionLiteral, obsoleteType,
+                integer, boolean, null_, floating_, string_, dollar, super_,
+                typeid_, fileName, lineNumber:
             return false;
         // The parts of another expression say it for the expression.
-        case slot, name, moduleScope, binary, unary, conditional, cast_,
-                andAnd, orOr, not, addressOf, dereference, index, slice, comma,
+        case slot, name, moduleScope, binary, unary, conditional, cast_, andAnd,
+                orOr, not, addressOf, dereference, index, slice, comma,
                 arrayLiteral, namedArgument, lateName, mixedPart:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
@@ -305,10 +307,10 @@ package bool canAssign(Reading)(ref Reading reading, in NodeIndex written) {
                 variableRecord, breakTo, continueTo, goto_, gotoDefault,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
                 label, foreach_, staticVariable, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
+                enumMember, successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin, scopeGuard, tryFinally:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             return anyChild!canAssign(reading, node);
     }
@@ -370,8 +372,8 @@ private bool canStop(Reading)(
         case slot, name, moduleScope, instance, index, slice, call, comma,
                 functionLiteral, missing, arrayLiteral, is_, traits,
                 obsoleteType, qualified, pointer, functionType, parameterType,
-                typeof_, vector, namedArgument, lateName, typeid_, fileName,
-                lineNumber, new_:
+                typeof_, vector, namedArgument, super_, new_, typeid_, lateName,
+                fileName, lineNumber:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
@@ -379,10 +381,10 @@ private bool canStop(Reading)(
                 variableRecord, breakTo, continueTo, goto_, gotoDefault,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
                 label, foreach_, staticVariable, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
+                enumMember, successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin, scopeGuard, tryFinally:
+                staticAssert, assert_, attribute, fullImport, message,
+                expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             return true;
     }
@@ -440,7 +442,7 @@ private alias IsAlsoInMemory = Flag!"IsAlsoInMemory";
 // The type of the expression at `node` when it is a variable, or a field, the
 // length or the pointer of one. Null for each other expression: an `a.b` can
 // also be a call.
-private Nullable!Type partType(Reading)(
+package Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex written,
     in IsAlsoInMemory isAlsoInMemory = IsAlsoInMemory.no,
@@ -477,8 +479,9 @@ private Nullable!Type partType(Reading)(
                 with (TypeTable.Kind) {
             case pointer, dynamicArray, staticArray:
                 return elaboration.nextOf(container.get).nullable;
-            case basic, functionLiteral, function_, parameter, placeholder,
-                    associativeArray, enum_, struct_, union_, class_:
+            case basic, functionLiteral, function_, delegate_, parameter,
+                    placeholder, associativeArray, enum_, struct_, union_,
+                    class_, interface_:
                 return Nullable!Type.init;
         }
     }
@@ -494,7 +497,7 @@ private Nullable!Type partType(Reading)(
         : base.get;
     const name = reading.source.identifierAt(parts.name);
     const holderKind = elaboration.kindOf(holder);
-    if (holderKind.isAggregate) {
+    if (holderKind.hasMembers) {
         const member =
             memberOf(*elaboration, holder, name, reading.source, node);
         return member.isField

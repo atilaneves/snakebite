@@ -133,8 +133,7 @@ public PreparationReport prepareSources(
     stopWatch.reset;
     if (nativeDependencies)
         project.program.dependencyImage = prepareDependencies(
-            project.directory, project.sources, () => project.program,
-            optimise,
+            project.directory, project.sources, project.program, optimise,
         );
     return PreparationReport(project, discovery, frontendDuration, stopWatch.peek);
 }
@@ -349,6 +348,7 @@ public struct FusedPreparation {
 public struct CheckedProgram {
     import core.time: Duration;
     import snakebite.backends.bytecode.jitsetting: JitSetting;
+    import snakebite.image.dependency: DependencyImage;
     import snakebite.image.preparation: Optimise;
     import snakebite.project.dub: SourceSet;
     import snakebite.project.savedcheck: SavedCheck;
@@ -393,70 +393,81 @@ public struct CheckedProgram {
     ) {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
+        import snakebite.frontends.syntax.source: CheckBeforeEnd;
         import snakebite.project.loading: Project;
         import core.memory: GC;
         import std.datetime.stopwatch: AutoStart;
 
+        // dmd prints the errors of a program that also has something that the
+        // fused frontend does not have.
+        scope checkBeforeEnd = CheckBeforeEnd(&errorsOfDmd);
         // `auto`: it gets the two delegates.
         auto input = fusedInput(_directory, _sources, _hostImportPaths);
         input.onImportedFile = &_check.ensureModule;
         input.onMessage = &_check.ensureProgram;
+        // The constructors of the dependencies can run when their image
+        // loads, and a program that is not valid runs nothing: so the image
+        // comes after the compile. A project with no code to link needs none.
+        const hasImage = _sources.linkerFiles.length != 0;
+        enum DependencyImage* noImage = null;
+        // `auto`: the compile and the run change the program.
+        auto made = newProgram(noImage, jit);
+        scope(failure) made.runner.end;
+        if (hasImage)
+            made.program.expectImage;
+        const validity = () {
+            // The compile keeps almost all that it allocates until its end, so
+            // a collection would cost time and give almost no memory back. The
+            // program runs with the GC on.
+            GC.disable;
+            scope(exit) GC.enable;
+            return compile(input, *made.program, *made.runner);
+        }();
         // The report has the time of the image apart.
         _stopWatch.stop;
         const imageWatch = StopWatch(AutoStart.yes);
-        // `auto`: the program keeps it.
-        auto image = dependencyImageOf(_directory, _sources, optimise);
-        const imageDuration = imageWatch.peek;
-        _stopWatch.start;
-
-        // The compile keeps almost all that it allocates until its end, so a
-        // collection would cost time and give almost no memory back. The
-        // program runs with the GC on.
-        GC.disable;
-        scope(exit) GC.enable;
-        // `auto`: the compile and the run change the program.
-        auto made = newProgram(image, jit);
-        scope(failure) made.runner.end;
-        const validity = compile(input, *made.program, *made.runner);
-
         FusedPreparation result;
+        if (validity == Validity.valid) {
+            if (hasImage)
+                addImage(made, optimise);
+            result.program = made;
+        } else
+            made.runner.end;
         result.report = PreparationReport(
             Project(_directory, _sources),
             discovery,
             _stopWatch.peek,
-            imageDuration,
+            imageWatch.peek,
         );
-        if (validity == Validity.valid)
-            result.program = made;
-        else
-            made.runner.end;
         return result;
     }
-}
 
+    // The errors that dmd finds in the program, as the user sees them, or null.
+    // `@trusted`: the code of dmd is `@system`. It gets nothing from the caller
+    // that it could keep, and it changes nothing that the caller has.
+    private string errorsOfDmd() @trusted {
+        import std.conv: text;
 
-// The dependency image of the project as `prepareSources` prepares it, or null
-// for a project with no code to link: the program then needs none. Its content
-// comes from the dmd frontend. Stops when no image of an earlier run fits: the
-// fused frontend does not call the other one without a word to the user.
-private const(imported!"snakebite.image.dependency".DependencyImage)*
-dependencyImageOf(
-    in string directory,
-    imported!"snakebite.project.dub".SourceSet sources,
-    in imported!"snakebite.image.preparation".Optimise optimise,
-) {
-    import snakebite.frontends.syntax.source: notImplemented;
-    import snakebite.program: Program;
-    import snakebite.project.dependencies: prepareDependencies;
-
-    if (sources.linkerFiles.length == 0)
+        try
+            _check.ensureProgram;
+        catch (Exception exception)
+            return text("snakebite: ", exception.msg);
         return null;
-    Program stop() {
-        notImplemented(
-            "a dependency image that no run with the dmd frontend made",
-        );
     }
-    return prepareDependencies(directory, sources, &stop, optimise);
+
+    // Gives the compiled program `made` its dependency image.
+    private void addImage(ref LoadedProgram made, in Optimise optimise) {
+        import snakebite.image.preparation: ImageSource;
+        import snakebite.project.dependencies: prepareDependencies;
+
+        // The compile stops at each function that no backend can execute, so
+        // the program calls no instance that only the image can hold.
+        const source = ImageSource.withNoInstance(
+            defersStartup: made.program.startData.hasCEntryPoint,
+        );
+        made.image = prepareDependencies(_directory, _sources, source, optimise);
+        made.program.useImage(made.image);
+    }
 }
 
 
@@ -489,9 +500,8 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
         "-lowmem", "-O", "-unittest", "-v", "-vcolumns", "-verrors=0", "-w",
         "-wi",
     ];
-    // The options for rules of D that are on already or that this frontend
-    // stops at whatever the options are: it has no bit fields, no `throw`, no
-    // contracts, and no `alias this`.
+    // The options for rules of D that are on already or for constructs that
+    // this frontend stops at when the option changes their meaning.
     enum withKnownRules = [
         "-preview=bitfields", "-preview=dip1008", "-preview=dip25",
         "-preview=dtorfields", "-preview=fixAliasThis",

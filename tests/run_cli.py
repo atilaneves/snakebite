@@ -17,6 +17,7 @@ import signal
 import stat
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
@@ -9740,6 +9741,1850 @@ def test_test_runner_of_a_library(
         for line in case.absent:
             assert line not in output(result)
 
+
+# A dub project with its own `main` and a dependency whose constructor prints,
+# so that the output says when the dependency starts. The fused frontend does
+# not compile the `main` that dub writes for a library.
+class ProjectWithDependency:
+    ROOT = """
+        module prog;
+        import core.stdc.stdio: printf;
+        import dep;
+        unittest { printf("test %d\\n", answer); }
+        void main() { }
+        """
+    # What the program prints when it is valid.
+    LINES = ["dependency starts", "test 42"]
+
+    def __init__(self, directory: Path, frontend: str) -> None:
+        self.frontend = frontend
+        self.app = directory / "app"
+        self.root = self.app / "source" / "prog.d"
+        self.dependency = directory / "dep" / "source" / "dep.d"
+        recipe = f'name "{dub_name("image-app")}"\n' \
+            f'dependency "{dub_name("image-dep")}" path="../dep"\n' \
+            'targetType "executable"\n' \
+            'configuration "unittest" {\n' \
+            '  mainSourceFile "source/prog.d"\n}\n'
+        write(self.app / "dub.sdl", recipe)
+        write(directory / "dep" / "dub.sdl",
+              f'name "{dub_name("image-dep")}"\ntargetType "library"\n')
+        write(self.dependency, """
+            module dep;
+            import core.stdc.stdio: puts;
+            shared static this() { puts("dependency starts"); }
+            int answer() {
+                version (Other)
+                    return 60;
+                else
+                    return 42;
+            }
+            """)
+        write(self.root, self.ROOT)
+
+    def run(
+        self, frontend: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        return run_sb(
+            f"--frontend={frontend or self.frontend}", "--no-optimise-image",
+            ".", cwd=self.app)
+
+    def assert_prints(
+        self, lines: list[str], frontend: str | None = None,
+    ) -> None:
+        result = self.run(frontend)
+        assert result.returncode == 0, output(result)
+        assert guest_lines(result) == lines, output(result)
+
+    def replace(self, path: Path, old: str, new: str) -> None:
+        text = path.read_text()
+        assert old in text
+        path.write_text(text.replace(old, new))
+
+    def assert_native_prints(self, lines: list[str]) -> None:
+        native = subprocess.run(
+            ["dub", "test", "--compiler=ldc2", "-q"],
+            capture_output=True, check=False, text=True, timeout=300,
+            cwd=self.app)
+        assert native.returncode == 0, output(native)
+        assert native.stdout.splitlines() == lines
+
+    # The image files, each with what tells a new build of it from the old one.
+    def images(self) -> dict[str, int]:
+        return {str(path): path.stat().st_ino
+                for path in self.app.glob(".snakebite/*/images/*.so")}
+
+
+# The suffix qualifies the context, and an outer qualifier applies to the
+# delegate itself. Both use the native layout of a context and a function.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_delegate_type_qualifiers_and_layout(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(tmp_path / "app.d", """
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(Plain);
+        alias SharedDelegate = shared(const(Plain));
+        alias SharedContext = shared(const(ConstContext));
+        alias NamedConstContext = const(ConstContext);
+        alias SharedNamedContext = shared(NamedConstContext);
+        alias RefReturn = ref int delegate();
+        alias RefReturnOfDelegate = ref int delegate() delegate();
+        alias RefReturnInArray = ref int delegate()[];
+
+        struct Fields {
+            byte before;
+            int delegate() const callback;
+            byte after;
+        }
+
+        static assert(is(Plain == delegate));
+        static assert(!is(Plain == function));
+        static assert(!is(ConstContext == ConstDelegate));
+        static assert(!is(ConstContext == const));
+        static assert(is(ConstDelegate == const));
+        static assert(is(ConstContext : Plain));
+        static assert(!is(Plain : ConstContext));
+        static assert(is(ConstDelegate : Plain));
+        static assert(is(Plain : ConstDelegate));
+        static assert(is(Plain* : ConstDelegate*));
+        static assert(!is(ConstDelegate* : Plain*));
+        static assert(!is(SharedDelegate == SharedContext));
+        static assert(!is(ConstDelegate : SharedContext));
+        static assert(is(ConstDelegate : SharedDelegate));
+        static assert(is(SharedNamedContext == SharedDelegate));
+        static assert(ConstContext.mangleof == "DxFZi");
+        static assert(ConstDelegate.mangleof == "xDFZi");
+        static assert(RefReturn.mangleof == "DFNcZi");
+        static assert(RefReturnOfDelegate.mangleof == "DFNcZDFZi");
+        static assert(RefReturnInArray.mangleof == "ADFNcZi");
+        static assert(Fields.callback.offsetof == (void*).sizeof);
+        static assert(Fields.after.offsetof == 3 * (void*).sizeof);
+
+        void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# A conversion to a const delegate inside a pointer or slice can qualify
+# the context of its function. Its attributes must still match.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_delegate_type_in_pointer_and_slice(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(tmp_path / "app.d", """
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(ConstContext);
+        alias Pure = int delegate() pure;
+
+        static assert(is(Plain[] : ConstDelegate[]));
+        static assert(is(Plain* : ConstDelegate*));
+        static assert(!is(Plain* : ConstContext*));
+        static assert(!is(Pure[] : ConstDelegate[]));
+        static assert(!is(Pure* : ConstDelegate*));
+
+        void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# An associative array takes outer qualifiers off its key. The first key type
+# still determines the context qualifier when the const types share a mangling.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("first_context", ["Plain", "ConstContext"])
+def test_delegate_type_as_associative_array_key(
+    tmp_path: Path, frontend: str, first_context: str,
+) -> None:
+    mangling = "HDFZii" if first_context == "Plain" else "HDxFZii"
+    write(tmp_path / "app.d", f"""
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias First = int[{first_context}];
+        alias ImmutableContext = int delegate() immutable;
+
+        static assert(is(First == int[Plain]));
+        static assert(is(First == int[ConstContext]));
+        static assert(is(First == int[immutable(ConstContext)]));
+        static assert(is(First == int[shared(ConstContext)]));
+        static assert(!is(First == int[const(ImmutableContext)]));
+        static assert(First.mangleof == "{mangling}");
+
+        void main() {{}}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# The two types have the same mangling. The first declaration determines
+# whether the common type retains the context qualifier.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("const_context_first", [False, True])
+@pytest.mark.parametrize("reverse_use", [False, True])
+def test_delegate_type_keeps_first_signature(
+    tmp_path: Path, frontend: str, const_context_first: bool, reverse_use: bool,
+) -> None:
+    aliases = [
+        "alias R = const(Plain);",
+        "alias S = const(ConstContext);",
+    ]
+    if const_context_first:
+        aliases.reverse()
+    first, second = ("S", "R") if reverse_use else ("R", "S")
+    declarations = "\n".join(aliases)
+    write(tmp_path / "app.d", f"""
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        {declarations}
+
+        int main() {{
+            return 10 + 2 * is({first} : ConstContext)
+                + 4 * is({second} : ConstContext)
+                + is({first} == {second});
+        }}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == (17 if const_context_first else 11), (
+        output(result)
+    )
+
+
+# Looking up the alias in the import can read its type before the root alias.
+# DMD reads the root alias first, so the result must never be 11.
+def test_delegate_type_reports_unknown_import_order(tmp_path: Path) -> None:
+    write(tmp_path / "lib" / "defs.d", """
+        module defs;
+
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(ConstContext);
+        """)
+    write(tmp_path / "app" / "app.d", """
+        module app;
+
+        import defs;
+        alias Pick = defs.ConstDelegate;
+        alias Plain = const(int delegate());
+
+        int main() { return 10 + is(Plain : defs.ConstContext); }
+        """)
+
+    args = ("-I", "lib", "app")
+    dmd = run_sb("--frontend=dmd", *args, cwd=tmp_path)
+    assert dmd.returncode == 10, output(dmd)
+
+    fused = run_sb("--frontend=fused", *args, cwd=tmp_path)
+    assert fused.returncode == 1, output(fused)
+    assert "the order of a qualified delegate type in an imported module" in (
+        fused.stderr
+    )
+
+
+# Each frontend runs the program with the image that it needs, after no run
+# with the other frontend: at the first run, and after an edit of the root
+# module, of the dependency or of a compiler option of the dependency.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_edit_of_a_project_with_a_dependency_runs(
+    tmp_path: Path, frontend: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    project.assert_prints(project.LINES)
+    project.assert_prints(project.LINES)
+
+    touch(project.root)
+    project.assert_prints(project.LINES)
+
+    project.replace(project.root, "answer)", "answer + 1)")
+    project.assert_prints(["dependency starts", "test 43"])
+
+    project.replace(project.dependency, "42", "50")
+    project.assert_prints(["dependency starts", "test 51"])
+
+    recipe = tmp_path / "dep" / "dub.sdl"
+    recipe.write_text(recipe.read_text() + 'versions "Other"\n')
+    project.assert_prints(["dependency starts", "test 61"])
+
+
+# A project has one image, whichever frontends run it: the second frontend uses
+# the one that the first made, and an edit gives neither a stale image.
+@pytest.mark.parametrize(
+    "frontends", [("dmd", "fused"), ("fused", "dmd")], ids="-".join)
+def test_frontends_share_the_image(
+    tmp_path: Path, frontends: tuple[str, str],
+) -> None:
+    first, second = frontends
+    project = ProjectWithDependency(tmp_path, first)
+    images = project.images()
+
+    def assert_run(lines: list[str], builds: int) -> None:
+        nonlocal images
+        project.assert_prints(lines, frontend=first)
+        after_first = project.images()
+        assert len(after_first.items() - images.items()) == builds
+        project.assert_prints(lines, frontend=second)
+        images = project.images()
+        assert images == after_first
+
+    assert_run(project.LINES, builds=1)
+
+    project.replace(project.root, "answer)", "answer + 1)")
+    assert_run(["dependency starts", "test 43"], builds=0)
+
+    project.replace(project.dependency, "42", "50")
+    assert_run(["dependency starts", "test 51"], builds=1)
+
+    project.replace(project.dependency, "50", "42")
+    project.assert_prints(["dependency starts", "test 43"], frontend=second)
+    images = project.images()
+    assert_run(["dependency starts", "test 43"], builds=0)
+
+    project.replace(project.root, "void main() { }",
+                    "extern(C) int main() { return 0; }")
+    assert_run([], builds=1)
+
+
+# A computer that stops can leave a file with no data or with zeros. The project
+# then runs as if the file was not there.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("pattern", ["*.json", "*.so", "*"])
+@pytest.mark.parametrize("contents", [b"", b"\0\0"])
+def test_broken_image_files_are_made_again(
+    tmp_path: Path, frontend: str, pattern: str, contents: bytes,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    project.assert_prints(project.LINES)
+    files = list(project.app.glob(f".snakebite/*/images/{pattern}"))
+    assert files
+    for path in files:
+        path.write_bytes(contents)
+    project.assert_prints(project.LINES)
+    project.assert_prints(project.LINES)
+
+
+# A C `main` does not start the D runtime, so no constructor of a dependency
+# runs, as in the native binary. An edit to it and an edit back need another
+# image each.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_edit_of_main_decides_if_a_dependency_starts(
+    tmp_path: Path, frontend: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    project.assert_prints(project.LINES)
+
+    main = "void main() { }"
+    c_main = 'extern(C) int main() { printf("main %d\\n", answer); return 0; }'
+    project.replace(project.root, main, c_main)
+    project.assert_prints(["main 42"])
+
+    project.replace(project.root, c_main, main)
+    project.assert_prints(project.LINES)
+
+
+# A C `main` can start the D runtime itself, and the constructors of the
+# dependencies then run.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_c_main_that_starts_the_runtime_starts_a_dependency(
+    tmp_path: Path, frontend: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    project.replace(project.root, "void main() { }", """
+        extern(C) int rt_init();
+        extern(C) int rt_term();
+        extern(C) int main() {
+            printf("main\\n");
+            rt_init();
+            printf("started\\n");
+            rt_term();
+            return 0;
+        }
+        """)
+    project.assert_prints(["main", "dependency starts", "started"])
+
+
+# A compiler prints the errors of a program that is not valid and runs nothing
+# of it, so no constructor of a dependency runs. That is so with an image that
+# is ready, with one that an edit of the dependency made stale, and with none.
+@pytest.mark.parametrize("image", ["none", "ready", "stale"])
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_invalid_project_starts_no_dependency(
+    tmp_path: Path, frontend: str, image: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    if image != "none":
+        project.assert_prints(project.LINES)
+    if image == "stale":
+        project.replace(project.dependency, "42", "50")
+    project.replace(project.root, "answer)", "missing)")
+
+    result = project.run()
+
+    assert result.returncode == 1, output(result)
+    assert "undefined identifier `missing`" in result.stderr
+    assert "dependency starts" not in output(result)
+
+
+# The body of a dependency does not decide if the program is valid: a compiler
+# reports the errors of the program itself first.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_invalid_project_reports_its_errors_before_those_of_a_dependency(
+    tmp_path: Path, frontend: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, frontend)
+    project.assert_prints(project.LINES)
+    project.replace(project.dependency, "return 42", 'return "a"')
+    project.replace(project.root, "answer)", "missing)")
+
+    result = project.run()
+
+    assert result.returncode == 1, output(result)
+    assert "undefined identifier `missing`" in result.stderr
+    assert "Dub dependency build failed" not in output(result)
+
+
+# No backend executes inline assembler, so the image holds the instance. The
+# fused frontend does not have `asm` and says so before anything runs.
+def test_dependency_template_with_inline_assembler(tmp_path: Path) -> None:
+    project = ProjectWithDependency(tmp_path, "dmd")
+    project.assert_prints(project.LINES)
+    project.dependency.write_text(project.dependency.read_text()
+        + "T plusOne(T)(T value) { asm { nop; } return value + 1; }\n")
+    project.replace(project.root, "answer)", "plusOne(answer))")
+
+    fused = project.run(frontend="fused")
+    assert fused.returncode == 1, output(fused)
+    assert "not implemented: `asm` in a function" in fused.stderr
+    assert "dependency starts" not in output(fused)
+
+    project.assert_prints(["dependency starts", "test 43"])
+
+
+# The list of the instances that the image holds depends on each module that
+# the program imports, also on one that is no part of a dub package. The root
+# modules do not change here.
+def test_edit_of_an_imported_file_gives_another_image(tmp_path: Path) -> None:
+    project = ProjectWithDependency(tmp_path, "dmd")
+    helper = tmp_path / "imports" / "helper.d"
+    write(helper, "module helper;\nT next(T)(T value) { return value + 1; }\n")
+    recipe = project.app / "dub.sdl"
+    recipe.write_text(
+        'importPaths "source" "../imports"\n' + recipe.read_text())
+    project.replace(project.root, "import dep;", "import dep;\nimport helper;")
+    project.replace(project.root, "answer)", "next(answer))")
+    project.assert_prints(["dependency starts", "test 43"])
+
+    project.replace(helper, "return value + 1", "asm { nop; } return value + 2")
+    project.assert_prints(["dependency starts", "test 44"])
+
+
+# The text that `import(...)` reads decides the code of an instance, and also
+# which instances the image holds. No D source changes here.
+def test_edit_of_an_imported_text_gives_another_image(tmp_path: Path) -> None:
+    project = ProjectWithDependency(tmp_path, "dmd")
+    texts = tmp_path / "texts"
+    write(texts / "number.txt", "3")
+    write(texts / "code.txt", "answer")
+    recipe = project.app / "dub.sdl"
+    recipe.write_text('stringImportPaths "../texts"\n' + recipe.read_text())
+    dependency_recipe = tmp_path / "dep" / "dub.sdl"
+    dependency_recipe.write_text(
+        dependency_recipe.read_text() + 'stringImportPaths "../texts"\n')
+    project.dependency.write_text(project.dependency.read_text() + """
+        T number(T)() { asm { nop; } return mixin(import("number.txt")); }
+        T plusOne(T)(T value) { asm { nop; } return value + 1; }
+        """)
+    project.replace(project.root, 'printf("test %d\\n", answer);',
+                    'printf("%d %d\\n", number!int, '
+                    'mixin(import("code.txt")));')
+    project.assert_prints(["dependency starts", "3 42"])
+
+    write(texts / "number.txt", "5")
+    project.assert_prints(["dependency starts", "5 42"])
+
+    write(texts / "code.txt", "plusOne(answer)")
+    project.assert_prints(["dependency starts", "5 43"])
+
+
+# A dependency can define a symbol that a library of the process defines too.
+# The code of the program then uses the one of the dependency, as with a linker:
+# in a call, for a variable, and through a pointer to each.
+@pytest.mark.parametrize("runner", ["native", "dmd", "fused"])
+def test_symbol_of_a_dependency_goes_before_one_of_the_process(
+    tmp_path: Path, runner: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, "fused")
+    project.dependency.write_text(project.dependency.read_text() + """
+        extern(C) __gshared int opterr = 77;
+        extern(C) int getppid() { return 78; }
+        """)
+    project.root.write_text("""
+        module prog;
+        import core.stdc.stdio: printf;
+        import dep;
+        extern(C) extern __gshared int opterr;
+        extern(C) int getppid();
+        int atCompileTime() { int[2] a; a[1] = 2; return a[1]; }
+        enum constant = atCompileTime;
+        unittest {
+            int* error = &opterr;
+            auto call = &getppid;
+            printf("%d %d %d %d %d\\n",
+                opterr, *error, getppid(), call(), constant);
+        }
+        void main() { }
+        """)
+    lines = ["dependency starts", "77 77 78 78 2"]
+    if runner == "native":
+        project.assert_native_prints(lines)
+    else:
+        project.assert_prints(lines, frontend=runner)
+
+
+# Native code calls a function of the program through a pointer that the
+# program stored in data of a dependency, as a variable or in a struct, or gave
+# it in a call. The program calls it through the same pointer.
+@pytest.mark.parametrize("runner", ["native", "dmd", "fused"])
+def test_dependency_calls_a_stored_function_of_the_program(
+    tmp_path: Path, runner: str,
+) -> None:
+    project = ProjectWithDependency(tmp_path, "fused")
+    project.dependency.write_text(project.dependency.read_text() + """
+        alias Callback = void function(int*);
+        struct Hooks { int unused; Callback callback; }
+        __gshared Callback stored;
+        void callStored(int* value) { stored(value); }
+        void callHook(Hooks* hooks, int* value) { hooks.callback(value); }
+        void callGiven(Callback callback, int* value) { callback(value); }
+        """)
+    project.root.write_text("""
+        module prog;
+        import core.stdc.stdio: printf;
+        import dep;
+        void addFive(int* value) { *value += 5; }
+        unittest {
+            int value = 1;
+            stored = &addFive;
+            callStored(&value);
+            printf("%d\\n", value);
+            Hooks hooks;
+            hooks.callback = &addFive;
+            callHook(&hooks, &value);
+            printf("%d\\n", value);
+            callGiven(&addFive, &value);
+            printf("%d\\n", value);
+            stored(&value);
+            printf("%d %d\\n", value, stored is &addFive);
+        }
+        void main() { }
+        """)
+    lines = ["dependency starts", "6", "11", "16", "21 1"]
+    if runner == "native":
+        project.assert_native_prints(lines)
+    else:
+        project.assert_prints(lines, frontend=runner)
+
+
+@pytest.mark.parametrize(
+    "members,expected,context",
+    [
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "main"),
+        ("long size; @(size.sizeof) int value;", 8, "main"),
+        ("static if (true) { @(size.sizeof) int value; long size; }", 8, "main"),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "with_test"),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "in_test"),
+    ],
+)
+def test_attribute_uses_the_name_visible_at_its_declaration(
+    tmp_path: Path, members: str, expected: int, context: str,
+) -> None:
+    declaration = f"struct S {{ {members} }}"
+    attribute = "__traits(getAttributes, S.value)[0]"
+    if context == "in_test":
+        use = f"unittest {{ {declaration} assert({attribute} == {expected}); }}"
+        program = f"int size;\n{use}\nvoid main() {{}}\n"
+        status = 0
+    else:
+        main = f"int main() {{ {declaration} return {attribute}; }}"
+        program = f"int size;\n{main}\n"
+        if context == "with_test":
+            program += "unittest {}\n"
+        status = expected
+    write(tmp_path / "app" / "app.d", program)
+    for frontend in ("dmd", "fused"):
+        args = (f"--frontend={frontend}", "app")
+        if context == "with_test":
+            tests = run_sb(*args, cwd=tmp_path)
+            assert tests.returncode == 0, output(tests)
+            args += ("--", "--DRT-testmode=run-main")
+        result = run_sb(*args, cwd=tmp_path)
+        assert result.returncode == status, output(result)
+
+
+def test_conditional_field_does_not_hide_a_template_argument_early(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path / "app" / "app.d", """
+struct S(int size) {
+    @(size.sizeof) int value;
+    enum earlier = size.sizeof;
+    static if (true) long size;
+}
+int main() {
+    static assert(S!1.earlier == int.sizeof);
+    return __traits(getAttributes, S!1.value)[0];
+}
+""")
+    for frontend in ("dmd", "fused"):
+        result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
+        assert result.returncode == 4, output(result)
+
+
+# The saved check (ADR-0023) on pairs of a program and an edit of it. The first
+# run makes the record. After the edit, the fused frontend must do what the dmd
+# frontend does, or stop at a construct that it does not have in a program that
+# dmd accepts.
+#
+# A pair that is a hit also needs no run of dmd. dmd writes a new record when it
+# accepts a program, so the same record file shows that dmd did not run.
+#
+# `sb` writes no record when a file of the program changed less than one tick of
+# the clock of the file system before `sb` started. The time from a write to
+# the start of the process is longer than that here. A test with a write in a
+# process that already runs must wait for the next tick.
+@dataclass(frozen=True)
+class EditPair:
+    app: str
+    old: str
+    new: str
+    library: dict[str, str] = field(default_factory=dict)
+    # In the output of a program that dmd rejects after the edit.
+    error: str = ""
+    is_hit: bool = False
+
+
+# What a program of a pair ends with: the bodies before it are the edited ones.
+MAIN = "\nint main() { return 0; }\n"
+
+# Each of `f` and `g` needs the type of the other one, so the type of `f` is
+# known only when dmd starts at `g`.
+MUTUAL_TYPES = """
+auto f()() { return g(); }
+auto g()() { if (false) return 1; return f(); }
+"""
+
+# Which of the two modules has its name depends on the one that dmd starts at.
+CYCLE = {
+    "ca.d": "module ca;\nimport cb;\n"
+    "static if (!__traits(compiles, cb.yy)) enum xx = 1;\n",
+    "cb.d": "module cb;\nimport ca;\n"
+    "static if (!__traits(compiles, ca.xx)) enum yy = 1;\n",
+    "o.d": "module o;\nimport ca;\n"
+    'static assert(!__traits(compiles, ca.xx), "ca has xx");\n',
+}
+
+CYCLE_WITH_ERROR = {
+    "ca.d": CYCLE["ca.d"],
+    "cb.d": CYCLE["cb.d"]
+    + 'static assert(!__traits(compiles, yy), "cb has yy");\n',
+    "t.d": "module t;\n"
+    "int viaCa()() { import ca; return 1; }\n"
+    "int viaCb()() { import cb; return 1; }\n",
+}
+
+SMALL_LIBRARY = {
+    "lib.d": "module lib;\nT twice(T)(T x) { return 2 * x; }\n",
+    "other.d": "module other;\nint one()() { return 1; }\n",
+    "bad.d": 'module bad;\nint ok;\nint x = "s";\n',
+    "viabad.d": "module viabad;\nint viaBad()() { import bad; return 1; }\n",
+}
+
+SMALL_APP = """module app;
+import lib;
+enum tag = 1;
+struct S {
+    int value;
+    // in S
+}
+struct C(T) {
+    T value;
+    // in C
+}
+unittest {
+    assert(twice(2) == 4);
+    // in the first test
+}
+// at module level
+int main() { return 0; }
+"""
+
+TWO_LATE_LOADS = """module app;
+unittest {
+    // first
+}
+unittest {
+    // second
+}
+unittest {
+    // third
+}
+""" + MAIN
+
+APPEND = "int[] a = [1]; a ~= 2; assert(a.length == 2);"
+
+EDIT_PAIRS = {
+    "body_after_a_block_precondition": EditPair(
+        """import core.stdc.stdio: printf;
+int f(int x) in { assert(x >= 0); } do { return x + 1; }
+void main() { printf("%d\\n", f(2)); }
+""",
+        "return x + 1;",
+        "return x + 2;",
+        is_hit=True,
+    ),
+    "edit_in_an_unused_precondition": EditPair(
+        """int f(int x) in { assert(x >= 0); } do { return x; }
+void main() {}
+""",
+        "assert(x >= 0);",
+        "assert(x >= missing);",
+        error="undefined identifier `missing`",
+    ),
+    "attribute_before_a_field_in_a_static_if": EditPair(
+        """unittest {
+    struct S {
+        static if (true) int field;
+        @(field.sizeof) int value;
+    }
+}
+""" + MAIN,
+        "static if (true) int field;\n        @(field.sizeof) int value;",
+        "@(field.sizeof) int value;\n        static if (true) int field;",
+        error="undefined identifier `field.sizeof`",
+    ),
+    "escaping_reference_to_an_outer_receiver": EditPair(
+        """module app;
+struct S {
+    int value;
+    ref int get() { return value; }
+}
+int main() { S s; return s.get(); }
+""",
+        "return value;",
+        "ref int nested() { return value; } return nested();",
+        error='escaping reference to outer local variable `this`',
+    ),
+    # An edit of a body changes what dmd finds in a later body.
+    "types_of_two_functions": EditPair(
+        MUTUAL_TYPES + """
+unittest { if (false) auto a = g(); }
+unittest { if (false) auto b = f(); }
+""" + MAIN,
+        "if (false) auto a = g();", "int a;",
+        error="forward reference to inferred return type",
+    ),
+    "number_in_the_name_of_a_class": EditPair(
+        """unittest { int a; }
+unittest {
+    auto o = new class {};
+    static assert(typeof(o).stringof == "__anonclass1");
+}
+""" + MAIN,
+        "int a;", "auto p = new class {};",
+        error="static assert",
+    ),
+    "number_in_the_name_of_a_parameter_type": EditPair(
+        """unittest { int a; }
+unittest {
+    alias same = z => z;
+    static assert(same.stringof == "__lambda_L3_C5(__T1)(z)");
+}
+""" + MAIN,
+        "int a;", "alias other = z => z;",
+        error="static assert",
+    ),
+    "number_in_the_name_of_a_variable": EditPair(
+        """struct Pair(A...) { A items; }
+Pair!(int, int) pair() { return Pair!(int, int)(1, 2); }
+unittest { int a; }
+unittest {
+    static assert(pair().items.length == 2);
+    enum text = pair().items[0].stringof;
+    static assert(
+        text == "(Pair!(int, int) __tup4 = pair();) , __tup4.__items_field_0"
+    );
+}
+""" + MAIN,
+        "int a;", "assert(pair().items[1] == 2);",
+        error="static assert",
+    ),
+    "number_in_a_name_that_a_body_looks_for": EditPair(
+        """unittest { int a; }
+unittest {
+    foreach (i; 0 .. 3) {
+        static assert(!__traits(compiles, __key5));
+    }
+}
+""" + MAIN,
+        "int a;", "foreach (i; 0 .. 3) {}",
+        error="static assert",
+    ),
+    "text_of_an_error": EditPair(
+        """int glob;
+void f()() { g(); }
+void g()() { f(); glob++; }
+unittest { if (false) g(); }
+pure unittest { int a; }
+""" + MAIN,
+        "int a;", "f();",
+        error="cannot call impure function",
+    ),
+
+    # The declarations of a late module depend on the module that dmd starts at.
+    "cycle_that_another_module_reads": EditPair(
+        """unittest { import o; }
+unittest { import cb; }
+""" + MAIN,
+        "unittest { import o; }\nunittest { import cb; }",
+        "unittest { import cb; }\nunittest { import o; }",
+        CYCLE,
+        error="ca has xx",
+    ),
+    "cycle_that_an_earlier_body_starts": EditPair(
+        """import t;
+unittest {
+    // first
+}
+unittest { assert(viaCb == 1); }
+""" + MAIN,
+        "// first", "assert(viaCa == 1);",
+        CYCLE_WITH_ERROR,
+        error="cb has yy",
+    ),
+    "cycle_that_an_earlier_import_starts": EditPair(
+        """import t;
+unittest {
+    int one = 1;
+}
+unittest { import cb; }
+""" + MAIN,
+        "int one = 1;", "int one = viaCa();",
+        CYCLE_WITH_ERROR,
+        error="cb has yy",
+    ),
+    "body_that_stops_the_start_of_a_cycle": EditPair(
+        """unittest { import cb; }
+unittest { import ca; }
+""" + MAIN,
+        "unittest { import cb; }", "unittest { }",
+        {"ca.d": CYCLE_WITH_ERROR["ca.d"], "cb.d": CYCLE_WITH_ERROR["cb.d"]},
+        error="cb has yy",
+    ),
+
+    # Nothing before the last body names the late module, and an earlier body
+    # decides if it is valid.
+    "late_module_of_the_last_body": EditPair(
+        "import inf;\nunittest { if (false) auto a = g(); }\n"
+        "int main() { import q; return 0; }\n",
+        "if (false) auto a = g();", "int a;",
+        {
+            "inf.d": "module inf;" + MUTUAL_TYPES,
+            "q.d": "module q;\nimport inf;\n"
+            'static assert(__traits(compiles, f()), "f has no type");\n',
+        },
+        error="f has no type",
+    ),
+
+    # dmd analyses `toString` for the information of the type after all bodies,
+    # and a declaration of an imported module asks for it.
+    "function_that_dmd_reads_after_the_bodies": EditPair(
+        "import m;\nunittest { if (false) auto a = g(); }\n" + MAIN,
+        "if (false) auto a = g();", "int a;",
+        {"m.d": "module m;" + MUTUAL_TYPES + """
+struct S {
+    int x;
+    string toString() { auto b = f(); return ""; }
+}
+bool k() { return typeid(S) is null; }
+static if (__traits(compiles, k())) enum e = k();
+"""},
+        error="forward reference to inferred return type",
+    ),
+
+    "new_test_before_a_module_that_dmd_loads_after_the_bodies": EditPair(
+        "import inf, m;\n" + MAIN + "// here\n",
+        "// here", "unittest { if (false) auto a = g(); }",
+        {
+            "inf.d": "module inf;" + MUTUAL_TYPES,
+            "m.d": """module m;
+struct S {
+    int x;
+    string toString() { import n; return ""; }
+}
+auto k() { return typeid(S) is null; }
+immutable p = &k;
+""",
+            "n.d": "module n;\nimport inf;\n"
+            "static if (__traits(compiles, f())) NoSuchType x;\n",
+        },
+        error="NoSuchType",
+    ),
+
+    # Errors in the edited body itself.
+    "impure_body": EditPair(
+        "int glob;\npure unittest { int a; }\n" + MAIN,
+        "int a;", "glob++;",
+        error="cannot access mutable static data",
+    ),
+    "unsafe_body": EditPair(
+        "@safe unittest { int a; }\n" + MAIN,
+        "int a;", "int* p = cast(int*) 8;",
+        error="cast from `int` to `int*`",
+    ),
+    "body_that_throws": EditPair(
+        "nothrow unittest { int a; }\n" + MAIN,
+        "int a;", 'throw new Exception("");',
+        error="may throw",
+    ),
+    "impure_new_test": EditPair(
+        "int glob;\nunittest { int a; }\n// here\n" + MAIN,
+        "// here", "pure unittest { glob++; }",
+        error="cannot access mutable static data",
+    ),
+    "wrong_program_with_a_part_that_is_not_implemented": EditPair(
+        "int glob;\nunittest { int a; }\npure unittest { int b; }\n" + MAIN,
+        "unittest { int a; }\npure unittest { int b; }",
+        "unittest { synchronized { int a; } }\npure unittest { glob++; }",
+        error="cannot access mutable static data",
+    ),
+
+    # Late modules.
+    "edit_after_the_late_modules": EditPair(
+        TWO_LATE_LOADS.replace("// first", APPEND),
+        "// second", "int b = 2;\n    assert(b == 2);",
+        is_hit=True,
+    ),
+    "edit_after_modules_with_errors_that_dmd_does_not_report": EditPair(
+        TWO_LATE_LOADS.replace("// first", "import std.stdio;"),
+        "// second", "int b = 2; assert(b == 2);",
+        is_hit=True,
+    ),
+    "edit_before_the_late_modules": EditPair(
+        TWO_LATE_LOADS.replace("// second", "import std.stdio;"),
+        "// first", "int b = 2; assert(b == 2);",
+    ),
+    "new_late_module": EditPair(
+        SMALL_APP, "// in the first test", "import other; assert(one == 1);",
+        SMALL_LIBRARY,
+    ),
+    "wrong_late_module": EditPair(
+        SMALL_APP, "// in the first test", "import bad : ok;", SMALL_LIBRARY,
+        error="cannot implicitly convert",
+    ),
+    "wrong_late_module_of_an_instance": EditPair(
+        SMALL_APP.replace("import lib;", "import lib, viabad;"),
+        "// in the first test", "assert(viaBad == 1);", SMALL_LIBRARY,
+        error="cannot implicitly convert",
+    ),
+    "missing_module": EditPair(
+        SMALL_APP, "// in the first test", "import missing;", SMALL_LIBRARY,
+        error="missing",
+    ),
+
+    # Imports of a module that dmd has finished.
+    "import_of_a_module_of_the_declarations": EditPair(
+        SMALL_APP, "// in the first test",
+        "import lib : again = twice; assert(again(1) == 2);", SMALL_LIBRARY,
+        is_hit=True,
+    ),
+    "import_of_a_late_module_that_is_finished": EditPair(
+        TWO_LATE_LOADS.replace("// first", "import other;"),
+        "// third", "import other; assert(one == 1);", SMALL_LIBRARY,
+        is_hit=True,
+    ),
+
+    # New unit tests.
+    "new_test": EditPair(
+        SMALL_APP, "// at module level", "unittest { assert(twice(3) == 6); }",
+        SMALL_LIBRARY, is_hit=True,
+    ),
+    "new_test_with_attributes": EditPair(
+        SMALL_APP, "// at module level",
+        "@safe pure unittest { assert(twice(3) == 6); }",
+        SMALL_LIBRARY, is_hit=True,
+    ),
+    "new_test_with_a_text": EditPair(
+        SMALL_APP, "// at module level",
+        '@("name") unittest { assert(twice(3) == 6); }',
+        SMALL_LIBRARY, is_hit=True,
+    ),
+    "new_test_in_a_struct": EditPair(
+        SMALL_APP, "// in S", "unittest { assert(twice(3) == 6); }",
+        SMALL_LIBRARY, is_hit=True,
+    ),
+    "new_test_after_the_late_modules": EditPair(
+        TWO_LATE_LOADS.replace("// second", "import std.stdio;"),
+        "unittest {\n    // third", "unittest { }\nunittest {\n    // third",
+        is_hit=True,
+    ),
+    "new_test_before_the_late_modules": EditPair(
+        TWO_LATE_LOADS.replace("// second", "import std.stdio;"),
+        "unittest {\n    // first", "unittest { }\nunittest {\n    // first",
+    ),
+    "new_test_that_starts_a_cycle": EditPair(
+        "module app;\n// here\nunittest { import cb; }\n" + MAIN,
+        "// here", "unittest { import ca; }",
+        CYCLE_WITH_ERROR,
+        error="cb has yy",
+    ),
+    "new_test_that_a_declaration_gets": EditPair(
+        """module app;
+unittest { }
+// here
+static assert(__traits(getUnitTests, app).length == 1, "it sees the new one");
+""" + MAIN,
+        "// here", "unittest { }",
+        error="it sees the new one",
+    ),
+    "new_test_with_a_name_that_a_declaration_looks_for": EditPair(
+        """module app;
+unittest { }
+// here
+static assert(!__traits(hasMember, app, "__unittest_L3_C1"), "it has the name");
+""" + MAIN,
+        "// here", "unittest { }",
+        error="it has the name",
+    ),
+    # The name of a mixin has how many names the module has.
+    "new_test_that_changes_the_name_of_a_mixin": EditPair(
+        """module app;
+mixin template T() { void foo() {} }
+unittest { }
+// here
+mixin T;
+static assert(foo.mangleof == "_D3app8__mixin53fooFZv", "another name");
+""" + MAIN,
+        "// here", "unittest { }",
+        error="another name",
+    ),
+    "new_test_with_a_wrong_attribute": EditPair(
+        SMALL_APP, "// at module level", "@noSuchName unittest { }",
+        SMALL_LIBRARY, error="noSuchName",
+    ),
+    "new_test_with_an_attribute_that_no_test_can_have": EditPair(
+        SMALL_APP, "// at module level", "override unittest { }",
+        SMALL_LIBRARY, error="override",
+    ),
+
+    # Text that moves.
+    "line_that_moves_a_body": EditPair(
+        SMALL_APP, "enum tag = 1;", "// a line\nenum tag = 1;", SMALL_LIBRARY,
+        is_hit=True,
+    ),
+    "line_that_a_declaration_takes": EditPair(
+        """module app;
+// here
+static assert(__LINE__ == 3, "another line");
+""" + MAIN,
+        "// here", "// here\n",
+        error="another line",
+    ),
+    "line_that_an_instance_takes": EditPair(
+        """module app;
+// here
+int line(int l = __LINE__)() { static assert(l == 4, "another line"); return l; }
+enum e = line!();
+""" + MAIN,
+        "// here", "// here\n",
+        error="another line",
+    ),
+}
+
+
+class EditedProgram:
+    def __init__(self, directory: Path, pair: EditPair) -> None:
+        self.directory = directory
+        for name, text in pair.library.items():
+            write(directory / "lib" / name, text)
+        self.write_app(pair.app)
+
+    def write_app(self, text: str) -> None:
+        write(self.directory / "app" / "app.d", text)
+
+    def run(self, frontend: str) -> subprocess.CompletedProcess[str]:
+        return run_sb(
+            f"--frontend={frontend}", "-I", "lib", "app", cwd=self.directory
+        )
+
+    def record(self) -> list[tuple[str, int]]:
+        records = self.directory.glob(".snakebite/**/imports-*.bin")
+        return sorted((str(path), path.stat().st_ino) for path in records)
+
+
+NOT_IMPLEMENTED = "fused frontend: not implemented"
+
+
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize(
+    "program, status",
+    [
+        pytest.param(
+            """
+            auto save(int first) {
+                struct Saved {
+                    ref int get() { return first; }
+                    int read() { return first; }
+                }
+                return Saved();
+            }
+            int main() {
+                auto saved = save(5);
+                saved.get() = 7;
+                return saved.read();
+            }
+            """, 7, id="first_captured_variable_by_ref",
+        ),
+        pytest.param(
+            """
+            int value = 1;
+            int main() {
+                int read()() { return value; }
+                int value = 2;
+                return read();
+            }
+            """, 2, id="later_name_in_template_declaration_block",
+        ),
+        pytest.param(
+            """
+            struct Point {
+                int x;
+                int y;
+            }
+            int main() {
+                int letter(T)() { return letters[T.sizeof - 1]; }
+                const char[2] letters = "ab";
+                const Point point = Point(3, 4);
+                int read(const(char)* arrayAddress, const(Point)* pointAddress) {
+                    assert(&letters[0] is arrayAddress);
+                    assert(&point is pointAddress);
+                    return letter!short() + point.y;
+                }
+                @(letters[0]) int tagged;
+                static assert(__traits(getAttributes, tagged)[0] == 'a');
+                assert(letter!byte() == 'a');
+                assert(read(letters.ptr, &point) == 'b' + 4);
+                return 0;
+            }
+            """, 0, id="read_const_aggregates_from_an_outer_function",
+        ),
+        pytest.param(
+            """
+            int value = 1;
+            int main() {
+                int read(T)() { return value; }
+                int first = read!int();
+                int value = 2;
+                return 100 * first + 10 * read!long() + read!int();
+            }
+            """, 121, id="name_visibility_at_instantiation",
+        ),
+        pytest.param(
+            """
+            int value = 1;
+            int main() {
+                int result;
+                { int read()() { return value; } result = read(); }
+                { int value = 2; result += value; }
+                return result;
+            }
+            """, 3, id="name_in_disjoint_block",
+        ),
+        pytest.param(
+            """
+            int main() {
+                size_t bytes(T)(size_t length) {
+                    static if (is(T == E[], E))
+                        return bytes!E(length);
+                    else
+                        return length * T.sizeof;
+                }
+                return cast(int) bytes!(int[][])(6);
+            }
+            """, 24, id="recursive_local_function_template",
+        ),
+        pytest.param(
+            """
+            auto save(int value) {
+                struct Saved {
+                    double field = 1.0;
+                    int read() { return value; }
+                }
+                return Saved();
+            }
+            int main() {
+                auto first = save(1);
+                auto second = save(1);
+                auto copy = first;
+                assert(first != second);
+                assert(first !is second);
+                assert(first == copy);
+                assert(first is copy);
+                return 0;
+            }
+            """, 0, id="hidden_context_in_struct_comparison",
+        ),
+        pytest.param(
+            """
+            extern(C) int strcmp(const char*, const char*);
+            int main() {
+                { int inner() { return 1; } }
+                { int inner() { return 2; }
+                    return strcmp(inner.mangleof.ptr,
+                        "_D3app4mainFZ4__S15innerMFNaNbNiNfZi");
+                }
+            }
+            """, 0, id="same_name_in_different_function_blocks",
+        ),
+    ],
+)
+def test_local_functions_as_with_dmd(
+    tmp_path: Path, frontend: str, program: str, status: int,
+) -> None:
+    write(tmp_path / "app" / "app.d", "module app;\n" + program)
+    result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
+    assert result.returncode == status, output(result)
+
+
+@pytest.mark.parametrize("name", EDIT_PAIRS)
+def test_edit_after_a_saved_check_is_as_with_dmd(
+    tmp_path: Path, name: str
+) -> None:
+    pair = EDIT_PAIRS[name]
+    assert pair.app.count(pair.old) == 1
+    program = EditedProgram(tmp_path, pair)
+    program.run("fused")
+    record = program.record()
+    assert record
+
+    program.write_app(pair.app.replace(pair.old, pair.new))
+    fused = program.run("fused")
+    did_dmd_run = program.record() != record
+    dmd = program.run("dmd")
+
+    assert (dmd.returncode != 0) == bool(pair.error), output(dmd)
+    assert pair.error in output(dmd)
+    if NOT_IMPLEMENTED in output(fused):
+        assert not pair.error, output(fused)
+    else:
+        assert fused.returncode == dmd.returncode, output(fused)
+        assert guest_lines(fused) == guest_lines(dmd)
+        assert fused.stderr == dmd.stderr
+    if pair.is_hit:
+        assert not did_dmd_run
+
+
+# The members of a struct are those with a name in the program: a unit test has a
+# name that only the compiler knows, and a name that an import binds is not a
+# member.
+@pytest.mark.parametrize("is_imported", [False, True], ids=["root", "library"])
+@pytest.mark.parametrize("trait", ["allMembers", "derivedMembers"])
+@pytest.mark.parametrize(
+    "member",
+    [
+        "unittest { }",
+        "@safe pure unittest { } unittest { }",
+        "version (all) { unittest { } }",
+        "import other : one;",
+    ],
+)
+def test_members_of_a_struct_have_a_name_in_the_program(
+    tmp_path: Path, member: str, trait: str, is_imported: bool,
+) -> None:
+    struct = f"struct S {{ int a; {member} int c; }}\n"
+    write(tmp_path / "lib" / "other.d", "module other;\nenum one = 1;\n")
+    write(
+        tmp_path / "lib" / "lib.d",
+        "module lib;\n" + (struct if is_imported else ""),
+    )
+    write(
+        tmp_path / "app" / "app.d",
+        "module app;\nimport lib;\n"
+        + ("" if is_imported else struct)
+        + f"unittest {{ enum num = __traits({trait}, S).length; "
+        + "assert(num == 2); }\nint main() { return 0; }\n",
+    )
+
+    for frontend in ("dmd", "fused"):
+        result = run_sb(
+            f"--frontend={frontend}", "-I", "lib", "app", cwd=tmp_path
+        )
+        assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_member_reflection_visits_active_branches_in_source_order(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        struct S {
+            int first;
+            void overloaded(int) {}
+            version (all) {
+                unittest {}
+                version (none) {
+                    int hidden;
+                } else {
+                    int middle;
+                }
+            } else {
+                int otherHidden;
+            }
+            void overloaded(string) {}
+            int last;
+        }
+        alias All = __traits(allMembers, S);
+        alias Own = __traits(derivedMembers, S);
+        static assert(All.length == 4);
+        static assert(All[0] == "first" && All[1] == "overloaded");
+        static assert(All[2] == "middle" && All[3] == "last");
+        static assert(Own.length == All.length);
+        static assert(Own[0] == All[0] && Own[1] == All[1]);
+        static assert(Own[2] == All[2] && Own[3] == All[3]);
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+# dmd counts some names while it parses, first those of the root modules. So each
+# of these changes the name of the class in the imported module, also when
+# nothing uses the function that has it.
+@pytest.mark.parametrize("is_added", [True, False], ids=["added", "removed"])
+@pytest.mark.parametrize(
+    "numbered",
+    [
+        "void f() { alias k = x => x; }",
+        "void f() { alias k = (x, int y) { return x; }; }",
+        "void f() { auto o = new class {}; }",
+        "void f() { struct S { int a : 3; int : 5; } }",
+        "void f() { struct S { invariant { } } }",
+        "void f(T)() { alias k = x => x; }",
+        "void f() { version (none) { alias k = x => x; } }",
+        "version (none) void f() { alias k = x => x; }",
+        "version (none) class C { void f() { alias k = x => x; } }",
+        "version (none) { class C { void f() { alias k = x => x; } } }",
+    ],
+)
+def test_edit_of_a_name_that_dmd_counts(
+    tmp_path: Path, numbered: str, is_added: bool,
+) -> None:
+    without = re.sub(
+        r"alias k = .*?;( };)?|auto o = new class {};|int : 5;|invariant { }",
+        "",
+        numbered,
+    )
+    assert without != numbered
+    module = "module m;\nauto o() { return new class {}; }\n"
+    name = "typeof(o()).stringof"
+    before, after = (without, numbered) if is_added else (numbered, without)
+    program = EditedProgram(
+        tmp_path,
+        EditPair(
+            f"import m;\n{before}" + MAIN, "", "",
+            {"m.d": module + f"pragma(msg, {name});\n"},
+        ),
+    )
+    found = re.search(r"__anonclass\d+", output(program.run("dmd")))
+    assert found
+    write(
+        tmp_path / "lib" / "m.d",
+        module + f'static assert({name} == "{found[0]}", "other number");\n',
+    )
+    program.run("fused")
+    assert program.record()
+
+    program.write_app(f"import m;\n{after}" + MAIN)
+    result = program.run("fused")
+
+    assert result.returncode != 0
+    assert "other number" in output(result)
+
+
+# The text of an imported file decides, not its time stamp.
+def test_touch_of_an_imported_module_needs_no_check(tmp_path: Path) -> None:
+    program = EditedProgram(
+        tmp_path, EditPair(SMALL_APP, "", "", SMALL_LIBRARY)
+    )
+    program.run("fused")
+    record = program.record()
+    assert record
+
+    os.utime(tmp_path / "lib" / "lib.d", (1, 1))
+    result = program.run("fused")
+
+    assert result.returncode == 0, output(result)
+    assert program.record() == record
+
+
+def test_edit_of_an_imported_module_needs_a_check(tmp_path: Path) -> None:
+    program = EditedProgram(
+        tmp_path, EditPair(SMALL_APP, "", "", SMALL_LIBRARY)
+    )
+    program.run("fused")
+
+    write(tmp_path / "lib" / "lib.d", SMALL_LIBRARY["lib.d"] + 'int x = "s";\n')
+    result = program.run("fused")
+
+    assert result.returncode != 0
+    assert "cannot implicitly convert" in output(result)
+
+
+def test_concatenation_keeps_shared_slice_qualification(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        import core.stdc.stdio: printf;
+        struct Part { string text = "ab"; }
+        static immutable Part fixedValue;
+        shared string sharedValue = "cd";
+        auto joinForward() { return fixedValue.text ~ sharedValue; }
+        auto joinReverse() { return sharedValue ~ fixedValue.text; }
+        int choose(string) { return 1; }
+        int choose(const(char)[]) { return 2; }
+        int choose(wstring) { return 3; }
+        int choose(char[]) { return 4; }
+        int choose(int[]) { return 5; }
+        int choose(const(int)[]) { return 6; }
+        int chooseReversed(const(int)[]) { return 6; }
+        int chooseReversed(int[]) { return 5; }
+        int chooseReversed(char[]) { return 4; }
+        int chooseReversed(wstring) { return 3; }
+        int chooseReversed(const(char)[]) { return 2; }
+        int chooseReversed(string) { return 1; }
+        int fromRuntimeFirst(string) { return 1; }
+        int fromRuntimeFirst(wstring) { return 2; }
+        int fromLiteralFirst(wstring) { return 2; }
+        int fromLiteralFirst(string) { return 1; }
+        int chooseShared(string) { return 1; }
+        int chooseShared(shared(string)) { return 2; }
+        int chooseSharedReversed(shared(string)) { return 2; }
+        int chooseSharedReversed(string) { return 1; }
+        void show(string type) {
+            printf("%.*s\n", cast(int) type.length, type.ptr);
+        }
+        void main() {
+            show(typeof(joinForward()).mangleof);
+            show(typeof(joinReverse()).mangleof);
+            show(typeof(null ~ sharedValue).mangleof);
+            show(typeof(sharedValue ~ null).mangleof);
+            auto result = joinForward();
+            printf("%.*s\n", cast(int) result.length, result.ptr);
+            printf("%d %d\n", choose(joinForward()),
+                chooseReversed(joinForward()));
+            printf("%d %d\n", choose(joinReverse()),
+                chooseReversed(joinReverse()));
+            printf("%d %d\n", chooseShared(joinForward()),
+                chooseSharedReversed(joinForward()));
+            printf("%d %d\n", fromRuntimeFirst(joinReverse()),
+                fromRuntimeFirst("literal"));
+            printf("%d %d\n", fromLiteralFirst("literal"),
+                fromLiteralFirst(joinReverse()));
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+    assert guest_lines(fused) == guest_lines(native)
+
+
+def test_concatenation_reads_character_array_field_initializers(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        struct First { char[] letters = ['a']; }
+        class Second { char[] letters = ['b']; }
+        immutable First first;
+        auto readFirst(string suffix) { return first.letters ~ suffix; }
+        auto readSecond(Second second, string suffix) {
+            return second.letters ~ suffix;
+        }
+        void main() {
+            assert(readFirst("x") == "ax");
+            assert(readSecond(new Second, "y") == "by");
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
+def test_gshared_const_with_immutable_indirections_keeps_safety(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        import core.stdc.stdio: printf;
+        __gshared const text = "abc";
+        __gshared const(int[]) elements;
+        __gshared int number;
+        auto readText() { return text; }
+        auto readElements() { return elements; }
+        auto readNumber() { return number; }
+        void show(string name) {
+            printf("%.*s\n", cast(int) name.length, name.ptr);
+        }
+        void main() {
+            show(readText.mangleof);
+            show(readElements.mangleof);
+            show(readNumber.mangleof);
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+    assert guest_lines(fused) == guest_lines(native)
+
+
+def test_const_local_aggregates_keep_their_storage(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+
+        struct Point {
+            int x;
+            int y;
+        }
+
+        static immutable letters = ['a', 'b'];
+
+        int length() {
+            immutable(char)[2] start = "ab";
+            return cast(int) (start ~ *&letters).length;
+        }
+
+        int main() {
+            const char[2] chars = "\u00e9";
+            static if (chars[0] != 0xc3)
+                static assert(false);
+            @(chars[0]) int tagged;
+            static assert(__traits(getAttributes, tagged)[0] == 0xc3);
+            const Point point = Point(3, 4);
+            static if (point.x != 3)
+                static assert(false);
+            assert(point.y == 4);
+            assert(&point.x is cast(const(int)*) &point);
+            assert(chars[0] == 0xc3);
+            assert(&chars[0] is chars.ptr);
+            assert(length() == 4);
+            return 0;
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_foreach_hooks_are_virtual_methods(tmp_path: Path, runner: str) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        class Sequence {
+            int opApply(int value) { return value + 1; }
+            int opApplyReverse(int value) { return value - 1; }
+        }
+
+        class OtherSequence : Sequence {
+            override int opApply(int value) { return value + 2; }
+        }
+
+        void main() {
+            Sequence items = new OtherSequence;
+            assert(items.opApply(3) == 5);
+            assert(items.opApplyReverse(3) == 2);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_compound_assignment_calls_member_template(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Counter {
+            int total;
+
+            ref Counter opOpAssign(string op : "~", T)(T delta) {
+                total = total * 10 + delta;
+                return this;
+            }
+
+            int opOpAssign(string op : "+")(int delta) {
+                total += delta;
+                return total + 100;
+            }
+        }
+
+        ref Counter receiver(ref Counter value, ref int order) {
+            order = order * 10 + 1;
+            return value;
+        }
+
+        int argument(ref int order) {
+            order = order * 10 + 2;
+            return 2;
+        }
+
+        void main() {
+            Counter value;
+            int order;
+            (receiver(value, order) ~= argument(order)) ~= 3;
+            assert(order == 12);
+            assert(value.total == 23);
+            assert((value += 2) == 125);
+            assert(value.total == 25);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_index_and_slice_member_calls(tmp_path: Path, runner: str) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Store {
+            int[] values;
+            int dollarReads;
+            int indexReads;
+
+            ref int opIndex(size_t i) {
+                ++indexReads;
+                return values[i];
+            }
+            inout(int)[] opSlice() inout { return values; }
+            int[] opSlice(size_t first, size_t end) {
+                return values[first .. end];
+            }
+            size_t limit() {
+                ++dollarReads;
+                return values.length;
+            }
+            alias opDollar = limit;
+        }
+
+        struct Both {
+            int opIndex() { return 7; }
+            int opSlice() { return 9; }
+        }
+
+        struct SafeSlice {
+            int opIndex() @system { return 7; }
+            int opSlice() @safe { return 9; }
+        }
+
+        @safe int readSafeSlice() {
+            SafeSlice store;
+            return store[];
+        }
+
+        struct SlicePlace {
+            int[] values;
+            ref int[] opSlice() { return values; }
+        }
+
+        ref Store receiver(ref Store value, ref int reads) {
+            ++reads;
+            return value;
+        }
+
+        void main() {
+            Store store;
+            store.values = [3, 4, 5];
+            assert(store[] == [3, 4, 5]);
+            assert(store[1 .. 3] == [4, 5]);
+            store[1] = 6;
+            store[$ - 1] += 2;
+            store[0];
+            assert(store.indexReads == 3);
+            int seen;
+            assert(receiver(store, seen)[$ - 2 .. $] == [6, 7]);
+            assert(seen == 1);
+            assert(store.dollarReads == 2);
+            const copy = store;
+            assert(copy[] == [3, 6, 7]);
+
+            Both both;
+            assert(both[] == 7);
+            assert(readSafeSlice() == 9);
+            SlicePlace place;
+            place.values = [3, 4];
+            place[] = [1, 2, 3];
+            assert(place.values == [1, 2, 3]);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_constructor_preconditions_run_before_construction(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Record {
+            int member = 4;
+            this(int value)
+            in {
+                start: assert(member == 4);
+            }
+            in {
+                assert(value > 0);
+            } body {
+                start: member = value;
+            }
+        }
+
+        class Base {
+            int member = 4;
+            this() { member = 5; }
+        }
+
+        class Derived : Base {
+            this(int value)
+            in {
+                assert(member == 4);
+                assert(value > 0);
+            } do {
+                assert(member == 5);
+                member = value;
+            }
+        }
+
+        void main() {
+            auto record = Record(2);
+            auto derived = new Derived(3);
+            assert(record.member == 2);
+            assert(derived.member == 3);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_failed_block_precondition_stops_function_body(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+
+        void call(int value)
+        in {
+            assert(value > 0, "precondition failed");
+        } do {
+            puts("function body ran");
+        }
+
+        void main() { call(0); }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode != 0, output(result)
+    assert "precondition failed" in output(result)
+    assert "function body ran" not in result.stdout
 
 
 def write(path: Path, text: str = "") -> None:

@@ -387,15 +387,21 @@ public struct FrameStack {
     // frame stack. Used for closure objects, which can outlive the frame
     // that created them while a delegate still refers to them.
     public ubyte* allocate(in size_t size, in uint alignment) {
-        import core.memory: pageSize;
+        import core.memory: GC, pageSize;
 
         if (size == 0)
             return null;
         if (alignment == 0 || alignment > pageSize)
             throw new Exception("frame stack cannot honor this alignment");
 
-        // Captured values can own the only references to other GC objects.
-        auto allocation = new void[](size + alignment - 1);
+        // The garbage collector aligns each block so.
+        enum alignmentOfBlock = 16;
+        const padding =
+            alignment > alignmentOfBlock ? alignment - alignmentOfBlock : 0;
+        // Captured values can own the only references to other GC objects. Not
+        // `new void[]`: a program can see the size of the block, and an array
+        // has more than the bytes that compiled code asks for.
+        auto allocation = GC.calloc(size + padding)[0 .. size + padding];
         _allocations ~= allocation;
         const start = -cast(size_t) allocation.ptr & (alignment - 1);
         return cast(ubyte*) allocation.ptr + start;

@@ -10,11 +10,12 @@ import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable:
-    isDeclaredByName, Type, TypeTable;
+    combined, isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, isFloating, isIntegerOrVoid,
-    IsParts, Node, OperandParts, Qualifiers, SliceParts, Template;
+    IsParts, makesContainerType, Node, OperandParts, Qualifiers, SliceParts,
+    Template;
 import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
@@ -50,6 +51,7 @@ private Meaning anyMeaningOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
@@ -93,7 +95,7 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference, typeid_, new_:
+                addressOf, dereference, super_, new_, typeid_:
             return readMeaning(elaboration, scope_, node);
         case fileName, lineNumber:
             return placeMeaning(elaboration, scope_, item.kind, node);
@@ -103,18 +105,34 @@ private Meaning anyMeaningOf(Lookup)(
         case basicType:
             return Meaning(Type(item.type));
         case qualified: {
-            const child = scope_.firstChild(node);
+            // D applies adjacent qualifiers together before it merges the
+            // type. A named alias already has a type that D merged.
+            // `auto`: the loop combines the qualifiers.
+            auto qualifiers = item.qualifiers;
+            // `auto`: the loop moves it past the qualifiers.
+            auto child = scope_.firstChild(node);
+            while (scope_.node(child).kind == Node.Kind.qualified) {
+                qualifiers = combined(qualifiers, scope_.node(child).qualifiers);
+                child = scope_.firstChild(child);
+            }
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
-            const inner = oneMeaningOf(elaboration, scope_, child);
+            const written = meaningOf(elaboration, scope_, child);
+            // dmd drops the qualifier of a name that is no type.
+            const isNamed = isName(scope_.node(child).kind)
+                && written.isValid && !written.isType && !written.isSequence;
+            if (isNamed)
+                return written;
+            const inner = asOneMeaning(elaboration, scope_, written, child);
             checkTables(scope_, node);
-            if (inner.isType)
-                return Meaning(
-                    elaboration.qualified(inner.type, item.qualifiers),
-                );
+            if (inner.isType) {
+                const type = elaboration.qualified(inner.type, qualifiers);
+                checkDelegateOrder(elaboration, scope_, node, type);
+                return Meaning(type);
+            }
             // dmd accepts some of these, such as `const(void[int]*)`, although
             // it refuses `void[int]*`.
-            if (hasNext(scope_.node(child).kind))
+            if (scope_.node(child).kind.makesContainerType)
                 scope_.notImplemented(
                     node,
                     "a qualifier on a type that is not valid",
@@ -137,8 +155,15 @@ private Meaning anyMeaningOf(Lookup)(
         }
         case functionType:
             return functionTypeAt(elaboration, scope_, node);
-        case typeof_:
-            return typeOf(elaboration, scope_, node);
+        case typeof_: {
+            const meaning = typeOf(elaboration, scope_, node);
+            // dmd looks for the name after such a `typeof` in the declaration
+            // of the type, which has no qualifier (`visitTypeof` in
+            // `typesem.d`).
+            const isUnqualified = item.isInType && meaning.isType
+                && elaboration.kindOf(meaning.type).isDeclaredByName;
+            return isUnqualified ? Meaning(meaning.type.unqualified) : meaning;
+        }
         case dollar:
             return length(elaboration, scope_, node);
         case vector:
@@ -192,12 +217,22 @@ private Meaning anyMeaningOf(Lookup)(
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, fullImport, message,
-                expansion, templateMixin, scopeGuard, tryFinally:
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, expansion, templateMixin, scopeGuard, tryFinally:
             internalFailure("this node is not a type or an expression");
     }
+}
+
+
+// Whether a node of the kind `kind` names something. It can have a qualifier
+// before it, as in `const shared a`.
+package bool isName(in Node.Kind kind) @safe @nogc nothrow pure {
+    with (Node.Kind)
+        return kind == name || kind == slot || kind == lateName
+            || kind == moduleScope || kind == dot || kind == instance
+            || kind == qualified;
 }
 
 
@@ -240,13 +275,6 @@ private Meaning stringMeaning(Lookup)(
     const bits = hasSuffix ? bitsOf(text) | keptTypeBit : bitsOf(text);
     const type = stringTypeOf(elaboration, element);
     return elaboration.ofValue(TypedValue(type, bits));
-}
-
-
-// Whether a node of the kind `kind` can make a type from another type.
-private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
-    return kind == Node.Kind.pointer || kind == Node.Kind.slice
-        || kind == Node.Kind.index;
 }
 
 
@@ -369,8 +397,23 @@ package Nullable!Type typeAt(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
-    if (meaning.isType)
+    return typeOfMeaning(elaboration, scope_, meaning, node);
+}
+
+
+// As above, where `meaning` is what the source at `node` means.
+pragma(inline, true)
+package Nullable!Type typeOfMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Meaning meaning,
+    in NodeIndex node,
+) {
+    if (meaning.isType) {
+        if (elaboration.hasOpaqueEnum)
+            checkValues(elaboration, scope_, node, meaning.type);
         return meaning.type.nullable;
+    }
     if (!meaning.isValue)
         otherMeaningOf(
             elaboration,
@@ -380,6 +423,32 @@ package Nullable!Type typeAt(Lookup)(
             Nullable!Type.init,
         );
     return Nullable!Type.init;
+}
+
+
+// Stops when `type`, which the source at `node` uses for values, is an enum with
+// no members or refers to one. dmd refuses only some of these values.
+private void checkValues(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    Type type,
+) {
+    import snakebite.frontends.rules.enums: isOpaque;
+
+    // `typeAt` stays small without its code.
+    pragma(inline, false);
+
+    // `auto`: the loop goes to the innermost type.
+    auto kind = elaboration.kindOf(type);
+    while (kind == TypeTable.Kind.pointer
+            || kind == TypeTable.Kind.dynamicArray
+            || kind == TypeTable.Kind.staticArray) {
+        type = elaboration.nextOf(type);
+        kind = elaboration.kindOf(type);
+    }
+    if (kind == TypeTable.Kind.enum_ && isOpaque(elaboration, type))
+        scope_.notImplemented(node, "a value of an enum with no members");
 }
 
 
@@ -423,14 +492,14 @@ package void checkOperand(
 
 // Stops when dmd can refuse `type`, which the `[]` or `[a]` at `node` makes,
 // because it reads the text as an expression: it then looks for an operator of
-// the `struct` in it.
+// the type with members in it.
 private void checkBrackets(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
     in NodeIndex node,
 ) {
-    if (scope_.node(node).isInExpression && isOfAggregates(elaboration, type))
+    if (scope_.node(node).isInExpression && isOfMembers(elaboration, type))
         scope_.notImplemented(node, "an array type in an expression");
     // D has no array of functions, but it has one of pointers to them.
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
@@ -438,18 +507,18 @@ private void checkBrackets(Lookup)(
 }
 
 
-// Whether `type` is a `struct` or a `union`, or is made of one without a
+// Whether `type` has members, or is made of a type that has them without a
 // pointer.
-private bool isOfAggregates(Lookup)(
+private bool isOfMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case struct_, union_:
+        case struct_, union_, class_, interface_:
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
-            return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, class_, functionLiteral, function_, parameter,
+            return isOfMembers(elaboration, elaboration.nextOf(type));
+        case basic, pointer, functionLiteral, function_, delegate_, parameter,
                 placeholder:
             return false;
     }
@@ -499,6 +568,7 @@ package Nullable!bool staticCondition(Lookup)(
 // The truth of the `&&` or `||` at `node`, or null when it is not valid.
 // `operandTruth` gives the one of an operand. The operands of a chain, as in
 // `a && b && c`, are read in a loop, as `branchOnLeft` does.
+pragma(inline, true)
 private Nullable!bool logicalTruth(alias operandTruth, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -641,7 +711,7 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.locals[meaning.local].type);
         case variable:
             return Meaning(elaboration.variableAt(meaning.variable).type);
-        case runtime, runtimeOfEnum:
+        case runtime, runtimeSlice, runtimeOfEnum:
             return Meaning(elaboration.runtimeTypeOf(meaning));
         case field: {
             // In a member, a name alone is the field of `this`.
@@ -666,12 +736,14 @@ private Meaning typesOf(Lookup)(
     scope held = elaboration.startHolding;
     foreach (i; 0 .. elaboration.itemsOf(sequence).length) {
         const item = elaboration.itemsOf(sequence)[i];
-        if (!item.isValue && !item.isField)
+        if (item.isLocal)
+            elaboration.hold(Meaning(elaboration.locals[item.local].type));
+        else if (item.isValue)
+            elaboration.hold(Meaning(elaboration.valueOf(item).type));
+        else if (item.isField)
+            elaboration.hold(Meaning(typeOfField(elaboration, item)));
+        else
             scope_.notImplemented(node, "the types of a sequence");
-        const type = item.isValue
-            ? elaboration.valueOf(item).type
-            : typeOfField(elaboration, item);
-        elaboration.hold(Meaning(type));
     }
     return elaboration.ofSequence(elaboration.heldFrom(held.first));
 }
@@ -837,7 +909,8 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray, class_:
+        case pointer, delegate_, dynamicArray, staticArray, associativeArray,
+                class_, interface_:
             return true;
         case functionLiteral, function_, parameter, placeholder:
             return false;
@@ -970,7 +1043,7 @@ private bool canBeDereferenced(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic == BasicType.null_;
-        case dynamicArray, staticArray, associativeArray:
+        case delegate_, dynamicArray, staticArray, associativeArray:
             return false;
         case enum_:
             return canBeDereferenced(elaboration, elaboration.nextOf(type));
@@ -978,7 +1051,7 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, class_, functionLiteral, function_, parameter,
+        case pointer, class_, interface_, functionLiteral, function_, parameter,
                 placeholder:
             return true;
     }

@@ -11,6 +11,7 @@ import snakebite.ffi.symbol: Resolver;
 import snakebite.image.dependency: DependencyImage;
 import snakebite.native.address: DatumRef, Target;
 import snakebite.native.staticstore: startOf;
+import std.array: Appender;
 import std.sumtype: match;
 import std.typecons: Flag, No, Yes;
 
@@ -26,6 +27,68 @@ public struct CallPlanStore {
     // owner must outlive this.
     public this(const(DependencyImage)* image) {
         resolver = Resolver(image);
+    }
+
+    // A word of the program that refers to the name `target`.
+    private struct NamedWord {
+        size_t* place;
+        Target target;
+    }
+
+    // Whether the program gets its dependency image after the compile
+    // (`expectImage`).
+    private bool _expectsImage;
+    // The words that `useImage` writes again. The relocations of the program
+    // cannot say them: the code of a function drops its relocations when it is
+    // ready to run (`Program.complete`), because the compiler writes the ones
+    // of the next function in the same memory, and a word of the data of a type
+    // has none.
+    private Appender!(NamedWord[]) _namedWords;
+
+    // The program gets a dependency image when it is compiled (`useImage`).
+    // Until then, a symbol has the address that the process gives, which the
+    // compile can need for code that runs while the program compiles.
+    public void expectImage() @safe @nogc nothrow pure {
+        _expectsImage = true;
+    }
+
+    // `image` is the dependency image that symbols resolve in, or null, for a
+    // program that expects one and did not run yet. The image goes before the
+    // process, so each symbol is looked up again. As with the image of the
+    // constructor, the owner must outlive this.
+    public void useImage(const(DependencyImage)* image) {
+        import core.atomic: atomicLoad, atomicStore;
+
+        resolver = Resolver(image);
+        _expectsImage = false;
+        names.forgetAddresses;
+        // `auto`: the loop changes it. Without `shared`: a plan in the list is
+        // changed by no other thread before the program runs.
+        for (auto entry = cast(PlanEntry*) atomicLoad(_plans);
+                entry !is null; entry = entry.next) {
+            if (entry.pending.name is null)
+                continue;
+            entry.plan.pending = &entry.pending;
+            entry.plan.bindAddress(null);
+        }
+        shared(PlanEntry)* none;
+        atomicStore(_boundPlans, none);
+        bindNewPlans;
+        foreach (word; _namedWords[])
+            putWord(word.place, word.target);
+        _namedWords = typeof(_namedWords).init;
+    }
+
+    // Writes the word that refers to `target` at `place`, which stays until
+    // the program has its dependency image.
+    public void putWord(size_t* place, in Target target) {
+        if (!isNamed(target)) {
+            *place = target.address;
+            return;
+        }
+        *place = wordOfName(target);
+        if (_expectsImage)
+            _namedWords ~= NamedWord(place, target);
     }
 
     // The resolver of the symbols that the call plans bind to.
@@ -153,18 +216,14 @@ public struct CallPlanStore {
             return cast(T) addressOf(name);
     }
 
-    // The word that refers to `target` in a program made ready to run. Only
-    // a target of another object can be a name.
-    public size_t wordOf(in Target target) {
-        return isNamed(target) ? wordOfName(target) : target.address;
-    }
-
     // The word that refers to `target`, which is a name (`isNamed`), in a
     // program made ready to run: the address of its symbol, or the table or
     // the record of an interface of the class information that it names. A
     // symbol that no object defines is no error here: the word is an address
     // where a use of the symbol fails (`absentReferenceOf`), as a call of the
-    // symbol fails only when it runs (`bound`).
+    // symbol fails only when it runs (`bound`). Before the program has its
+    // dependency image, the word of such a symbol is not an address to use: it
+    // is another one than null and than that of each other symbol.
     public size_t wordOfName(in Target target) {
         import snakebite.failure.report: SnakebiteException;
         import snakebite.native.address: interfaceWordOf;
@@ -172,7 +231,9 @@ public struct CallPlanStore {
         auto name = cast(Name*) target.address;
         const address = addressIfPresent(name);
         if (address is null)
-            return cast(size_t) absentReferenceOf(name);
+            return _expectsImage
+                ? cast(size_t) name
+                : cast(size_t) absentReferenceOf(name);
         if (target.kind == Target.Kind.hostSymbol)
             return cast(size_t) address;
         const info = cast(const(TypeInfo_Class)) address;

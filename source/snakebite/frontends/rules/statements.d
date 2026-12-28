@@ -10,7 +10,7 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.discards: discarded, Use;
 import snakebite.frontends.rules.elaboration: Local, Scope;
 import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-import snakebite.frontends.rules.expressions: converted, expression;
+import snakebite.frontends.rules.expressions: expression;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.foreachloops: foreachStatement;
 import snakebite.frontends.rules.lifetimes:
@@ -27,7 +27,7 @@ import snakebite.frontends.rules.unwinding:
     dropLast, ElementNames, endProtection, Exit, goOn, IsEnding, OpenGuard,
     throwingOfWayOut, withNamesOf,
     writeCatch, writeCleanup;
-import snakebite.frontends.rules.value: Owner, Truth, Value;
+import snakebite.frontends.rules.value: Truth, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     AssertParts, BasicType, Children, DoParts, DotParts, ForeachParts,
@@ -420,8 +420,9 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             );
             return Flow.of(falling);
         }
-        case alias_, enumConstant, enumType, importedName, message, template_,
-                 aggregate, staticVariable, staticAssert, aliasAssign:
+        case alias_, enumConstant, enumType, importedName, attribute, message,
+                template_, aggregate, staticVariable, staticAssert,
+                aliasAssign:
             // The block of a mixin of a template has an order in a function
             // too.
             if (reading.elaboration.isInnermost(reading.source.instance))
@@ -471,6 +472,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             }
             returnStatement(reading, node);
             reading.fieldsSet.addReturn;
+            reading.hasReturn = true;
             enum leaving = Exits(returns: true);
             // `auto`: what the statement returns can throw.
             auto flow = Flow.of(leaving);
@@ -499,17 +501,19 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateRecord, functionLiteral, foreachForm, variableRecord,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
-                parameterType, typeof_, vector, is_, traits, typeid_, fileName,
-                lineNumber, new_, namedArgument, enumMember, successor, field,
-                templateParameter, lateName, mixedPart:
+                parameterType, typeof_, vector, is_, traits, namedArgument,
+                enumMember, bases, super_, new_, typeid_, successor, field,
+                templateParameter, lateName, mixedPart, fileName, lineNumber:
             internalFailure(text(kind, notStatement));
     }
 }
 
 
-// Whether D permits a `return` here. dmd prints a message for one in a guard
-// for a failure, and goes on.
+// D forbids a `return` from a contract. dmd prints a message for one in a
+// guard for a failure, and goes on.
 private bool canReturn(Reading)(ref Reading reading) {
+    if (reading.isOfPrecondition)
+        return false;
     if (!reading.hasUnwinding)
         return true;
     return !reading.unwinding.isInCleanup;
@@ -896,7 +900,13 @@ private Flow staticForeachStatement(Reading)(
     // `auto`: the elements change it.
     auto result = Flow.of(falling);
     size_t numDone;
+    const element = variablesOfStatic(source, node).element;
     const isValid = eachOfStatic(*reading.elaboration, source, node, {
+        checkLifetime(
+            reading,
+            reading.elaboration.meaningIn(source, element),
+            node,
+        );
         if (numDone == 1) {
             checkVisibleNames(reading, body_);
             checkNames(reading, body_);
@@ -923,6 +933,25 @@ private Flow staticForeachStatement(Reading)(
 }
 
 
+// Stops at `element`, one of a loop at `node` that the compiler runs, when it is
+// a value whose copy or end runs code: dmd makes a variable for it.
+private void checkLifetime(Reading)(
+    ref Reading reading,
+    in Meaning element,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: hasLifetime;
+
+    const runsCode = element.isValue
+        && hasLifetime(reading, reading.elaboration.valueOf(element).type);
+    if (runsCode)
+        reading.notImplemented(
+            node,
+            "an element of a loop whose copy or end runs code",
+        );
+}
+
+
 // The body `body_` of a loop that the compiler runs, for one element, as `read`
 // reads it. The bodies before it have the flow `before`.
 private Flow bodyOfElement(alias read, Reading)(
@@ -946,7 +975,7 @@ private Flow bodyOfElement(alias read, Reading)(
 
 
 // `foreach (a; sequence)` or `foreach (index, a; sequence)`: the body for each
-// element, with the variables as other names of it and of the index.
+// element. The index is a constant.
 package Flow overSequence(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -955,17 +984,18 @@ package Flow overSequence(Reading)(
 ) {
     import snakebite.frontends.rules.jumps:
         endTarget, resolveContinues, startTarget, Target;
+    import snakebite.frontends.rules.foreachloops: declareItem;
     import snakebite.frontends.rules.loops: CompiledVariables, eachItem;
 
     const source = reading.source;
     const form = reading.node(parts.form);
     const hasIndex = form.foreachUse.hasIndex;
-    checkPlain(reading, parts.variable);
     if (hasIndex)
-        checkPlain(reading, parts.second);
+        checkPlain(reading, parts.variable);
     const slot = reading.node(parts.variable).memberSlot;
+    const element = hasIndex ? parts.second : parts.variable;
     const variables = CompiledVariables(
-        element: hasIndex ? reading.node(parts.second).memberSlot : slot,
+        element: reading.node(element).memberSlot,
         index: hasIndex ? slot : MemberSlot.init,
         isReverse: form.foreachUse.isReverse,
         slotsEnd: form.slotsEnd,
@@ -991,8 +1021,23 @@ package Flow overSequence(Reading)(
                     source,
                     (in MemberSlot slot) => false,
                 );
+            const item =
+                reading.elaboration.meaningIn(source, variables.element);
+            checkLifetime(reading, item, element);
+            Flow withVariable(ref Reading reading, in NodeIndex body_) {
+                const firstLive = reading.numLives;
+                const start = reading.mark;
+                declareItem(reading, element, item);
+                // `auto`: the statements and the end of the variable change it.
+                auto flow = flowSince(reading, start);
+                flow.follow(statement(reading, body_));
+                if (!reading.isInvalid)
+                    flow.endScope(reading, firstLive);
+                return flow;
+            }
             // `auto`: the end of the iteration changes it.
-            auto flow = bodyOfElement!statement(reading, parts.body_, result);
+            auto flow =
+                bodyOfElement!withVariable(reading, parts.body_, result);
             if (reading.isInvalid)
                 return false;
             const exits = flow.assumed;
@@ -1064,14 +1109,14 @@ private bool isMixinOf(
 }
 
 
-// Stops unless the variable at `node`, of a loop over a sequence, is only a
-// name in the text.
+// Stops unless the index at `node` of a loop over a sequence is only a name in
+// the text.
 private void checkPlain(Reading)(ref Reading reading, in NodeIndex node) {
     const type = reading.parts!ParameterParts(node).type;
     if (!reading.isAbsent(type) || reading.node(node).passedAs.isRef)
         reading.notImplemented(
             node,
-            "a variable of a `foreach` over a sequence that is more than a "
+            "an index of a `foreach` over a sequence that is more than a "
                 ~ "name",
         );
 }
@@ -1197,8 +1242,8 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 for_, foreach_, switch_, finalSwitch, case_, caseRange,
                 default_, label, return_, break_, continue_, breakTo,
                 continueTo, goto_, gotoCase, gotoDefault, assert_, staticAssert,
-                importedName, fullImport, message, with_, missing, scopeGuard,
-                tryFinally:
+                importedName, attribute, fullImport, message, with_, missing,
+                scopeGuard, tryFinally:
             return Visible.no;
         case basicType, name, parameter, integer, boolean, absent, comma,
                 assign, conditional, andAnd, orOr, binary, unary, not,
@@ -1207,9 +1252,10 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
                 templateRecord, functionLiteral, foreachForm, variableRecord,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,
-                parameterType, typeof_, vector, is_, traits, enumMember,
-                successor, field, templateParameter, aliasAssign, namedArgument,
-                lateName, mixedPart, typeid_, fileName, lineNumber, new_:
+                parameterType, typeof_, vector, is_, traits, enumMember, bases,
+                super_, new_, typeid_, successor, field, templateParameter,
+                aliasAssign, namedArgument, lateName, mixedPart, fileName,
+                lineNumber:
             internalFailure(text(source.node(node).kind, notStatement));
     }
 }
@@ -1223,6 +1269,8 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.rules.variables: lengthOfLocal;
 
     const start = reading.mark;
     const startOfCode = reading.position;
@@ -1326,20 +1374,21 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isRenewed)
         reading.guardRenewed(startOfCode, place, reading.factsOf(type).size);
     // `auto`: it can get a value.
-    auto declared = Local(type, place, /*isRef*/ false);
+    auto declared = Local(type, place);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);
-    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
-    if (value.isNumber && (type.qualifiers & fixed)
-            && item.kind != Node.Kind.uninitialized) {
+    declared.node = node;
+    if (type.isFixed && item.kind != Node.Kind.uninitialized) {
         if (value.isInteger)
             declared.range = value.range;
         if (value.isConstant)
             declared.constant = value.constant;
-        else {
+        else if (!isInitial) {
             declared.initializer = parts.initializer;
             declared.instance = reading.source.instance;
         }
     }
+    if (value.isText && !isInitial && type.isFixed)
+        declared.range = lengthOfLocal(reading, value);
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;
     reading.addVariable(/*canCaseSkip*/ !hasValue);
@@ -1409,7 +1458,7 @@ private Value bracedValue(Reading)(
         reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
     checkArraysIn(reading, node, type);
     // dmd gives a value in the braces to a constructor of the field.
-    foreach (index; demandFields(*reading.elaboration, type).indices) {
+    foreach (index; demandFields(*reading.elaboration, type).declared) {
         const field = reading.elaboration.field(index).type;
         const inner = innermost(reading.elaboration.types, field);
         const hasConstructor = reading.elaboration.kindOf(inner).isAggregate
@@ -1536,6 +1585,7 @@ private Flow expressionStatement(Reading)(
     endExpression(reading, reading.firstTemporary, node);
     if (!result.value.type.isAny(BasicType.noreturn_))
         return flowSince(reading, start);
+    reading.fieldsSet.addHalt;
     // `auto`: the call can throw.
     auto flow = Flow.of(ending);
     if (reading.hasThrowSince(start))
@@ -1545,18 +1595,26 @@ private Flow expressionStatement(Reading)(
 
 
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.conditions: conditionAt;
-    import snakebite.frontends.rules.value: Assignment;
     import snakebite.failure.assertion: messageOf;
+    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.pointers: makeCondition;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+    import snakebite.frontends.rules.value: isSeen;
     import snakebite.language.call.druntimehook: defaultAssertMessage;
 
     const parts = reading.parts!AssertParts(node);
     const start = reading.mark;
     beginExpression(reading);
-    const value = conditionAt(reading, parts.condition);
+    // `auto`: it becomes a condition.
+    auto value = anyOperand(reading, parts.condition);
+    // D also checks the invariant of an object.
+    if (reading.elaboration.kindOf(value.type).isClassOrInterface)
+        reading.notImplemented(node, "an `assert` of an object");
+    makeCondition(reading, value, parts.condition);
+    reading.settle(value);
     if (reading.isInvalid)
         return Flow.init;
-    if (value.assignment != Assignment.none)
+    if (value.assignment.isSeen)
         reading.notImplemented(node, "an `assert` of an assignment");
     const message = reading.isAbsent(parts.message)
         ? defaultAssertMessage(isInUnittest(reading))

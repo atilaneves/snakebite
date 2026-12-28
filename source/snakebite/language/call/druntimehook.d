@@ -4,7 +4,9 @@ module snakebite.language.call.druntimehook;
 private:
 
 
+import object: TypeInfo_Class;
 import snakebite.ffi.argumentplan: Register;
+import snakebite.native.address: Address;
 
 
 // A druntime hook either backend calls directly by linker symbol, with
@@ -51,10 +53,30 @@ public enum ObjectMember {
     _d_newarrayT,
     _d_newarrayU,
     _d_newarraymTX,
+    _d_newclassT,
     _d_newitemT,
     TypeInfo,
+    TypeInfo_Array,
+    TypeInfo_AssociativeArray,
+    TypeInfo_Class,
+    TypeInfo_Const,
+    TypeInfo_Enum,
+    TypeInfo_Function,
+    TypeInfo_Delegate,
+    TypeInfo_Inout,
+    TypeInfo_Interface,
+    TypeInfo_Invariant,
+    TypeInfo_Pointer,
+    TypeInfo_Shared,
+    TypeInfo_StaticArray,
+    TypeInfo_Struct,
     Object,
 }
+
+
+// The packages and the name of the module of druntime whose types have a meaning
+// for the compiler as attributes, such as `@standalone`.
+public immutable string[] moduleOfAttributes = ["core", "attribute"];
 
 
 // The hook that makes a new array, whose elements start with zero bytes only
@@ -119,8 +141,8 @@ private immutable Register[2] _fileLineRegisters = [
 ];
 
 // `_d_invariant(Object)`, `_d_callfinalizer(void*)` and
-// `_d_callinterfacefinalizer(void*)` all take one
-// pointer-sized argument and return nothing.
+// `_d_callinterfacefinalizer(void*)` all take one pointer-sized argument and
+// return nothing.
 private immutable Register[1] _pointerOnlyRegisters = [
     Register(Register.Kind.pointer, size_t.sizeof),
 ];
@@ -303,3 +325,120 @@ public const(imported!"snakebite.ffi.callplan".CallPlan)* planOf(
         spec.name, spec.parameterRegisters, spec.returnRegister,
         spec.secondReturnRegister);
 }
+
+
+// What the flags of the class information of a class or an interface say of it,
+// as the frontend that compiles it knows it.
+public struct ClassFacts {
+    public bool isInterface;
+    public bool isCom;
+    public bool isCpp;
+    // Whether it has a constructor, its own or one that D makes.
+    public bool hasConstructor;
+    public bool isAbstract;
+    // Whether the end of an object runs a function, of the class or of a base.
+    public bool hasDestructor;
+    // Whether an object has a field that can refer to memory.
+    public bool hasPointers;
+}
+
+
+// The flags of such class information, as `glue/toobj.d` of dmd gives them: the
+// ones of a class and of an interface differ.
+public TypeInfo_Class.ClassFlags flagsOf(in ClassFacts facts)
+    @safe @nogc nothrow pure
+{
+    alias Flags = TypeInfo_Class.ClassFlags;
+
+    with (Flags) {
+        // Not `auto`: a sum of flags is no member of the enum.
+        uint flags = hasOffTi | hasTypeInfo | hasNameSig;
+        if (facts.isCom)
+            flags |= isCOMclass;
+        if (facts.hasDestructor)
+            flags |= hasDtor;
+        if (facts.isInterface)
+            return cast(Flags) flags;
+        flags |= hasGetMembers;
+        if (facts.isCpp)
+            flags |= isCPPclass;
+        if (facts.hasConstructor)
+            flags |= hasCtor;
+        if (facts.isAbstract)
+            flags |= isAbstract;
+        if (!facts.hasPointers)
+            flags |= noPointers;
+        return cast(Flags) flags;
+    }
+}
+
+
+// What a class of the program says in its class information.
+public struct ClassContent {
+    public ClassFacts facts;
+    public string name;
+    // How many classes there are from `Object` to it.
+    public size_t depth;
+    // See `collectorDataOf`.
+    public const(void)* collectorData;
+    // The class information of the base class.
+    public Address base;
+    public ubyte[] initialImage;
+    public void*[] virtualTable;
+    // The functions, or none.
+    public Address defaultConstructor;
+    public Address destructor;
+}
+
+
+// Where class information has the slice of the initial image of an object.
+public enum size_t initialImageOffset = TypeInfo_Class.m_init.offsetof;
+
+
+// Gives `info`, new class information that `data` made, its content:
+// `ClassInfoToDt` in `glue/toobj.d` of dmd. The layout is the one of the
+// druntime in this process: the functions that read the information, such as
+// the ones that cast or destroy an object, are the compiled ones of that
+// druntime. `data` is as in `snakebite.language.statics.typedata`.
+public void writeClassInfo(Data)(
+    ref Data data,
+    TypeInfo_Class info,
+    ClassContent content,
+) {
+    import snakebite.language.statics.namesignature: signatureOfName;
+
+    info.m_flags = flagsOf(content.facts);
+    info.name = content.name;
+    info.nameSig = signatureOfName(content.name);
+    info.depth = cast(ushort) content.depth;
+    info.m_RTInfo = cast(immutable(void)*) content.collectorData;
+    data.storeReference(&info.base, content.base);
+    info.m_init = cast(byte[]) content.initialImage;
+    info.vtbl = content.virtualTable;
+    data.storeReference(
+        &info.defaultConstructor,
+        content.defaultConstructor,
+    );
+    data.storeReference(&info.destructor, content.destructor);
+}
+
+
+// What a precise garbage collector gets for a type (`RTInfo` in `object`),
+// from the value of `__traits(getPointerBitmap)` for the type: the size of a
+// value, and a bit for each word that can refer to memory. Null when no word
+// can.
+public const(size_t)[] collectorDataOf(
+    return scope const(size_t)[] pointerBitmap,
+) @safe @nogc nothrow pure {
+    import std.algorithm.searching: any;
+
+    return pointerBitmap[1 .. $].any ? pointerBitmap : null;
+}
+
+
+// The declarations of the module `object` that a compiler asks for by name.
+// The classes besides `ObjectMember.Object` whose linker symbols have no name
+// of a module in them: dmd keeps these names for itself. The first one starts
+// a name in each module, and the other one is in the module `object`.
+public enum typeInfoName = "TypeInfo";
+public enum exceptionName = "Exception";

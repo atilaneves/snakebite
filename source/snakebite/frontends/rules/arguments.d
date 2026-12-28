@@ -90,8 +90,8 @@ package Nullable!Match deducedMatch(Lookup)(
 
 
 // What the default argument of the parameter at `node` means. For an `alias`
-// parameter, dmd takes the declaration of an enum, a struct or a union and not
-// the type, so the qualifiers of the type are not there
+// parameter, dmd takes the declaration of an enum, a struct, a union or a class
+// and not the type, so the qualifiers of the type are not there
 // (`aliasParameterSemantic` in `templatesem.d`).
 package Meaning defaultMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -537,7 +537,8 @@ private Match aliasMatchOf(Lookup)(
         case placeholder:
             return Match.none;
         case basic, pointer, dynamicArray, staticArray, associativeArray,
-                struct_, union_, class_, functionLiteral, function_, parameter:
+                struct_, union_, class_, interface_, functionLiteral, function_,
+                delegate_, parameter:
             return Match.converts;
     }
 }
