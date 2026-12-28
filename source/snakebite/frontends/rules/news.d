@@ -72,7 +72,7 @@ package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
             reading.notImplemented(node, "a new associative array");
         case staticArray, function_, interface_:
             return reading.invalid;
-        case functionLiteral, parameter, placeholder:
+        case functionLiteral, delegate_, parameter, placeholder:
             reading.notImplemented(node, "a `new` of this type");
     }
 }

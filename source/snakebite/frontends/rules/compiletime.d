@@ -50,6 +50,7 @@ private Meaning anyMeaningOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
@@ -108,10 +109,11 @@ private Meaning anyMeaningOf(Lookup)(
             // makes the time for the inner one twice as long.
             const inner = oneMeaningOf(elaboration, scope_, child);
             checkTables(scope_, node);
-            if (inner.isType)
-                return Meaning(
-                    elaboration.qualified(inner.type, item.qualifiers),
-                );
+            if (inner.isType) {
+                const type = elaboration.qualified(inner.type, item.qualifiers);
+                checkDelegateOrder(elaboration, scope_, node, type);
+                return Meaning(type);
+            }
             // dmd accepts some of these, such as `const(void[int]*)`, although
             // it refuses `void[int]*`.
             if (hasNext(scope_.node(child).kind))
@@ -369,6 +371,17 @@ package Nullable!Type typeAt(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = meaningOf(elaboration, scope_, node);
+    return typeOfMeaning(elaboration, scope_, node, meaning);
+}
+
+
+// As `typeAt`, when the caller already read the node to find its meaning.
+package Nullable!Type typeOfMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
     if (meaning.isType)
         return meaning.type.nullable;
     if (!meaning.isValue)
@@ -449,7 +462,8 @@ private bool isOfMembers(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfMembers(elaboration, elaboration.nextOf(type));
-        case basic, pointer, functionLiteral, function_, parameter, placeholder:
+        case basic, pointer, functionLiteral, function_, delegate_, parameter,
+                placeholder:
             return false;
     }
 }
@@ -837,8 +851,8 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray, class_,
-                interface_:
+        case pointer, delegate_, dynamicArray, staticArray, associativeArray,
+                class_, interface_:
             return true;
         case functionLiteral, function_, parameter, placeholder:
             return false;
@@ -971,7 +985,7 @@ private bool canBeDereferenced(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic == BasicType.null_;
-        case dynamicArray, staticArray, associativeArray:
+        case delegate_, dynamicArray, staticArray, associativeArray:
             return false;
         case enum_:
             return canBeDereferenced(elaboration, elaboration.nextOf(type));

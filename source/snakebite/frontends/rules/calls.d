@@ -25,7 +25,7 @@ import snakebite.frontends.rules.value: Access, EnumTarget, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, Node, Qualifiers, Safety;
+    BasicType, isFloating, Node, Qualifiers, Safety, Template;
 import snakebite.language.call.druntimehook: ObjectMember;
 import std.typecons: nullable, Nullable;
 
@@ -456,8 +456,13 @@ private void checkParts(Reading)(
     // `auto`: the loop changes it.
     auto isKnown = result.isAny(BasicType.void_)
         || elaboration.isOfFunctions(result);
+    const use = elaboration.useOf(type);
+    isKnown = isKnown && !use.isRef
+        && use.extraArguments == Template.ExtraArguments.none;
     foreach (parameter; elaboration.parameterTypes(type))
-        isKnown = isKnown && elaboration.isOfFunctions(parameter.type);
+        isKnown = isKnown && !parameter.passing.storage.isLazy
+            && !parameter.passing.storage.isReturn
+            && elaboration.isOfFunctions(parameter.type);
     if (!isKnown)
         reading.notImplemented(
             node,
@@ -2169,7 +2174,7 @@ private bool hasNext(
         case pointer, dynamicArray, staticArray, associativeArray:
             return true;
         case basic, enum_, struct_, union_, class_, interface_, functionLiteral,
-                function_, parameter, placeholder:
+                function_, delegate_, parameter, placeholder:
             return false;
     }
 }

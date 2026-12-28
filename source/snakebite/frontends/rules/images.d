@@ -73,6 +73,12 @@ private void copyImage(Lookup)(
                 bytes,
                 image,
             );
+        case delegate_:
+            import std.algorithm.searching: any;
+
+            if (bytes.any!(each => each != 0))
+                scope_.notImplemented(node, "a delegate in this initializer");
+            return;
         case pointer, associativeArray, class_, interface_:
             if (loadUnsigned(bytes.ptr, size_t.sizeof) != 0)
                 scope_.notImplemented(
@@ -315,7 +321,7 @@ private TypedValue ofImage(Lookup)(
             const word = loadUnsigned(image.ptr, image.length);
             return TypedValue(type, word.normalised(type.basic));
         }
-        case pointer, associativeArray, class_, interface_:
+        case pointer, delegate_, associativeArray, class_, interface_:
             return TypedValue(type);
         case dynamicArray: {
             const word =
@@ -473,8 +479,9 @@ private void eachPart(Lookup, Visit)(
     const values = elaboration.valuesOf(type);
     const kind = elaboration.kindOf(values);
     final switch (kind) with (TypeTable.Kind) {
-        case basic, pointer, associativeArray, enum_, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+        case basic, pointer, delegate_, associativeArray, enum_, class_,
+                interface_, functionLiteral, function_, parameter,
+                placeholder:
             return;
         case dynamicArray:
             return visit(values, start);

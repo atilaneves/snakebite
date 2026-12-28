@@ -11,7 +11,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FunctionAttributes, FunctionTypeUse, Node, ParameterStorage,
-    PassedAs, Passing, passingOf, Qualifiers, Safety, Template, Visibility;
+    PassedAs, Passing, Qualifiers, Safety, Template, Visibility;
 import snakebite.frontends.syntax.skimmer: visibilityOf;
 import snakebite.frontends.syntax.templates:
     addTemplate, constraint, finish, newSlot, templateBlock,
@@ -1386,9 +1386,11 @@ private void typeOfParameter(
 }
 
 
-// The `function (int, ref long) pure` after the type of the result, whose nodes
-// start at `first`. The type is a pointer to a function.
+// The `function (int, ref long) pure` or the `delegate () const` after the type
+// of the result, whose nodes start at `first`. The type is a pointer to a
+// function, or a delegate.
 package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
+    const isDelegate = parser.token == Keyword.delegate_;
     parser.advance;
     const known = parser.typeAttributes;
     // D gives them to a type of a function in this declaration too.
@@ -1396,12 +1398,19 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
         parser.missing("the type of a function in this declaration");
     const outer = known.get(FunctionAttributes.init);
     const FunctionAttributes ofParts = { linkage: outer.linkage };
+    // They are those of the outermost type of a function only.
+    if (outer != ofParts && hasFunctionType(parser, first))
+        parser.missing("the type of a function that returns one, in this place");
+    // `auto`: it gets the `...`.
+    auto extra = Template.ExtraArguments.none;
     parser.expect(Token.Kind.parenOpen);
     {
         const outerOfType = parser.typeAttributes
             .setUntilEnd(Nullable!FunctionAttributes(ofParts));
         while (parser.token != Token.Kind.parenClose && !parser.isInvalid) {
-            parameterOfType(parser);
+            extra = parameterOfType(parser);
+            if (extra != Template.ExtraArguments.none)
+                break;
             if (parser.token != Token.Kind.parenClose)
                 parser.expect(Token.Kind.comma);
         }
@@ -1410,23 +1419,47 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
 
     FunctionAttributes own;
     SeenKeywords seen;
-    readAttributes(parser, own, seen, Place.after);
+    readAttributes(parser, own, seen, Place.afterMember);
+    if (parser.isInvalid)
+        return;
+    // D: "attributes are only valid for non-static member functions".
+    if (!isDelegate && (own.qualifiers != Qualifiers.none || own.isReturn))
+        return parser.fail;
     const all = own.within(outer);
-    const isOther = all.isRef || all.isAuto || all.isProperty || all.isLive
+    const isOther = all.isAuto || all.isProperty || all.isLive
         || all.isScope || all.isReturn || all.isDisabled;
     if (isOther || !hasKnownCall(all.linkage))
         parser.missing("a type of a function with this attribute");
-    const use = FunctionTypeUse.of(
-        all.linkage,
-        all.safety,
-        all.isPure,
-        all.isNothrow,
-        all.isNogc,
-    );
-    parser.wrap(first, Node.ofFunctionType(use));
-    parser.wrap(first, Node.Kind.pointer);
+    const FunctionTypeUse use = {
+        linkage: all.linkage,
+        safety: all.safety,
+        isPure: all.isPure,
+        isNothrow: all.isNothrow,
+        isNogc: all.isNogc,
+        extraArguments: extra,
+        qualifiers: own.qualifiers,
+    };
+    parser.wrap(first, Node.ofFunctionType(use, isDelegate));
+    if (!isDelegate)
+        parser.wrap(first, Node.Kind.pointer);
     if (parser.token == Token.Kind.dot)
         parser.missing("a property of the type of a function");
+}
+
+
+// Whether the nodes from `first` on have the type of a function in them.
+private bool hasFunctionType(ref Parser parser, in NodeIndex first) @safe {
+    foreach (index; first.value .. parser.nextNode.value)
+        if (parser.node(NodeIndex(index)).kind == Node.Kind.functionType)
+            return true;
+    return false;
+}
+
+
+// Whether `token`, which is after a type, makes it the type of the result of a
+// function.
+package bool startsFunctionType(in Token token) @safe @nogc nothrow pure {
+    return token == Keyword.function_ || token == Keyword.delegate_;
 }
 
 
@@ -1444,31 +1477,40 @@ private bool hasKnownCall(
 }
 
 
-// One parameter of a type of a function. Nothing can use its name.
-private void parameterOfType(ref Parser parser) @safe {
-    if (parser.token == Token.Kind.ellipsis)
-        parser.missing("a type of a variadic function");
+// One parameter of a type of a function, or its `...`. Nothing can use the name
+// of the parameter. Returns what a `...` there says.
+private Template.ExtraArguments parameterOfType(ref Parser parser) @safe {
+    const isPlain = parser.token == Token.Kind.ellipsis;
+    if (acceptUntyped(parser)) {
+        if (!isPlain)
+            parser.missing("an attribute of the `...` in the type of a function");
+        return Template.ExtraArguments.untyped;
+    }
     PassedAs passedAs;
     ParameterStorage storage;
-    const parameter =
-        parser.open(Node.ofParameterType(Passing.byValue));
+    const parameter = parser.open(Node.ofParameterType(Passing.init));
     typeOfParameter(parser, passedAs, storage, /*canBeName*/ false);
-    if (passedAs.isAuto)
-        return parser.fail;
-    if (storage.isLazy || storage.isScope || storage.isReturn)
-        parser.missing("a type of a function with this parameter");
+    if (passedAs.isAuto) {
+        parser.fail;
+        return Template.ExtraArguments.none;
+    }
     if (parser.token.isName)
         parser.advance;
     if (parser.token == Token.Kind.assign)
         parser.missing("a default argument in the type of a function");
-    if (parser.token == Token.Kind.ellipsis)
-        parser.missing("a type of a variadic function");
+    const isTyped = parser.accept(Token.Kind.ellipsis);
+    // D: "variadic argument cannot be `out` or `ref`".
+    if (isTyped && passedAs.isRef)
+        parser.fail;
     if (parser.isInvalid)
-        return;
+        return Template.ExtraArguments.none;
     // The end comes after this.
-    const passing = passingOf(passedAs, storage);
+    const passing = Passing.of(passedAs.isRef, storage);
     parser.setNode(parameter, Node.ofParameterType(passing));
     parser.close(parameter);
+    return isTyped
+        ? Template.ExtraArguments.typed
+        : Template.ExtraArguments.none;
 }
 
 

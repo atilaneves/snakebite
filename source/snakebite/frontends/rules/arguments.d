@@ -538,7 +538,7 @@ private Match aliasMatchOf(Lookup)(
             return Match.none;
         case basic, pointer, dynamicArray, staticArray, associativeArray,
                 struct_, union_, class_, interface_, functionLiteral, function_,
-                parameter:
+                delegate_, parameter:
             return Match.converts;
     }
 }

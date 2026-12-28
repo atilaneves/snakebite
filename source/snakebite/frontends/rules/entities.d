@@ -1612,8 +1612,8 @@ private Value holderOf(Reading)(
             return memberIn(reading, next, name, node) == Meaning.unset
                 ? value
                 : behind(reading, value, node);
-        case associativeArray, enum_, functionLiteral, function_, parameter,
-                placeholder:
+        case associativeArray, enum_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             reading.notImplemented(node, "a member behind a pointer");
     }
 }
@@ -1928,7 +1928,8 @@ private bool isArray(Reading)(
             with (TypeTable.Kind) {
         case dynamicArray, staticArray:
             return true;
-        case basic, functionLiteral, function_, parameter, placeholder:
+        case basic, functionLiteral, function_, delegate_, parameter,
+                placeholder:
             return false;
         case pointer, associativeArray, enum_, struct_, union_, class_,
                 interface_:

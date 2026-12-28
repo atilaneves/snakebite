@@ -264,7 +264,7 @@ package(snakebite.frontends) struct Node {
         qualified,       // type; `qualifiers`
         pointer,         // type
         functionType,    // type of the result, `parameterType`...;
-                         // `functionTypeUse`
+                         // `functionTypeUse`, `isDelegate`
         parameterType,   // type; `passing`
         typeof_,         // expression
         vector,          // type
@@ -508,10 +508,16 @@ package(snakebite.frontends) struct Node {
         return Node(Kind.qualified, qualifiers, /*operand*/ 0);
     }
 
-    package static Node ofFunctionType(in FunctionTypeUse use)
-        @safe @nogc nothrow pure
-    {
-        return Node(Kind.functionType, use.packed, /*operand*/ 0);
+    // The bit of a `functionType` for a delegate, after those for its use.
+    private enum delegateBit = 1 << FunctionTypeUse.numBits;
+    static assert(delegateBit <= typeof(_small).max);
+
+    package static Node ofFunctionType(
+        in FunctionTypeUse use,
+        in bool isDelegate,
+    ) @safe @nogc nothrow pure {
+        const bits = use.packed | (isDelegate ? delegateBit : 0);
+        return Node(Kind.functionType, bits, /*operand*/ 0);
     }
 
     package(snakebite.frontends) FunctionTypeUse functionTypeUse() const
@@ -521,17 +527,35 @@ package(snakebite.frontends) struct Node {
         return FunctionTypeUse.unpacked(_small);
     }
 
+    // The function type of a delegate or function pointer with a `ref` result.
+    package Node withRefReturn() const @safe @nogc nothrow pure
+    in (kind == Kind.functionType)
+    {
+        // Not `auto`, which keeps the `const` of this node.
+        Node node = this;
+        node._small |= FunctionTypeUse.refBit;
+        return node;
+    }
+
+    // Whether the type is the one of a delegate and not of its function.
+    package(snakebite.frontends) bool isDelegate() const
+        @safe @nogc nothrow pure
+    in (kind == Kind.functionType)
+    {
+        return (_small & delegateBit) != 0;
+    }
+
     package static Node ofParameterType(in Passing passing)
         @safe @nogc nothrow pure
     {
-        return Node(Kind.parameterType, passing, /*operand*/ 0);
+        return Node(Kind.parameterType, passing.packed, /*operand*/ 0);
     }
 
     package(snakebite.frontends) Passing passing() const
         @safe @nogc nothrow pure
     in (kind == Kind.parameterType)
     {
-        return cast(Passing) _small;
+        return Passing.unpacked(_small);
     }
 
     // An `index` or a `slice` whose end is not known yet. `isInExpression` says
@@ -1384,6 +1408,8 @@ package(snakebite.frontends) struct ParameterStorage {
     // the value and not of the address of the argument.
     package(snakebite.frontends) bool isReturnScope;
 
+    private enum numBits = typeof(this).tupleof.length;
+
     private static ParameterStorage unpacked(in StorageBits bits)
         @safe @nogc nothrow pure
     {
@@ -1402,33 +1428,39 @@ package(snakebite.frontends) struct ParameterStorage {
 }
 
 
-// How a type of a function says that an argument is passed.
-package(snakebite.frontends) enum Passing : ubyte {
-    byValue,
-    byRef,
-    byOut,
-    // As `byValue`, for D another type.
-    byIn,
-}
+// How a type of a function says that an argument is passed. Two types with
+// other values here are not the same type.
+package(snakebite.frontends) struct Passing {
+    private enum refBit = 1 << ParameterStorage.numBits;
 
+    // Whether the function gets the address of the argument.
+    package(snakebite.frontends) bool isRef;
+    package(snakebite.frontends) ParameterStorage storage;
 
-// Whether the function gets the address of the argument.
-package(snakebite.frontends) bool isRef(in Passing passing)
-    @safe @nogc nothrow pure
-{
-    return passing == Passing.byRef || passing == Passing.byOut;
-}
+    package(snakebite.frontends) static Passing of(
+        in bool isRef,
+        ParameterStorage storage,
+    ) @safe @nogc nothrow pure {
+        storage.isReturnScope =
+            isRef && storage.isScope && storage.isReturnScope;
+        return Passing(isRef, storage);
+    }
 
+    package(snakebite.frontends) static Passing unpacked(in uint bits)
+        @safe @nogc nothrow pure
+    {
+        const storage = StorageBits(bits & (refBit - 1));
+        return Passing(
+            (bits & refBit) != 0,
+            ParameterStorage.unpacked(storage),
+        );
+    }
 
-package(snakebite.frontends) Passing passingOf(
-    in PassedAs passedAs,
-    in ParameterStorage storage,
-) @safe @nogc nothrow pure {
-    if (storage.isOut)
-        return Passing.byOut;
-    if (passedAs.isRef)
-        return Passing.byRef;
-    return storage.isIn ? Passing.byIn : Passing.byValue;
+    package(snakebite.frontends) uint packed() const
+        @safe @nogc nothrow pure
+    {
+        return storage.packed.value | (isRef ? refBit : 0);
+    }
 }
 
 
@@ -1441,52 +1473,71 @@ package(snakebite.frontends) struct FunctionTypeUse {
     package(snakebite.frontends) bool isPure;
     package(snakebite.frontends) bool isNothrow;
     package(snakebite.frontends) bool isNogc;
+    // Whether a call gives the place of a value and no copy.
+    package(snakebite.frontends) bool isRef;
+    package(snakebite.frontends) Template.ExtraArguments extraArguments;
+    // Those of the context, for the function of a delegate.
+    package(snakebite.frontends) Qualifiers qualifiers;
 
     private enum pureBit = 1;
     private enum nothrowBit = 2;
     private enum nogcBit = 4;
-    private enum safetyShift = 3;
+    private enum refBit = 8;
+    private enum safetyShift = 4;
     private enum safetyMask = 3;
-    private enum linkageShift = 5;
+    private enum extraShift = 6;
+    private enum extraMask = 3;
+    private enum linkageShift = 8;
+    private enum linkageMask = 7;
+    private enum qualifiersShift = 11;
+    private enum qualifiersMask = 15;
+    private enum numBits = 15;
     static assert(Safety.max <= safetyMask);
-
-    package(snakebite.frontends) static FunctionTypeUse of(
-        in Linkage linkage,
-        in Safety safety,
-        in bool isPure,
-        in bool isNothrow,
-        in bool isNogc,
-    ) @safe @nogc nothrow pure {
-        const own = linkage == Linkage.default_ ? Linkage.d : linkage;
-        return FunctionTypeUse(
-            // `extern(System)` is `extern(C)` here.
-            own == Linkage.system ? Linkage.c : own,
-            safety == Safety.system ? Safety.inferred : safety,
-            isPure,
-            isNothrow,
-            isNogc,
-        );
-    }
+    static assert(Template.ExtraArguments.max <= extraMask);
+    static assert(Linkage.max <= linkageMask);
+    static assert(qualifiersMask << qualifiersShift < 1 << numBits);
 
     package(snakebite.frontends) static FunctionTypeUse unpacked(in uint bits)
         @safe @nogc nothrow pure
     {
-        return FunctionTypeUse(
-            cast(Linkage) (bits >> linkageShift),
-            cast(Safety) (bits >> safetyShift & safetyMask),
-            (bits & pureBit) != 0,
-            (bits & nothrowBit) != 0,
-            (bits & nogcBit) != 0,
-        );
+        const FunctionTypeUse result = {
+            linkage: cast(Linkage) (bits >> linkageShift & linkageMask),
+            safety: cast(Safety) (bits >> safetyShift & safetyMask),
+            isPure: (bits & pureBit) != 0,
+            isNothrow: (bits & nothrowBit) != 0,
+            isNogc: (bits & nogcBit) != 0,
+            isRef: (bits & refBit) != 0,
+            extraArguments: cast(Template.ExtraArguments)
+                (bits >> extraShift & extraMask),
+            qualifiers: cast(Qualifiers)
+                (bits >> qualifiersShift & qualifiersMask),
+        };
+        return result;
     }
 
     package(snakebite.frontends) uint packed() const
         @safe @nogc nothrow pure
     {
-        return linkage << linkageShift | safety << safetyShift
+        return qualifiers << qualifiersShift | linkage << linkageShift
+            | extraArguments << extraShift | safety << safetyShift
             | (isPure ? pureBit : 0) | (isNothrow ? nothrowBit : 0)
-            | (isNogc ? nogcBit : 0);
+            | (isNogc ? nogcBit : 0) | (isRef ? refBit : 0);
     }
+}
+
+
+// The one form of the linkage and safety that the type table stores.
+package(snakebite.frontends) FunctionTypeUse normalised(FunctionTypeUse use)
+    @safe @nogc nothrow pure
+{
+    if (use.linkage == Linkage.default_)
+        use.linkage = Linkage.d;
+    // `extern(System)` is `extern(C)` here.
+    if (use.linkage == Linkage.system)
+        use.linkage = Linkage.c;
+    if (use.safety == Safety.system)
+        use.safety = Safety.inferred;
+    return use;
 }
 
 

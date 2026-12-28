@@ -330,8 +330,6 @@ private void functionOrFields(
         if (isBeforeFunction(parser))
             // Most types have one token.
             parser.advance;
-        else if (isDelegateType(parser))
-            return missingInstead(parser, node, functionTypeMessage);
         else
             parser.wholeType;
         const isFunction =
@@ -381,50 +379,6 @@ private void functionOrFields(
     head.nameNode = parser.nextNode;
     parser.plainName;
     member(parser, node, head, identifier);
-}
-
-
-// Whether the type at the position, before the name of a member, is the one of
-// a delegate.
-private bool isDelegateType(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.types: basicTypeOf;
-
-    // Most types have one token.
-    if (parser.peek.isName)
-        return false;
-    // `auto`: `next` and `skipGroup` move it.
-    auto lexer = parser.lexerAfterToken;
-    static bool isWholeType(in Token token) {
-        return token.isName || !basicTypeOf(token).isNull;
-    }
-    // `auto`: each token can change it. A name after a whole type is that of
-    // the member.
-    auto endsType = isWholeType(parser.token);
-    // `auto`: each token can move it.
-    auto token = lexer.next;
-    while (true) {
-        with (Token.Kind) switch (token.kind) {
-            case parenOpen, bracketOpen:
-                if (!lexer.skipGroup)
-                    return false;
-                endsType = true;
-                break;
-            case star:
-                endsType = true;
-                break;
-            case dot, bang:
-                endsType = false;
-                break;
-            default:
-                if (token == Keyword.delegate_)
-                    return true;
-                if (endsType || !(token.isName || token.isKeyword))
-                    return false;
-                endsType = isWholeType(token);
-                break;
-        }
-        token = lexer.next;
-    }
 }
 
 

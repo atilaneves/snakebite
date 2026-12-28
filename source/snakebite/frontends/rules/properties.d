@@ -392,7 +392,7 @@ private bool mayHaveMember(Lookup)(
             return ofType(elaboration, scope_, node, type, name).isValid
                 || mayHaveMember(elaboration, scope_, node, values, name);
         }
-        case basic, struct_, union_, class_, interface_:
+        case basic, delegate_, struct_, union_, class_, interface_:
             return ofType(elaboration, scope_, node, type, name).isValid;
         case dynamicArray, staticArray, associativeArray:
             // The type can have no length, but its value has one.

@@ -9618,6 +9618,122 @@ class ProjectWithDependency:
                 for path in self.app.glob(".snakebite/*/images/*.so")}
 
 
+# The suffix qualifies the context, and an outer qualifier applies to the
+# delegate itself. Both use the native layout of a context and a function.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_delegate_type_qualifiers_and_layout(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(tmp_path / "app.d", """
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(Plain);
+        alias RefReturn = ref int delegate();
+        alias RefReturnOfDelegate = ref int delegate() delegate();
+        alias RefReturnInArray = ref int delegate()[];
+
+        struct Fields {
+            byte before;
+            int delegate() const callback;
+            byte after;
+        }
+
+        static assert(is(Plain == delegate));
+        static assert(!is(Plain == function));
+        static assert(!is(ConstContext == ConstDelegate));
+        static assert(!is(ConstContext == const));
+        static assert(is(ConstDelegate == const));
+        static assert(is(ConstContext : Plain));
+        static assert(!is(Plain : ConstContext));
+        static assert(is(ConstDelegate : Plain));
+        static assert(is(Plain : ConstDelegate));
+        static assert(is(Plain* : ConstDelegate*));
+        static assert(!is(ConstDelegate* : Plain*));
+        static assert(ConstContext.mangleof == "DxFZi");
+        static assert(ConstDelegate.mangleof == "xDFZi");
+        static assert(RefReturn.mangleof == "DFNcZi");
+        static assert(RefReturnOfDelegate.mangleof == "DFNcZDFZi");
+        static assert(RefReturnInArray.mangleof == "ADFNcZi");
+        static assert(Fields.callback.offsetof == (void*).sizeof);
+        static assert(Fields.after.offsetof == 3 * (void*).sizeof);
+
+        void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# The two types have the same mangling. The first declaration determines
+# whether the common type retains the context qualifier.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("const_context_first", [False, True])
+@pytest.mark.parametrize("reverse_use", [False, True])
+def test_delegate_type_keeps_first_signature(
+    tmp_path: Path, frontend: str, const_context_first: bool, reverse_use: bool,
+) -> None:
+    aliases = [
+        "alias R = const(Plain);",
+        "alias S = const(ConstContext);",
+    ]
+    if const_context_first:
+        aliases.reverse()
+    first, second = ("S", "R") if reverse_use else ("R", "S")
+    declarations = "\n".join(aliases)
+    write(tmp_path / "app.d", f"""
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        {declarations}
+
+        int main() {{
+            return 10 + 2 * is({first} : ConstContext)
+                + 4 * is({second} : ConstContext)
+                + is({first} == {second});
+        }}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == (17 if const_context_first else 11), (
+        output(result)
+    )
+
+
+# Looking up the alias in the import can read its type before the root alias.
+# DMD reads the root alias first, so the result must never be 11.
+def test_delegate_type_reports_unknown_import_order(tmp_path: Path) -> None:
+    write(tmp_path / "lib" / "defs.d", """
+        module defs;
+
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(ConstContext);
+        """)
+    write(tmp_path / "app" / "app.d", """
+        module app;
+
+        import defs;
+        alias Pick = defs.ConstDelegate;
+        alias Plain = const(int delegate());
+
+        int main() { return 10 + is(Plain : defs.ConstContext); }
+        """)
+
+    args = ("-I", "lib", "app")
+    dmd = run_sb("--frontend=dmd", *args, cwd=tmp_path)
+    assert dmd.returncode == 10, output(dmd)
+
+    fused = run_sb("--frontend=fused", *args, cwd=tmp_path)
+    assert fused.returncode == 1, output(fused)
+    assert "the order of a qualified delegate type in an imported module" in (
+        fused.stderr
+    )
+
+
 # Each frontend runs the program with the image that it needs, after no run
 # with the other frontend: at the first run, and after an edit of the root
 # module, of the dependency or of a compiler option of the dependency.

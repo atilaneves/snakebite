@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    BasicType, Node, Qualifiers;
+    BasicType, Node, Qualifiers, Representation;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
@@ -189,7 +189,8 @@ private void suffixes(
     bool hasMembers,
     in IsNew isNew,
 ) @safe {
-    import snakebite.frontends.syntax.functions: functionSuffix;
+    import snakebite.frontends.syntax.functions:
+        functionSuffix, startsFunctionType;
 
     while (true) {
         with (Token.Kind) switch (parser.token.kind) {
@@ -221,9 +222,7 @@ private void suffixes(
                 instanceSuffix(parser, first);
                 break;
             default:
-                if (parser.token == Keyword.delegate_)
-                    parser.missing("the type of a delegate");
-                if (parser.token != Keyword.function_)
+                if (!startsFunctionType(parser.token))
                     return;
                 parser.functionSuffix(first);
                 hasMembers = false;
@@ -307,11 +306,38 @@ package void aliased(ref Parser parser) @safe {
         return parser.wholeAssignment;
     if (parser.token == Token.Kind.at_)
         parser.missing("an attribute of an `alias`");
+    const returnsRef = parser.accept(Keyword.ref_);
+    const first = parser.nextNode;
     const outerOfType =
         parser.typeAttributes.setUntilEnd(parser.outerAttributes.nullable);
     parser.wholeType;
     if (parser.token == Token.Kind.parenOpen)
         parser.missing(functionTypeMessage);
+    if (returnsRef && !parser.isInvalid)
+        refReturnOfAlias(parser, first);
+}
+
+
+// The `ref` after the `=` applies to the first function suffix of each type.
+// The function's return type and parameter types have no such attribute.
+private void refReturnOfAlias(ref Parser parser, in NodeIndex first) @safe {
+    const end = parser.after(first);
+    // Not `auto`, which keeps the `const` of `first`.
+    NodeIndex part = first;
+    while (part != end) {
+        const node = parser.node(part);
+        with (Node.Kind) switch (node.kind) {
+            case functionType:
+                parser.setNode(part, node.withRefReturn);
+                goto default;
+            case qualified, pointer, index, slice:
+                part = Representation.firstChild(part);
+                break;
+            default:
+                part = parser.after(part);
+                break;
+        }
+    }
 }
 
 

@@ -116,7 +116,7 @@ private bool canGive(Lookup)(
     final switch (elaboration.kindOf(from)) with (TypeTable.Kind) {
         case basic, enum_:
             return kind == basic;
-        case pointer, dynamicArray, associativeArray:
+        case pointer, delegate_, dynamicArray, associativeArray:
             return kind == elaboration.kindOf(from);
         case staticArray:
             return kind == staticArray || kind == dynamicArray;

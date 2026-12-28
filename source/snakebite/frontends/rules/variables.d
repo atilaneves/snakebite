@@ -256,7 +256,7 @@ private bool isInParts(Lookup)(
         case pointer:
             return kind == Node.Kind.string_ || kind == Node.Kind.addressOf;
         case basic, enum_, associativeArray, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return false;
     }
 }
@@ -619,7 +619,7 @@ private bool writeValue(Lookup)(
                 return writeAddress(elaboration, scope_, node, type, bytes);
             break;
         case basic, enum_, associativeArray, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+                functionLiteral, function_, delegate_, parameter, placeholder:
             break;
     }
     const meaning = valueAt(elaboration, scope_, node, type);

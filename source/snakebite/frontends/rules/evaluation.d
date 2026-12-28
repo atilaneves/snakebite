@@ -359,7 +359,7 @@ private bool haveEqualParts(Lookup)(
     }
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, pointer, class_, interface_: {
+        case basic, pointer, delegate_, class_, interface_: {
             const size = factsOf(elaboration, scope_, type).size;
             return left[0 .. size] == right[0 .. size];
         }
@@ -427,7 +427,7 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
         );
     }
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case pointer, class_, interface_:
+        case pointer, delegate_, class_, interface_:
             visit(*cast(const(void)**) value, isElement);
             return;
         case dynamicArray: {

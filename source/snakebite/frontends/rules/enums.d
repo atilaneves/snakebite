@@ -361,8 +361,8 @@ private Nullable!ulong startOf(Lookup)(
         case pointer:
             return 0UL.nullable;
         case dynamicArray, staticArray, associativeArray, struct_, union_,
-                class_, interface_, functionLiteral, function_, parameter,
-                placeholder:
+                class_, interface_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             return Nullable!ulong.init;
     }
 }
@@ -458,8 +458,8 @@ private Nullable!ulong following(Lookup)(
         // dmd: "base type is an enum; provide an explicit value". The other
         // types have no `max`.
         case enum_, pointer, dynamicArray, staticArray, associativeArray,
-                class_, interface_, functionLiteral, function_, parameter,
-                placeholder:
+                class_, interface_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             return Nullable!ulong.init;
     }
     if (type.basic.isFloating) {
