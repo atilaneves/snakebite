@@ -117,7 +117,6 @@ private bool isWritten(in string path) {
 // image source by its module name.
 public struct ImageSource {
     import snakebite.image.linkedsymbols: LinkedSymbol;
-    import snakebite.image.rootexports: RootExport;
 
     // The name of the module: a different one for each image source of an
     // image.
@@ -130,8 +129,8 @@ public struct ImageSource {
     // The linked symbols of the program of the compile, sorted. None for a
     // program whose linker arguments decide no symbol.
     public const(LinkedSymbol)[] linkedSymbols;
-    // The root definitions that the image compiler can forward.
-    public const(RootExport)[] rootExports;
+    // The names of root definitions that a native object can call.
+    public const(string)[] rootExports;
 
     // The module name of the only image source of an image that the cache
     // builds, so that the root modules of a project do not change its identity.
@@ -162,20 +161,23 @@ public struct ImageSource {
     // line for each linked symbol, the module declaration, then the
     // declarations.
     public string text() const {
+        import std.json: JSONValue;
+
         string result = startupFact(defersStartup) ~ "\n";
         foreach (symbol; linkedSymbols) {
             const prefix = symbol.isThreadLocal ? threadLocalLine
                 : symbol.isWeakReference ? weakLine : linkedLine;
             result ~= prefix ~ symbol.name ~ "\n";
         }
-        foreach (exported; rootExports)
-            result ~= rootExportLine ~ exported.text ~ "\n";
+        foreach (symbol; rootExports)
+            result ~= rootExportLine ~ JSONValue(symbol).toString ~ "\n";
         return result ~ keyword ~ moduleName ~ end ~ "\n" ~ declarations;
     }
 
     // The image source of the file text `fileText` (`text`).
     public static ImageSource parse(in string fileText) {
         import std.algorithm.searching: endsWith, findSplit, startsWith;
+        import std.json: parseJSON;
 
         string rest = fileText;
         string line;
@@ -189,7 +191,7 @@ public struct ImageSource {
         if (line != startupFact(defers))
             internalFailure("an image source has no line of the startup fact");
         LinkedSymbol[] linkedSymbols;
-        RootExport[] rootExports;
+        string[] rootExports;
         for (readLine;; readLine) {
             if (line.startsWith(linkedLine))
                 linkedSymbols ~= LinkedSymbol(line[linkedLine.length .. $]);
@@ -200,7 +202,7 @@ public struct ImageSource {
                 linkedSymbols ~= LinkedSymbol(line[weakLine.length .. $],
                     /*isThreadLocal*/ false, /*isWeakReference*/ true);
             else if (line.startsWith(rootExportLine))
-                rootExports ~= RootExport.parse(line[rootExportLine.length .. $]);
+                rootExports ~= line[rootExportLine.length .. $].parseJSON.str;
             else
                 break;
         }
@@ -224,14 +226,12 @@ private string startupFact(in bool deferStartup) {
 public struct ImageBuild {
     import snakebite.image.linkarguments: LinkArguments;
     import snakebite.image.linkedsymbols: LinkedSymbol;
-    import snakebite.image.rootexports: RootExport;
 
     // The names of the files of a build in its staging directory.
     private enum sourceFileName = "source.d", objectName = "image.o",
         imageName = "image.so", linkerResponseName = "linker.rsp",
         symbolsSourceName = "symbols.d", symbolsObjectName = "symbols.o",
-        linkerDependenciesName = "image.so.dep",
-        rootDependenciesName = "root-forwarders.dep";
+        linkerDependenciesName = "image.so.dep";
 
     private string _executable;
     private string[] _compileFlags;
@@ -377,9 +377,6 @@ public struct ImageBuild {
         auto dependencies = decidesSymbols
             ? linkedInputs(staging.buildPath(linkerDependenciesName), staging)
             : null;
-        const rootDependencies = staging.buildPath(rootDependenciesName);
-        if (rootDependencies.exists)
-            dependencies ~= forwarderInputs(rootDependencies, staging);
         const destination = destinationOf(dependencies);
         // Readers must never observe a partially linked image. Concurrent
         // builders publish equivalent complete files with atomic rename.
@@ -419,7 +416,6 @@ public struct ImageBuild {
         import std.path: buildPath;
         import snakebite.image.linkedsymbols:
             definedOf, linkedSymbolsModule, undefinedSymbols;
-        import snakebite.image.rootexports: RootExport;
         import snakebite.image.rootexports: activationName;
 
         if (commands.compileSymbols.length == 0) {
@@ -438,11 +434,11 @@ public struct ImageBuild {
             .sort
             .uniq!((a, b) => a.name == b.name)
             .array;
-        const(RootExport)*[string] candidates;
+        bool[string] candidates;
         foreach (ref source; sources)
-            foreach (ref exported; source.rootExports)
-                candidates[exported.symbol] = &exported;
-        RootExport[] exports;
+            foreach (symbol; source.rootExports)
+                candidates[symbol] = true;
+        string[] exports;
         string[] arguments = commands.link.dup;
         for (;;) {
             staging.buildPath(symbolsSourceName)
@@ -453,12 +449,12 @@ public struct ImageBuild {
                 return;
             const previous = exports.length;
             foreach (name; undefinedSymbols(linked.output).keys)
-                if (const found = name in candidates) {
-                    exports ~= **found;
+                if (name in candidates) {
+                    exports ~= name;
                     candidates.remove(name);
                 }
             if (exports.length != previous) {
-                exports.sort!((a, b) => a.symbol < b.symbol);
+                exports.sort;
                 arguments = commands.link[0 .. 1].dup
                     ~ rootArguments(exports, staging)
                     ~ commands.link[1 .. $].dup
@@ -476,50 +472,43 @@ public struct ImageBuild {
     // Emit the root definitions in a separate object, so that the linker
     // can wrap the references. The aliases name the original definitions.
     private string[] rootArguments(
-        in RootExport[] exports,
+        in string[] exports,
         in string staging,
     ) const {
         import snakebite.image.rootexports:
-            activationSource, forwarderSource, originalName, providerName,
+            activationName, activationSource, forwarderSource, providerName,
             providerSource;
         import std.array: Appender;
         import std.file: write;
         import std.format: formattedWrite;
         import std.path: buildPath;
 
-        const forwarders = staging.buildPath("root-forwarders.d");
+        const forwarders = staging.buildPath("root-forwarders.s");
         const forwarderObject = staging.buildPath("root-forwarders.o");
-        const aliasedObject = staging.buildPath("root-aliases.o");
         const providerSourceFile = staging.buildPath("root-provider.d");
         const provider = staging.buildPath(providerName);
-        const activate = staging.buildPath("root-activation.c");
+        const activate = staging.buildPath("root-activation.d");
         const activateObject = staging.buildPath("root-activation.o");
         const locals = staging.buildPath("root-symbols.map");
 
-        forwarders.write(forwarderSource(exports));
-        runCompiler("compilation", [_executable] ~ _compileFlags ~ _importFlags
-            ~ ["-betterC", forwarders, "-of=" ~ forwarderObject,
-                "-makedeps=" ~ staging.buildPath(rootDependenciesName)]);
-        string[] aliases;
+        forwarders.write(forwarderSource(exports, _linkArguments.initializer));
+        runCompiler("root export assembly", [
+            "cc", "-c", forwarders, "-o", forwarderObject,
+        ]);
         Appender!string visibility;
-        visibility.put("{ local:\n");
-        foreach (index, exported; exports) {
-            aliases ~= ["-Xlinker", "--defsym=" ~ originalName(index) ~ "="
-                ~ exported.symbol];
-            visibility.formattedWrite!"    %(%s%);\n"([exported.symbol]);
-        }
+        visibility.put("{ local:\n    " ~ activationName ~ ";\n");
+        foreach (symbol; exports)
+            visibility.formattedWrite!"    %(%s%);\n"([symbol]);
         visibility.put("};\n");
         locals.write(visibility[]);
-        runCompiler("root export alias link", ["cc", "-r", "-nostdlib"]
-            ~ aliases ~ [forwarderObject, "-o", aliasedObject]);
         providerSourceFile.write(providerSource(exports));
         runCompiler("root export provider link", [_executable, "-betterC",
             "-shared", "-L-soname=$ORIGIN/" ~ providerName,
             providerSourceFile, "-of=" ~ provider]);
-        activate.write(activationSource(_linkArguments.initializer));
-        runCompiler("root export activation compilation", ["cc", "-fPIC", "-c",
-            "-Wno-prio-ctor-dtor", activate, "-o", activateObject]);
-        return [activateObject, aliasedObject, provider,
+        activate.write(activationSource);
+        runCompiler("root export activation compilation", [_executable]
+            ~ _compileFlags ~ ["-betterC", activate, "-of=" ~ activateObject]);
+        return [activateObject, forwarderObject, provider,
             "-L--version-script=" ~ locals];
     }
 
@@ -658,28 +647,6 @@ private string[] linkedInputs(in string depfile, in string staging) {
         }
     }
     return files.sort.uniq.array;
-}
-
-
-// The host D compiler writes one escaped path per line of its make rule.
-private string[] forwarderInputs(in string depfile, in string staging) {
-    import std.algorithm.searching: startsWith;
-    import std.file: readText;
-    import std.path: absolutePath, buildNormalizedPath, dirSeparator;
-    import std.string: chomp, lineSplitter;
-
-    const intermediate = staging.absolutePath.buildNormalizedPath ~ dirSeparator;
-    string[] files;
-    foreach (line; depfile.readText.lineSplitter) {
-        enum indent = "  ";
-        if (!line.startsWith(indent))
-            continue;
-        const file = line[indent.length .. $].chomp(" \\").unescapedMakePath
-            .absolutePath.buildNormalizedPath;
-        if (!file.startsWith(intermediate))
-            files ~= file;
-    }
-    return files;
 }
 
 

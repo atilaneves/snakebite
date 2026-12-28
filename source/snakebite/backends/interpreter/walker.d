@@ -30,6 +30,7 @@ public final class Interpreter: imported!"snakebite.backends.api".Backend {
     import snakebite.start.data: StartData;
     import snakebite.host.threads: heapNew;
     import snakebite.host.executionstates: ExecutionStates;
+    import snakebite.image.rootexports: RootBinding;
 
     // What every thread that runs this program shares: the caches that
     // are filled once per key, and the plan cache with its callback
@@ -107,13 +108,9 @@ public final class Interpreter: imported!"snakebite.backends.api".Backend {
     }
 
     public override const(void)* rootCallback(
-        in string name, const(void)* original,
+        in string name, const(RootBinding)* root,
     ) {
-        auto function_ = _program.linkableFunctionNamed(name);
-        if (function_ is null)
-            return null;
-        return _shared.planStore.callbacks.bindOriginal(
-            _shared.guestWord(function_), original);
+        return _shared.world.rootCallback(name, root);
     }
 
     private void prepareOnEvaluator(FuncDeclaration function_) {

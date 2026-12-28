@@ -18,6 +18,7 @@ public struct StaticWorld {
     import snakebite.ffi: PlanCache;
     import snakebite.ffi.callplanstore: CallPlanStore;
     import snakebite.ffi.names: Linked;
+    import snakebite.image.rootexports: RootBinding;
     import snakebite.language.call.selection: CallSelection;
     import snakebite.language.statics.data: NativeData;
     import snakebite.language.statics.typeinfo: RuntimeTypes;
@@ -98,6 +99,15 @@ public struct StaticWorld {
     public FuncDeclaration definitionOf(FuncDeclaration function_) {
         return callSelection.definitionOf(
             function_, (declaration) => _program.linkedFunctionOf(declaration));
+    }
+
+    // The root definition's callback. Its guest word is ready before the
+    // image can call the entry, as for a callable address taken by the guest.
+    public const(void)* rootCallback(in string name, const(RootBinding)* root) {
+        // DMD declarations are mutable.
+        auto function_ = _program.linkableFunctionNamed(name);
+        return function_ is null ? null
+            : plans.store.bindRoot(_backend.guestWord(function_), root);
     }
 
     // The address of `symbol` that a constant holds: the name of its symbol

@@ -252,7 +252,7 @@ private void transferSignature(ref Archive archive, ref Signature signature) {
 
 // The values of ordinary and adjusted also read the two values of the
 // adjustment flag that older files write.
-private enum NameKind : ubyte { ordinary, adjusted, weak }
+private enum NameKind : ubyte { ordinary = 0, adjusted = 1, weak = 2 }
 
 
 // The names that the program refers to (`snakebite.ffi.names`), in the order
@@ -301,20 +301,27 @@ private void transferNames(ref Archive archive, ref Archive source) {
             if (end < declarationStart || end > declarations.length)
                 throw new SnakebiteException(
                     "the program file holds names that do not match");
-            const kind = kinds[index];
-            if (kind != NameKind.adjusted) {
+            const encoded = kinds[index];
+            if (encoded > NameKind.max)
+                throw new SnakebiteException(
+                    "the program file holds names that do not match");
+            const kind = cast(NameKind) encoded;
+            made.distance = cast(ptrdiff_t) distances[index];
+            final switch (kind) with (NameKind) {
+            case ordinary:
+            case weak:
                 made.symbol = archive.symbolNameAt(targets[index]);
-                made.distance = cast(ptrdiff_t) distances[index];
                 made.declaredBy = declarations[declarationStart .. end];
-                made.isWeakReference = kind == NameKind.weak;
-            } else {
+                made.isWeakReference = kind == weak;
+                break;
+            case adjusted:
                 if (signature >= signatures.length)
                     throw new SnakebiteException(
                         "the program file holds names that do not match");
                 made.isAdjusted = true;
                 made.code = targets[index];
-                made.distance = cast(ptrdiff_t) distances[index];
                 made.signature = signatures[signature++];
+                break;
             }
             declarationStart = end;
         });
@@ -425,7 +432,7 @@ private struct Archive {
     // The names that the program refers to (`transferNames`). Writing: the
     // index of each name, and what makes it again. Reading: the names.
     private size_t[const(Name)*] _nameIndex;
-    private NameKind[] _nameKinds;
+    private ubyte[] _nameKinds;
     private size_t[] _nameTargets;
     private size_t[] _nameDistances;
     private size_t[] _declarationEnds;

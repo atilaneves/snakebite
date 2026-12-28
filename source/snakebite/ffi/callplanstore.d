@@ -9,6 +9,7 @@ import snakebite.ffi.names: asksProcess, chosenCopy, DefinitionHere,
     GuestFunction, Linked, Name, Names;
 import snakebite.ffi.symbol: Resolver;
 import snakebite.image.dependency: DependencyImage;
+import snakebite.image.rootexports: RootBinding;
 import snakebite.native.address: DatumRef, Target;
 import snakebite.native.staticstore: startOf;
 import std.array: Appender;
@@ -98,6 +99,11 @@ public struct CallPlanStore {
             return cast(size_t) callbacks.originalOf(
                 cast(const(void)*) target.address);
         return target.address;
+    }
+
+    // The root definition uses the entry of the guest function `word`.
+    public const(void)* bindRoot(const(void)* word, const(RootBinding)* root) {
+        return callbacks.bindRoot(word, root);
     }
 
     // The resolver of the symbols that the call plans bind to.

@@ -70,6 +70,7 @@ public struct Owned(B : Backend) {
 
 public abstract class Backend {
     import snakebite.frontend.ast: FuncDeclaration;
+    import snakebite.image.rootexports: RootBinding;
 
     // The program this backend runs. Whether a callee is interpreted or
     // called natively is the program's one decision (`whereDefined`),
@@ -150,7 +151,7 @@ public abstract class Backend {
 
     // Bind the native address of a root definition to its existing callback
     // entry, after the image has its linked addresses.
-    public const(void)* rootCallback(in string name, const(void)* original) {
+    public const(void)* rootCallback(in string name, const(RootBinding)* root) {
         import snakebite.failure.report: internalFailure;
 
         internalFailure("a backend without native callbacks received a root export");

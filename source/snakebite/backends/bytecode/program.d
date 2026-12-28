@@ -10,6 +10,7 @@ import snakebite.backends.bytecode.vm: bindHostCode,
 import snakebite.ffi.callplanstore: CallPlanStore;
 import snakebite.host.threads: heapNew;
 import snakebite.image.dependency: DependencyImage;
+import snakebite.image.rootexports: RootBinding;
 import snakebite.memory.arrays: GrowingArray;
 import snakebite.memory.program: loadedProgramGrows, ProgramMemory;
 import snakebite.native.signature: Shape, Signature, SignatureTable;
@@ -60,7 +61,7 @@ public struct Program {
     // A loaded program registers callback signatures before the image
     // resolves its references.
     public const(void)* rootCallback(
-        in string name, const(void)* original,
+        in string name, const(RootBinding)* root,
     ) {
         import snakebite.ffi.names: GuestFunction;
         import snakebite.native.address: DatumRef;
@@ -70,8 +71,7 @@ public struct Program {
         if (defined is null)
             return null;
         return defined.definition.match!(
-            (in GuestFunction guest) =>
-                plans.callbacks.bindOriginal(guest.code, original),
+            (in GuestFunction guest) => plans.bindRoot(guest.code, root),
             (in DatumRef datum) => cast(const(void)*) null,
         );
     }

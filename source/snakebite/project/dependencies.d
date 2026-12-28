@@ -97,10 +97,12 @@ public imported!"snakebite.image.preparation".ImageSource imageSource(
     import snakebite.frontend.compiler: withCompilerLock;
     import snakebite.image.preparation: ImageSource;
     import snakebite.project.imagesource: imageNeeds;
+    import std.typecons: Flag;
 
     ImageSource source;
     withCompilerLock({
-        const needs = imageNeeds(program, withLinkedSymbols);
+        const withRootExports = cast(Flag!"withRootExports") withLinkedSymbols;
+        const needs = imageNeeds(program, withLinkedSymbols, withRootExports);
         source = ImageSource(
             sourceModuleName(program),
             defersStartup(program),
@@ -272,7 +274,8 @@ private struct Preparation {
 
         const withLinkedSymbols =
             cast(Flag!"withLinkedSymbols") _build.decidesSymbols;
-        const needs = imageNeeds(program, withLinkedSymbols);
+        const withRootExports = cast(Flag!"withRootExports") withLinkedSymbols;
+        const needs = imageNeeds(program, withLinkedSymbols, withRootExports);
         const source = ImageSource(
             ImageSource.soleModuleName,
             defersStartOf(program),

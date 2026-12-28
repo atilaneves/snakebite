@@ -85,9 +85,10 @@ public struct DependencyImage {
     private Modules _modules;
     import snakebite.host.runtimeentry: RuntimeEntry;
     import snakebite.image.linkedsymbols: LinkedSymbolTable;
+    import snakebite.image.rootexports: RootBinding;
     import std.typecons: Nullable;
     private LinkedSymbolTable _linkedSymbols;
-    private void*[string] _rootEntries;
+    private const(RootBinding)*[string] _roots;
     // The image's own function for each function of `RuntimeEntry`, or null.
     // Code in the image calls it and takes its address, so a guest
     // reference must give the same address.
@@ -113,14 +114,14 @@ public struct DependencyImage {
     }
 
     public bool hasRootEntries() const @safe pure nothrow @nogc {
-        return _rootEntries.length != 0;
+        return _roots.length != 0;
     }
 
     // The original definition. The linked reference table can instead refer
     // to a wrapper for references from another object.
     public void* rootEntry(in char[] name) const {
-        if (const entry = name in _rootEntries)
-            return cast(void*) *entry;
+        if (const binding = name in _roots)
+            return cast(void*) (*binding).original;
         return null;
     }
 
@@ -233,7 +234,7 @@ public struct RootImageFiles {
 // and an earlier runner's callbacks can still run.
 public void attachRootEntries(
     ref DependencyImage image,
-    scope const(void)* delegate(in string, const(void)*) entryOf,
+    scope imported!"snakebite.image.rootexports".RootCallback entryOf,
     scope void delegate() ready = null,
     in RootImageFiles* rootFiles = null,
 ) {
@@ -241,18 +242,17 @@ public void attachRootEntries(
         dlclose, dlsym, RTLD_LAZY, RTLD_NODELETE;
     import snakebite.failure.report: internalFailure;
     import snakebite.host.runlock: guestRunLock;
-    import snakebite.image.rootexports: originalName, providerName, providerPath;
+    import snakebite.image.rootexports: RootCallback, RootProvider, originalName,
+        providerName, providerPath, providerSymbol;
     import std.file: copy, mkdir, rmdirRecurse, tempDir;
     import std.path: buildPath;
-    import std.string: fromStringz, toStringz;
+    import std.string: toStringz;
     import std.uuid: randomUUID;
 
-    alias Activate = extern(C) void function(void*, void*);
     struct Activation {
         DependencyImage* image;
-        const(char*)[] names;
-        const(void)*[] targets;
-        const(void)* delegate(in string, const(void)*) entryOf;
+        RootProvider* provider;
+        RootCallback entryOf;
         void delegate() ready;
     }
     static extern(C) void activate(void* context, void* handle) {
@@ -264,19 +264,21 @@ public void attachRootEntries(
         auto owner = activation.image;
         owner._handle = handle;
         owner._linkedSymbols = LinkedSymbolTable.of(handle);
-        foreach (index, name; activation.names) {
-            const symbol = name.fromStringz.idup;
-            auto original = dlsym(handle, originalName(index).toStringz);
-            if (original is null)
-                internalFailure("the image has no original root definition " ~ symbol);
-            owner._rootEntries[symbol] = original;
+        auto provider = activation.provider;
+        // `auto`: the initializer fills the bindings in place.
+        auto bindings = provider.bindings[0 .. provider.numBindings];
+        foreach (index, ref binding; bindings) {
+            binding.original = dlsym(handle, originalName(index).toStringz);
+            if (binding.original is null)
+                internalFailure("the image has no original root definition "
+                    ~ binding.symbol);
+            owner._roots[binding.symbol] = &binding;
         }
-        foreach (index, name; activation.names) {
-            const symbol = name.fromStringz.idup;
-            const address = activation.entryOf(symbol, owner.rootEntry(symbol));
-            if (address is null)
-                internalFailure("the runner has no callback entry for " ~ symbol);
-            activation.targets[index] = address;
+        foreach (ref binding; bindings) {
+            binding.target = activation.entryOf(binding.symbol, &binding);
+            if (binding.target is null)
+                internalFailure("the runner has no callback entry for "
+                    ~ binding.symbol);
         }
         if (activation.ready !is null)
             activation.ready();
@@ -299,18 +301,14 @@ public void attachRootEntries(
     // `auto`: the loader's opaque handle is mutable.
     auto handle = openNativeImage(provider, RTLD_LAZY | RTLD_NODELETE);
     scope(exit) dlclose(handle);
-    const count = cast(const(size_t)*) dlsym(handle, "snakebite_num_root_symbols");
-    const names = cast(const(char)**) dlsym(handle, "snakebite_root_symbols");
-    auto targets = cast(const(void)**) dlsym(handle, "snakebite_root_targets");
-    auto owner = cast(void**) dlsym(handle, "snakebite_root_owner");
-    auto setup = cast(Activate*) dlsym(handle, "snakebite_root_activate");
-    if (count is null || names is null || targets is null || owner is null
-            || setup is null)
+    // `auto`: the loader fills the provider before the image loads.
+    auto rootProvider = cast(RootProvider*) dlsym(handle, providerSymbol.ptr);
+    if (rootProvider is null || rootProvider.bindings is null
+            || rootProvider.numBindings == 0)
         internalFailure("the image has an invalid root provider");
-    scope activation = Activation(&image, names[0 .. *count],
-        targets[0 .. *count], entryOf, ready);
-    *owner = &activation;
-    *setup = &activate;
+    scope activation = Activation(&image, rootProvider, entryOf, ready);
+    rootProvider.owner = &activation;
+    rootProvider.activate = &activate;
     loadImageLocked(image, imagePath);
 }
 

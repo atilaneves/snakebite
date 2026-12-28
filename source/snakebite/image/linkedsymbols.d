@@ -26,8 +26,8 @@ public struct LinkedSymbol {
 }
 
 
-// An entry of the table of an image. The module of `linkedSymbolsModule` has a
-// copy of this type, with the same layout.
+// One layout for the host and the image that holds these entries.
+private enum entryDeclaration = q{
 private struct TableEntry {
     string name;
     // Null for a thread-local symbol.
@@ -37,6 +37,8 @@ private struct TableEntry {
     // A weak reference can have a null address after a successful link.
     bool isWeakReference;
 }
+};
+mixin(entryDeclaration);
 
 
 // The names of the table and of its length in the image.
@@ -68,7 +70,7 @@ public string linkedSymbolsModule(in LinkedSymbol[] symbols) {
                 "extern(C) void* onThread%s() { return &symbol%s; }\n"
             )(i, i);
         const reference = symbol.isThreadLocal ? "null, &onThread" : "&symbol";
-        entries.formattedWrite!"    Entry(%(%s%), %s%s%s, %s),\n"(
+        entries.formattedWrite!"    TableEntry(%(%s%), %s%s%s, %s),\n"(
             [symbol.name],
             reference,
             i,
@@ -77,15 +79,10 @@ public string linkedSymbolsModule(in LinkedSymbol[] symbols) {
         );
     }
     Appender!string result;
-    result.formattedWrite!(q{module snakebite_dependency_linked_symbols;
-struct Entry {
-    string name;
-    void* address;
-    extern(C) void* function() addressOnThread;
-    bool isWeakReference;
-}
+    result.put("module snakebite_dependency_linked_symbols;\n" ~ entryDeclaration);
+    result.formattedWrite!(q{
 %s
-export extern(C) __gshared Entry[%s] %s = [
+export extern(C) __gshared TableEntry[%s] %s = [
 %s];
 export extern(C) __gshared size_t %s = %s;
 })(

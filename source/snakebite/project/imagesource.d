@@ -10,12 +10,11 @@ import std.typecons: Flag, No, Yes;
 // What the root code of a program needs of the dependency image.
 public struct ImageNeeds {
     import snakebite.image.linkedsymbols: LinkedSymbol;
-    import snakebite.image.rootexports: RootExport;
 
     // As in `ImageSource`.
     public string declarations;
     public const(LinkedSymbol)[] linkedSymbols;
-    public const(RootExport)[] rootExports;
+    public const(string)[] rootExports;
 }
 
 
@@ -32,6 +31,7 @@ public struct ImageNeeds {
 public ImageNeeds imageNeeds(
     imported!"snakebite.program".Program program,
     in Flag!"withLinkedSymbols" withLinkedSymbols,
+    in Flag!"withRootExports" withRootExports = No.withRootExports,
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
 
@@ -41,65 +41,26 @@ public ImageNeeds imageNeeds(
         foreach (module_; program.rootModules)
             module_.accept(collector);
         needs = ImageNeeds(collector.source, collector.linkedSymbols,
-            withLinkedSymbols ? rootExportsOf(program) : null);
+            withRootExports ? rootExportsOf(program) : null);
     });
     return needs;
 }
 
 
-// The host compiler can make the entry of a function with an ordinary
-// parameter list and an exact source signature.
-private imported!"snakebite.image.rootexports".RootExport[] rootExportsOf(
+// The name of each root definition that a native object can call.
+private string[] rootExportsOf(
     imported!"snakebite.program".Program program,
 ) {
-    import snakebite.frontend.ast: LINK, STC, VarArg;
-    import snakebite.frontend.dmd.functions:
-        moduleOf, prettyNameOf, typeFunctionOf;
-    import snakebite.image.rootexports: RootExport;
     import snakebite.language.definition: Definition;
     import std.algorithm.sorting: sort;
-    import std.array: join;
-    import std.conv: text;
-    import std.string: fromStringz;
 
-    RootExport[] result;
+    string[] result;
     program.eachLinkableFunction((name, function_) {
-        if (program.whereDefined(function_) != Definition.rootOwned
-                || function_.isThis !is null || function_ is program.main.func)
-            return;
-        // The source gives this function the same linkage as its definition.
-        const linkage = function_.resolvedLinkage;
-        if (linkage != LINK.c && linkage != LINK.d)
-            return;
-        auto type = typeFunctionOf(function_);
-        if (type.parameterList.varargs != VarArg.none)
-            return;
-        string[] parameters, arguments;
-        foreach (index; 0 .. type.parameterList.length) {
-            auto parameter = type.parameterList[index];
-            const storage = parameter.storageClass;
-            // Forwarding a lazy expression needs its original context.
-            if (storage & STC.lazy_)
-                return;
-            const argument = text("argument", index);
-            const mode = (storage & STC.ref_) != 0 ? "ref "
-                : (storage & STC.out_) != 0 ? "out " : "";
-            parameters ~= mode ~ sourceSpelling(parameter.type.toChars.fromStringz)
-                ~ " " ~ argument;
-            arguments ~= argument;
-        }
-        const link = linkage == LINK.c ? "extern(C) " : "extern(D) ";
-        const returnType = sourceSpelling(type.next.toChars.fromStringz);
-        const refResult = type.isRef ? "ref " : "";
-        const prefix = text(link, refResult, returnType);
-        const parameterList = parameters.join(", ");
-        const declaration = text(prefix, " forward(", parameterList, ")");
-        const pointer = text(prefix, " function(", parameterList, ")");
-        result ~= RootExport(name, function_.moduleOf.prettyNameOf, declaration,
-            pointer, arguments.join(", "));
+        if (program.whereDefined(function_) == Definition.rootOwned
+                && function_.isThis is null && function_ !is program.main.func)
+            result ~= name;
     });
-    result.sort!((a, b) => a.symbol < b.symbol);
-    return result;
+    return result.sort.release;
 }
 
 

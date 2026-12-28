@@ -3045,6 +3045,145 @@ def test_module_build_reuses_unchanged_root_wrappers(tmp_path: Path) -> None:
     expect(78)
 
 
+def test_module_load_keeps_its_root_image_during_a_rebuild(tmp_path: Path) -> None:
+    app = tmp_path / "app"
+    recipe = dub_project_recipe("root-image-rebuild")
+
+    def revision(function: str, number: int, increment: int) -> None:
+        write(app / "dub.sdl", recipe + 'sourceFiles "lib/wrap.o"\n'
+              f'lflags "--wrap={function}"\n')
+        write(app / "source" / "own.d", f"""
+            module own;
+            extern(C) int {function}() {{ return {number}; }}
+            """)
+        write(app / "source" / "prog.d", f"""
+            module prog;
+            import core.stdc.stdio: printf;
+            extern(C) int {function}();
+            unittest {{ printf("value %d\\n", {function}()); }}
+            void main() {{}}
+            """)
+        write(app / "lib" / "wrap.c", f"""
+            int __real_{function}(void);
+            int __wrap_{function}(void) {{
+                return __real_{function}() + {increment};
+            }}
+            """)
+        subprocess.run(["cc", "-fPIC", "-c", "wrap.c"], cwd=app / "lib",
+                       check=True, timeout=60)
+
+    # Stop the first process after it opens the old image, while it can still
+    # observe a replacement of the provider if it opens that provider late.
+    pause_source = tmp_path / "pause.c"
+    write(pause_source, r"""
+        #define _GNU_SOURCE
+        #include <dlfcn.h>
+        #include <fcntl.h>
+        #include <stdarg.h>
+        #include <string.h>
+        #include <unistd.h>
+
+        int open64(const char *path, int flags, ...) {
+            int (*actual)(const char *, int, ...) = dlsym(RTLD_NEXT, "open64");
+            mode_t mode = 0;
+            if (flags & O_CREAT) {
+                va_list args;
+                va_start(args, flags);
+                mode = va_arg(args, int);
+                va_end(args);
+            }
+            if ((flags & O_WRONLY) && strstr(path, "/snakebite-roots-") &&
+                    strcmp(strrchr(path, '/'), "/image.so") == 0) {
+                char resume;
+                if (write(STDOUT_FILENO, "paused\n", 7) != 7 ||
+                        read(STDIN_FILENO, &resume, 1) != 1)
+                    _exit(125);
+            }
+            return actual(path, flags, mode);
+        }
+        """)
+    pause = tmp_path / "pause.so"
+    subprocess.run(["cc", "-shared", "-fPIC", pause_source, "-o", pause],
+                   check=True, timeout=60)
+
+    revision("foo", 42, 35)
+    warm = run_native_link(app, "module build")
+    assert warm.returncode == 0, output(warm)
+    assert "value 77" in guest_lines(warm), output(warm)
+
+    command = [sb_path(), *LINK_RUNNERS["module build"]]
+    with subprocess.Popen(command, cwd=app, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env=os.environ | {"LD_PRELOAD": str(pause)},
+                          text=True) as old:
+        try:
+            assert old.stdout is not None
+            assert select.select([old.stdout], [], [], 40)[0], (
+                "the old run did not reach the image copy")
+            assert old.stdout.readline().strip() == "paused"
+            revision("bar", 50, 69)
+            new = run_native_link(app, "module build")
+            assert new.returncode == 0, output(new)
+            assert "value 119" in guest_lines(new), output(new)
+            old_output, _ = old.communicate("\n", timeout=40)
+            assert old.returncode == 0, old_output
+            assert "value 77" in old_output.splitlines(), old_output
+        finally:
+            if old.poll() is None:
+                old.kill()
+
+
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "module build"])
+@pytest.mark.parametrize("language, guest, native", [
+    pytest.param("c", """
+        private struct Hidden { int x, y; }
+        extern(C) Hidden guestAnswer() { return Hidden(42, 0); }
+        """, """
+        struct Hidden { int x, y; };
+        struct Hidden guestAnswer(void);
+        int nativeCaller(void) { return guestAnswer().x; }
+        """, id="private-aggregate"),
+    pytest.param("cpp", """
+        extern(C++) int guestAnswer() { return 42; }
+        """, """
+        int guestAnswer();
+        extern "C" int nativeCaller() { return guestAnswer(); }
+        """, id="cpp-linkage"),
+    pytest.param("c", """
+        import core.stdc.stdarg: va_arg;
+        extern(C) int guestAnswer(int fixed, ...) {
+            return fixed + cast(int) va_arg!double(_argptr) + va_arg!int(_argptr);
+        }
+        """, """
+        int guestAnswer(int fixed, ...);
+        int nativeCaller(void) { return guestAnswer(20, 10.5, 12); }
+        """, id="c-variadic"),
+])
+def test_native_object_uses_the_root_function_abi(
+    tmp_path: Path, runner: str, language: str, guest: str, native: str,
+) -> None:
+    app = tmp_path / "app"
+    write(app / "dub.sdl", dub_project_recipe("root-function-abi")
+          + 'lflags "lib/native.o"\n')
+    write(app / "source" / "prog.d", """
+        module prog;
+        import core.stdc.stdio: printf;
+        extern(C) int nativeCaller();
+        unittest { printf("value %d\\n", nativeCaller()); }
+        void main() {}
+        """ + guest)
+    source = app / "lib" / f"native.{language}"
+    write(source, native)
+    compiler = "cc" if language == "c" else "c++"
+    subprocess.run([compiler, "-fPIC", "-c", source.name], cwd=source.parent,
+                   check=True, timeout=60)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    assert "value 42" in guest_lines(result), output(result)
+
+
 # A native initializer can call the root through another thread. That thread
 # needs the linker addresses before the initializer starts and waits for it.
 @pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
@@ -4194,6 +4333,34 @@ def test_load_of_file_that_ends_early_fails_and_runs_nothing(
     assert loaded.returncode == 1, output(loaded)
     assert "ends before" in loaded.stderr, output(loaded)
     assert "ran" not in loaded.stdout, output(loaded)
+
+
+def test_load_of_file_with_an_invalid_name_kind_fails_and_runs_nothing(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path / "app" / "main.d", """
+        module main;
+        extern(C) extern __gshared int optind;
+        int main() { return optind + 41; }
+        """)
+    target = tmp_path / "program.sbc"
+    saved = run_sb("--backend=bytecode", "--no-optimise-image",
+                   f"--save={target}", str(tmp_path / "app"), cwd=tmp_path)
+    assert saved.returncode == 0, output(saved)
+
+    contents = bytearray(target.read_bytes())
+    symbol = b"optind"
+    last_symbol = len(symbol).to_bytes(8, "little") + symbol
+    count_offset = contents.index(last_symbol) + len(last_symbol)
+    kind_offset = count_offset + 8
+    assert int.from_bytes(contents[count_offset:kind_offset], "little") > 0
+    assert contents[kind_offset] == 0
+    contents[kind_offset] = 255
+    target.write_bytes(contents)
+
+    loaded = run_sb(f"--load={target}", cwd=tmp_path)
+    assert loaded.returncode == 1, output(loaded)
+    assert "the program file holds names that do not match" in loaded.stderr
 
 
 # A program from `--load` runs as an executable does: its first argument is
