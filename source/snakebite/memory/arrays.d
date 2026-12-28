@@ -94,16 +94,29 @@ package(snakebite) size_t grownCapacity(in size_t capacity)
 package(snakebite) struct Arrays(T) {
     @disable this(this);
 
+    // Its items have no initial value: most of them get a copy of another item
+    // as their first value.
     private T[] _free;
 
     // An array of `numItems` items.
     package(snakebite) T[] take(in size_t numItems) @safe nothrow pure {
+        // `auto`: the caller sets the items.
+        auto taken = takeUnset(numItems);
+        foreach (ref item; taken)
+            item = T.init;
+        return taken;
+    }
+
+    // As above, for a caller that sets each item.
+    private T[] takeUnset(in size_t numItems) @safe nothrow pure {
         import std.algorithm.comparison: max;
 
         enum numItemsAtOnce = 256;
 
         if (_free.length < numItems)
-            _free = initialItems!T(max(numItems, numItemsAtOnce));
+            _free = minimallyInitializedArray!(T[])(
+                max(numItems, numItemsAtOnce),
+            );
         // `auto`: the caller sets the items.
         auto taken = _free[0 .. numItems];
         _free = _free[numItems .. $];
@@ -116,7 +129,7 @@ package(snakebite) struct Arrays(T) {
         if (items.length == 0)
             return null;
         // `auto`: it gets the items.
-        auto kept = take(items.length);
+        auto kept = takeUnset(items.length);
         kept[] = items[];
         return kept;
     }
