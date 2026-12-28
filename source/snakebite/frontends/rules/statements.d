@@ -465,6 +465,8 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return switchStatement(reading, node);
         case foreach_:
             return foreachStatement(reading, node);
+        case throw_:
+            return throwStatement(reading, node);
         case return_:
             if (!canReturn(reading)) {
                 reading.invalid;
@@ -506,6 +508,60 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 templateParameter, lateName, mixedPart, fileName, lineNumber:
             internalFailure(text(kind, notStatement));
     }
+}
+
+
+private Flow throwStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.classes: classOfObjectModule, isSameOrBase;
+    import snakebite.frontends.rules.functions: checkThrownScope;
+    import snakebite.frontends.rules.lifetimes: resultAtEnd;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.language.traversal.expressionend: FullExpressionEnd;
+
+    const operand = reading.firstChild(node);
+    bool isError;
+    // dmd counts the type of the operand for a throw statement. In particular
+    // the operand of a throw of an Error can call a function that may throw.
+    reading.uncounted({
+        beginExpression(reading);
+        const value = reading.withoutEnum(expression(reading, operand));
+        if (reading.isInvalid)
+            return;
+        // `auto`: resolving a class can change it.
+        auto elaboration = reading.elaboration;
+        const throwable = classOfObjectModule(
+            *elaboration,
+            Identifiers.WellKnown.Throwable_,
+        );
+        if (throwable.isNull || !isSameOrBase(*elaboration, throwable.get,
+                value.type)) {
+            reading.invalid;
+            return;
+        }
+        checkThrownScope(reading, operand);
+        const error = classOfObjectModule(
+            *elaboration,
+            Identifiers.WellKnown.Error_,
+        );
+        isError = !error.isNull
+            && isSameOrBase(*elaboration, error.get, value.type);
+        const result = resultAtEnd(
+            reading, value, FullExpressionEnd.Position.throwOperand, operand,
+        );
+        static if (Reading.hasCode) {
+            if (reading.isInvalid)
+                return;
+            const place = reading.placeOf(result);
+            stopNext(reading, node, StoppedOperation.throw_);
+            reading.throwObject(place);
+        }
+    });
+    if (reading.isInvalid)
+        return Flow.init;
+    if (isError)
+        return Flow(Exits(throws: true), Exits.init);
+    reading.addThrow(Finding.broken);
+    return Flow.of(Exits(throws: true));
 }
 
 
@@ -1240,7 +1296,7 @@ private Visible visibilityOf(in Scope source, in NodeIndex node) @safe {
         // The next element checks the names that its text declares.
         case expansion, templateMixin, compound, expression, if_, while_, do_,
                 for_, foreach_, switch_, finalSwitch, case_, caseRange,
-                default_, label, return_, break_, continue_, breakTo,
+                default_, label, return_, throw_, break_, continue_, breakTo,
                 continueTo, goto_, gotoCase, gotoDefault, assert_, staticAssert,
                 importedName, attribute, fullImport, message, with_, missing,
                 scopeGuard, tryFinally:

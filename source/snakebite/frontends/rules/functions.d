@@ -1419,6 +1419,17 @@ private auto scopeParameters(Reading)(
 }
 
 
+// D checks which `scope` references a throw can let escape.
+package void checkThrownScope(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!reading.elaboration.hasDip1000 || reading.function_.isNone)
+        return;
+    const function_ = reading.elaboration.functionAt(reading.function_);
+    foreach (each; scopeParameters(reading, function_))
+        if (usesSlot(reading, node, each.parameter.slot))
+            reading.notImplemented(node, "`throw` of a scope parameter");
+}
+
+
 // With `-preview=dip1000`, D does not permit a `scope` parameter in what the
 // function returns, also when the function is not `@safe` (`onValue` of
 // `escape.d`). When D infers the attributes of the function, it makes the

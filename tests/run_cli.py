@@ -11390,6 +11390,39 @@ def test_failed_block_precondition_stops_function_body(
     assert "function body ran" not in result.stdout
 
 
+def test_throw_statement_can_reach_a_return_on_another_path(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        int recoverable(bool fails, Exception exception) {
+            if (fails)
+                throw exception;
+            return 42;
+        }
+
+        void fatal(bool fails, const(Error) exception) nothrow {
+            if (fails)
+                throw exception;
+        }
+
+        void main() {
+            fatal(false, null);
+            assert(recoverable(false, null) == 42);
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

@@ -41,7 +41,7 @@ package(snakebite) struct Identifiers {
         "isVirtualFunction", "isVirtualMethod", "isZeroInit",
         "needsDestruction", "parent",
         "nogc", "property", "safe", "system", "trusted",
-        "object",
+        "object", "Throwable", "Error",
         "__ctfe",
         "disable", "live",
         // The languages that a function can have, and what a `pragma` says of
