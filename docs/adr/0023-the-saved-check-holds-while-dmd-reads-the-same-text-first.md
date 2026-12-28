@@ -35,8 +35,12 @@ point.
    after that body, and it needs none when each late module comes before it.
    It is of no importance if dmd reported the errors of the module.
 3. The record says nothing of the function bodies and of the instances that
-   they make. The fused frontend analyses these in full, or it stops
-   (ADR-0022).
+   they make. The fused frontend must analyse these as dmd does, or stop
+   (ADR-0022). The record is exact only where it does so: a record cannot
+   correct another result of the fused frontend. Three classes of such results
+   are open: an error in the body of a function that dmd analyses for its
+   return type (#1289), a `static if` that sees a member that dmd adds later
+   (#1290), and a unit test that counts as a member (#1291).
 4. When the fused frontend comes to an import of a module that dmd did not check
    for the record, or of one with an error that dmd did not report, dmd checks
    the program before the fused frontend goes on.
@@ -47,8 +51,13 @@ point.
 6. A comment or a line that moves text needs no check when dmd took no value
    from a position that moved. All positions go through a few functions of dmd,
    and the patch is in these.
-7. dmd numbers some names while it parses, in all modules. An edit of a body
-   that can change how many of these it has needs a check.
+7. dmd numbers some names while it parses: first those of the root modules,
+   then those of the imported ones. dmd says which function bodies have
+   something with such a name, and an edit of one of these needs a check. An
+   edit can also add such a thing to a body. The fused frontend has none of
+   them and stops there, so dmd checks the program (decision 11). It also stops
+   when a program looks for a name that only the compiler can declare. Who adds
+   one of these things to the fused frontend must replace this rule.
 8. A new unit test needs no check when it comes after the last late module, its
    attributes name nothing, and dmd gave the program no unit tests and no value
    that has their number.
@@ -63,8 +72,8 @@ point.
 ## Considered options
 
 - The owner accepted one difference on 2026-12-24: the order in which function
-  bodies reach modules that import each other. The owner then took it back: no
-  difference from dmd is accepted.
+  bodies reach modules that import each other. The owner then took it back: the
+  requirement is no difference from dmd.
 - A late module that does not depend on the order of the imports needs no
   check. Rejected: to show it, dmd analysed the modules a second time in a copy
   of the process and in another order. Two orders can both be consistent and
@@ -94,8 +103,13 @@ point.
   each edit of a body. A test runner in the last root module can make this so.
 - A change of a declaration in a root module makes one slow run, also when the
   program stays valid.
-- An edit of an anonymous class, of a local aggregate, or of the parameters of a
-  function literal with no types makes one slow run.
+- An edit of a function body that has a class with no name, a bit field with no
+  name, an invariant, or a function literal with a parameter with no type makes
+  one slow run.
+- While the fused frontend stops at something in a program, dmd runs after each
+  edit of that program.
+- The record needs a digest of each imported file, so the first check of a
+  program costs more than with no record.
 - A program that takes a line number at compile time outside a function body
   makes a slow run after each edit that adds or removes a line. A program that
   takes the time of the compile makes a slow run each time.

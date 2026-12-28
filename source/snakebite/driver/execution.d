@@ -400,7 +400,7 @@ public struct CheckedProgram {
 
         // dmd prints the errors of a program that also has something that the
         // fused frontend does not have.
-        scope checkBeforeEnd = CheckBeforeEnd(&_check.ensureProgram);
+        scope checkBeforeEnd = CheckBeforeEnd(&errorsOfDmd);
         // `auto`: it gets the two delegates.
         auto input = fusedInput(_directory, _sources, _hostImportPaths);
         input.onImportedFile = &_check.ensureModule;
@@ -435,6 +435,19 @@ public struct CheckedProgram {
         else
             made.runner.end;
         return result;
+    }
+
+    // The errors that dmd finds in the program, as the user sees them, or null.
+    // `@trusted`: the code of dmd is `@system`. It gets nothing from the caller
+    // that it could keep, and it changes nothing that the caller has.
+    private string errorsOfDmd() @trusted {
+        import std.conv: text;
+
+        try
+            _check.ensureProgram;
+        catch (Exception exception)
+            return text("snakebite: ", exception.msg);
+        return null;
     }
 }
 

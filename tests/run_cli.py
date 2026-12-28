@@ -9553,6 +9553,11 @@ def test_test_runner_of_a_library(
 #
 # A pair that is a hit also needs no run of dmd. dmd writes a new record when it
 # accepts a program, so the same record file shows that dmd did not run.
+#
+# `sb` writes no record when a file of the program changed less than one tick of
+# the clock of the file system before `sb` started. The time from a write to
+# the start of the process is longer than that here. A test with a write in a
+# process that already runs must wait for the next tick.
 @dataclass(frozen=True)
 class EditPair:
     app: str
@@ -10010,6 +10015,60 @@ def test_edit_after_a_saved_check_is_as_with_dmd(
         assert fused.stderr == dmd.stderr
     if pair.is_hit:
         assert not did_dmd_run
+
+
+# dmd counts some names while it parses, first those of the root modules. So each
+# of these changes the name of the class in the imported module, also when
+# nothing uses the function that has it.
+@pytest.mark.parametrize("is_added", [True, False], ids=["added", "removed"])
+@pytest.mark.parametrize(
+    "numbered",
+    [
+        "void f() { alias k = x => x; }",
+        "void f() { alias k = (x, int y) { return x; }; }",
+        "void f() { auto o = new class {}; }",
+        "void f() { struct S { int a : 3; int : 5; } }",
+        "void f() { struct S { invariant { } } }",
+        "void f(T)() { alias k = x => x; }",
+        "void f() { version (none) { alias k = x => x; } }",
+        "version (none) void f() { alias k = x => x; }",
+        "version (none) class C { void f() { alias k = x => x; } }",
+        "version (none) { class C { void f() { alias k = x => x; } } }",
+    ],
+)
+def test_edit_of_a_name_that_dmd_counts(
+    tmp_path: Path, numbered: str, is_added: bool,
+) -> None:
+    without = re.sub(
+        r"alias k = .*?;( };)?|auto o = new class {};|int : 5;|invariant { }",
+        "",
+        numbered,
+    )
+    assert without != numbered
+    module = "module m;\nauto o() { return new class {}; }\n"
+    name = "typeof(o()).stringof"
+    before, after = (without, numbered) if is_added else (numbered, without)
+    program = EditedProgram(
+        tmp_path,
+        EditPair(
+            f"import m;\n{before}" + MAIN, "", "",
+            {"m.d": module + f"pragma(msg, {name});\n"},
+        ),
+    )
+    found = re.search(r"__anonclass\d+", output(program.run("dmd")))
+    assert found
+    write(
+        tmp_path / "lib" / "m.d",
+        module + f'static assert({name} == "{found[0]}", "other number");\n',
+    )
+    program.run("fused")
+    assert program.record()
+
+    program.write_app(f"import m;\n{after}" + MAIN)
+    result = program.run("fused")
+
+    assert result.returncode != 0
+    assert "other number" in output(result)
 
 
 # The text of an imported file decides, not its time stamp.

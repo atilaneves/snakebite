@@ -27,7 +27,8 @@ public struct LoadedFiles {
     // or through other modules.
     public size_t[] reachedRoots;
     // The statements in the root modules that decide too: those that dmd read
-    // before it finished the last imported module.
+    // before it finished the last imported module, and what has a name with a
+    // number that the parser of dmd counts.
     public RootPosition[] decidingStatements;
     // What in the root modules decides with its line or its column too: what
     // dmd took a position from before it finished the last imported module.
@@ -119,6 +120,8 @@ package struct Loading {
     // `@nogc` where it calls `notePosition`.
     private Array!Loc _observedPositions;
     private MadeNames _madeNames;
+    // What has a name with a number that the parser of dmd counts.
+    private Appender!(Loc[]) _numberedNames;
     // Whether the program got the unit tests of something, or a value that has
     // their number.
     private bool _hasUnitTests;
@@ -235,6 +238,13 @@ package struct Loading {
         _madeNames.addLocated(location, prefix, line, column);
     }
 
+    // The parser of dmd made a name from the next number, for what is at
+    // `location`. It reads the root modules first, so each such name of these
+    // changes the ones of the imported modules.
+    package void noteNumberedName(Loc location) nothrow {
+        _numberedNames.put(location);
+    }
+
     // The program got the time or the date of the compile.
     package void noteTime() @safe @nogc nothrow pure {
         _hasTime = true;
@@ -296,7 +306,8 @@ package struct Loading {
         // `auto`: a slice of an `Array` needs a mutable one.
         auto names = searched;
         loaded.decidingStatements =
-            positionsOf(_statements[][0 .. _deciding._numStatements]);
+            positionsOf(_statements[][0 .. _deciding._numStatements])
+            ~ positionsOf(_numberedNames[]);
         loaded.decidingPositions =
             positionsOf(_observedPositions[][0 .. _deciding._numPositions])
             ~ positionsOf(names._locations[]);
@@ -787,6 +798,10 @@ static if (hasObserver) {
             uint column,
         ) {
             _loading.noteLocatedName(location, prefix, line, column);
+        }
+
+        void onNumberedName(Loc location) {
+            _loading.noteNumberedName(location);
         }
 
         void onText(const(char)[] text) {

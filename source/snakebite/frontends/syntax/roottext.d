@@ -28,8 +28,6 @@ package(snakebite) struct RootText {
     // The tokens outside the function bodies and the plain unit tests, in the
     // order of the text and with a space after each token.
     private string _text;
-    // What makes dmd number names while it parses the function bodies.
-    private string _numberedNames;
     // The function bodies without those of the plain unit tests, in the order
     // of the text. A body can decide too, for example when dmd runs the
     // function to know a condition, but only dmd knows which bodies it read.
@@ -139,7 +137,6 @@ package(snakebite) struct RootText {
 
         SHA256 digest;
         digest.put(_text.representation);
-        digest.put(_numberedNames.representation);
         putTests(digest, tests);
         final switch (extent) with (Extent) {
             case declarations:
@@ -342,7 +339,6 @@ private struct RootTextReader {
     private Token _token;
     private Token _previous;
     private Appender!(char[]) _text;
-    private Appender!string _numberedNames;
     private FunctionBody[] _bodies;
     private PlainTest[] _tests;
     private Declaration[] _declarations;
@@ -350,8 +346,6 @@ private struct RootTextReader {
     // Whether a `unittest` block can be a plain one where the token is. It
     // cannot in a template, where each instance has one.
     private bool _canHavePlainTest = true;
-    // The tokens of the function body that the token is in.
-    private Appender!(Token[]) _bodyTokens;
     private bool _isInBody;
     private bool _hasError;
 
@@ -391,7 +385,6 @@ private struct RootTextReader {
         return RootText(
             _source.text[0 .. $ - Source.end.sizeof],
             _text[].idup,
-            _numberedNames[],
             _bodies,
             _tests,
             _declarations,
@@ -490,6 +483,10 @@ private struct RootTextReader {
         // `auto`: the loop changes it.
         auto isFunction = startsContract(_token);
         bool isAggregate;
+        // The fused frontend passes over the block of a class in a `version`
+        // that is not taken. So it does not find there what it stops at, such
+        // as what gives a name the next number of dmd, and all of it counts.
+        bool isClass;
         // Whether the text is in a value. No block in it is a function body
         // of the module, and all of the text counts.
         bool isValue;
@@ -506,6 +503,10 @@ private struct RootTextReader {
                 _canHavePlainTest = _canHavePlainTest && prefix._isOfGroup;
                 take;
                 return true;
+            }
+            if (_token == Token.Kind.braceOpen && isClass) {
+                readGroup;
+                return false;
             }
             if (_token == Token.Kind.braceOpen && !isValue) {
                 if (!isFunction || isAggregate) {
@@ -541,6 +542,7 @@ private struct RootTextReader {
                 isFunction = isFunction || _token == Keyword.unittest_
                     || _token == Keyword.invariant_;
                 isAggregate = isAggregate || startsAggregate(_token);
+                isClass = isClass || _token == Keyword.class_;
                 if (_token != Keyword.unittest_)
                     prefix.add(_token);
                 take;
@@ -675,175 +677,7 @@ private struct RootTextReader {
         _isInBody = true;
         readGroup;
         _isInBody = false;
-        putNumberedNames(_bodyTokens[]);
-        _bodyTokens.clear;
         return FunctionBody(start, _previous.end);
-    }
-
-    // Puts the tokens that say how many names with a number dmd makes while it
-    // parses a function body: one for each class with no name, for each bit
-    // field with no name, for each invariant, and for each parameter of a
-    // function literal that has no type. An edit that changes the number gives
-    // another number to each name that dmd makes later, also in the imported
-    // modules. dmd parses the root modules first.
-    private void putNumberedNames(in Token[] tokens) @safe {
-        import std.algorithm.comparison: min;
-
-        for (size_t i = 0; i < tokens.length; ++i) {
-            const token = tokens[i];
-            // `x => x + 1`
-            const isParameter = token == Token.Kind.arrow
-                && i > 1 && isAnyName(tokens[i - 1])
-                && tokens[i - 2] != Token.Kind.at_;
-            if (isParameter)
-                _numberedNames.put("x => ");
-            else if (startsAggregateBody(tokens[i .. $])) {
-                // All of the last three are in an aggregate with a body.
-                const end = i + lengthOfAggregate(tokens[i .. $]);
-                putTokens(tokens[startOfGroups(tokens, i) .. end]);
-                i = end - 1;
-            } else if (token == Token.Kind.parenOpen) {
-                const end = i + lengthOfGroup(tokens[i .. $]);
-                // `(x, y) => x + y`
-                const isLiteral = canStartLiteral(tokens, i, end)
-                    && hasLoneName(tokens[i .. end]);
-                if (isLiteral) {
-                    const first = startOfGroups(tokens, i);
-                    putTokens(tokens[first .. min(end + 1, tokens.length)]);
-                }
-            }
-        }
-    }
-
-    private void putTokens(in Token[] tokens) @safe {
-        foreach (token; tokens) {
-            _numberedNames.put(spellingOf(token));
-            _numberedNames.put(' ');
-        }
-        _numberedNames.put('\\');
-    }
-
-    // Whether `tokens` starts with the declaration of an aggregate, and not
-    // with the keyword in an `is(T == struct)`.
-    private static bool startsAggregateBody(in Token[] tokens)
-        @safe @nogc nothrow pure
-    {
-        const token = tokens[0];
-        const isAggregate = token == Keyword.struct_
-            || token == Keyword.class_ || token == Keyword.union_
-            || token == Keyword.interface_;
-        return isAggregate && tokens.length > 1
-            && tokens[1] != Token.Kind.parenClose
-            && tokens[1] != Token.Kind.comma;
-    }
-
-    // The number of tokens up to the end of the block or of the `;`.
-    private static size_t lengthOfAggregate(in Token[] tokens)
-        @safe @nogc nothrow pure
-    {
-        size_t length = 0;
-        while (length < tokens.length) {
-            const token = tokens[length];
-            const isGroup = closeOf(token) != Token.Kind.end;
-            length += isGroup ? lengthOfGroup(tokens[length .. $]) : 1;
-            if (token == Token.Kind.braceOpen || token == Token.Kind.semicolon)
-                break;
-        }
-        return length;
-    }
-
-    // The number of tokens of the group that `tokens` starts with.
-    private static size_t lengthOfGroup(in Token[] tokens)
-        @safe @nogc nothrow pure
-    {
-        size_t depth;
-        foreach (index, token; tokens) {
-            if (closeOf(token) != Token.Kind.end)
-                ++depth;
-            else if (closesGroup(token) && --depth == 0)
-                return index + 1;
-        }
-        return tokens.length;
-    }
-
-    private static bool closesGroup(in Token token) @safe @nogc nothrow pure {
-        return token == Token.Kind.parenClose
-            || token == Token.Kind.bracketClose
-            || token == Token.Kind.braceClose;
-    }
-
-    // Whether the `(...)` from `start` to `end` can have the parameters of a
-    // function literal: a body, a contract or an attribute follows it, and no
-    // keyword of a statement is before it.
-    private static bool canStartLiteral(
-        in Token[] tokens,
-        in size_t start,
-        in size_t end,
-    ) @safe @nogc nothrow pure {
-        import std.algorithm.comparison: among;
-
-        if (end >= tokens.length)
-            return false;
-        const next = tokens[end];
-        const isNext = next == Token.Kind.arrow
-            || next == Token.Kind.braceOpen || next == Token.Kind.at_
-            || next.isKeyword;
-        const isOfStatement = start != 0 && tokens[start - 1].isKeyword
-            && tokens[start - 1].keyword.among(
-                Keyword.if_,
-                Keyword.while_,
-                Keyword.for_,
-                Keyword.foreach_,
-                Keyword.foreach_reverse_,
-                Keyword.switch_,
-                Keyword.with_,
-                Keyword.synchronized_,
-                Keyword.catch_,
-                Keyword.scope_,
-                Keyword.version_,
-                Keyword.debug_,
-            ) != 0;
-        return isNext && !isOfStatement;
-    }
-
-    // Whether the group `tokens` has a name with `,`, `)` or `...` after it.
-    private static bool hasLoneName(in Token[] tokens)
-        @safe @nogc nothrow pure
-    {
-        foreach (index, token; tokens[0 .. $ - 1]) {
-            const next = tokens[index + 1];
-            const endsParameter = next == Token.Kind.comma
-                || next == Token.Kind.parenClose
-                || next == Token.Kind.ellipsis;
-            if (isAnyName(token) && endsParameter)
-                return true;
-        }
-        return false;
-    }
-
-    private static bool isAnyName(in Token token) @safe @nogc nothrow pure {
-        return token.isName || token == Token.Kind.foreignIdentifier;
-    }
-
-    // The index of the token before the token `index` and before the groups
-    // that end there: `cast(T) (x) {` and `f(T)(x) {` are not the same.
-    private static size_t startOfGroups(in Token[] tokens, size_t index)
-        @safe @nogc nothrow pure
-    {
-        while (index != 0) {
-            --index;
-            if (tokens[index] != Token.Kind.parenClose)
-                break;
-            size_t depth = 1;
-            while (index != 0 && depth != 0) {
-                --index;
-                if (closesGroup(tokens[index]))
-                    ++depth;
-                else if (closeOf(tokens[index]) != Token.Kind.end)
-                    --depth;
-            }
-        }
-        return index;
     }
 
     private string spellingOf(in Token token) const @safe @nogc nothrow pure {
@@ -855,9 +689,7 @@ private struct RootTextReader {
     private void take() @safe {
         if (_hasError)
             return;
-        if (_isInBody)
-            _bodyTokens.put(_token);
-        else {
+        if (!_isInBody) {
             _text.put(spellingOf(_token));
             _text.put(' ');
         }
