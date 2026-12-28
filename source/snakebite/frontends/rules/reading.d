@@ -10,7 +10,8 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.jumps: Visible;
 import snakebite.frontends.rules.lifetimes: Live;
-import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, LocalIndex, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
@@ -24,6 +25,39 @@ import snakebite.backends.bytecode.vm: AddressOf;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
+
+
+// The expression at `node` names a slice that cannot change, and D can take its
+// length for a constant.
+package struct FixedSlice {
+    package NodeIndex node;
+    // Null for a variable of a function that is not `static`.
+    package Nullable!VariableIndex variable;
+    // The number of elements of such a variable of a function.
+    package uint numElements;
+    // Whether a cast gives its elements another type.
+    package bool isCast;
+    // Whether it is a `~` of strings that cannot change.
+    package bool isJoined;
+
+    // The expression at `to` has the slice of the one at `from` for its value.
+    pragma(inline, true)
+    package void follow(in NodeIndex from, in NodeIndex to)
+        @safe @nogc nothrow pure
+    {
+        if (node == from)
+            node = to;
+    }
+
+    package static FixedSlice ofJoined(in NodeIndex node)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it gets what it is.
+        auto result = FixedSlice(node);
+        result.isJoined = true;
+        return result;
+    }
+}
 
 
 // A use `S(a, b).f` of a field of a literal. dmd takes the field for its value
@@ -326,8 +360,10 @@ package struct Reading(Lookup, Writer) {
     package uint numConditional;
     // The last such use.
     package FieldOfLiteral fieldOfLiteral;
-    // The last `a.b` that is the operand of `&`.
-    package NodeIndex addressedMember;
+    // The last name of a variable whose length D takes for a constant.
+    package FixedSlice fixedSlice;
+    // The last operand of `&`.
+    package NodeIndex addressed;
     // The last `?:` whose constant arms lose something when code stores them.
     package NodeIndex roundedChoice;
     // The last operator or cast on floating point values, which can have a

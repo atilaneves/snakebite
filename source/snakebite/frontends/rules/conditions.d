@@ -933,12 +933,18 @@ private Value chosenArm(Reading)(
     auto chosen = expression(reading, chosenNode);
     reading.settle(chosen);
     const setInChosen = reading.fieldsSet;
+    // `auto`: the expression can be the same slice.
+    auto slice = reading.fixedSlice;
     reading.fieldsSet = beforeArms;
     Value other;
     const isOtherRefused = reading.readDropped({
         other = expression(reading, takesFirst ? parts.second : parts.first);
     });
     joinPaths(reading, setInChosen);
+    if (slice.node == chosenNode) {
+        slice.node = node;
+        reading.fixedSlice = slice;
+    }
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
@@ -966,6 +972,12 @@ private Value chosenArm(Reading)(
         if (hasLifetime(reading, chosen.type)
                 || hasLifetime(reading, other.type))
             reading.notImplemented(parts.first, conditionalOfLives);
+        // dmd still knows the value of the arm after the conversion.
+        if (chosen.isConstant && chosen.type != other.type)
+            reading.notImplemented(
+                chosenNode,
+                "a constant arm of a `?:` with arms of two types",
+            );
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
         auto value = takesFirst

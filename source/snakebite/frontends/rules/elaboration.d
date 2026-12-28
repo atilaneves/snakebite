@@ -779,6 +779,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return first;
     }
 
+    // Makes room for `numParameters` parameters of a function that has room for
+    // fewer of them. The first `numDone` ones are at `first`, and go to the new
+    // place.
+    package uint moveParameters(
+        in uint first,
+        in uint numDone,
+        in uint numParameters,
+    ) @safe nothrow pure {
+        const moved = addParameters(numParameters);
+        foreach (i; 0 .. numDone)
+            _parameters[moved + i] = _parameters[first + i];
+        return moved;
+    }
+
     package void setParameter(
         in uint place,
         in DeclaredFunction.Parameter parameter,
@@ -1539,6 +1553,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         callArguments.put(argument);
     }
 
+    // The arguments of the innermost call, which has its own from `first` on.
+    package inout(CallArgument)[] callArgumentsFrom(in uint first) inout return
+        @safe @nogc nothrow pure
+    {
+        return callArguments.items[first .. $];
+    }
+
+    // The innermost call has none of its arguments from `first` on any more.
+    package void dropCallArguments(in uint first) @safe @nogc nothrow pure {
+        callArguments.truncate(first);
+    }
+
     // The names of modules.
 
     private Names* namesOf(in ModuleIndex module_) @safe nothrow pure {
@@ -1913,13 +1939,10 @@ package struct Local {
     package Type type;
     // Where the frame of the function has it.
     package size_t place;
-    // Whether the frame has its address instead.
-    package bool isRef;
-    // Whether it is the variable of a `foreach` over numbers, which dmd takes
-    // for one that it made.
+    package Reference reference;
+    // Whether dmd takes it for a variable that it made: the variable of a
+    // `foreach` over numbers, or a parameter of a sequence.
     package bool isTemporary;
-    // Whether it is the `this` of a function.
-    package bool isThis;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
@@ -1929,8 +1952,8 @@ package struct Local {
     package InstanceIndex instance;
     // The code that gives a variable its first value, or null for a parameter.
     package Nullable!(CodeWriter.Part) declaration;
-    // What D knows of the value of a variable that cannot change, for an
-    // integer.
+    // What D knows of the value of a variable that cannot change: of an integer,
+    // or of the length of a slice that gets a string.
     package Nullable!Range range;
     // The declaration of a variable, or none for a parameter or a variable that
     // can have no attribute.
@@ -1945,6 +1968,28 @@ package struct Local {
 
     package MemberSlot slot() const @safe @nogc nothrow pure {
         return _slot;
+    }
+
+    // How a local refers to a variable or an object.
+    package enum Reference : ubyte {
+        none,
+        // It is a `ref`: the frame has the address of the variable.
+        ref_,
+        // The frame has the address of a struct or union receiver.
+        this_,
+        // The frame has the object reference itself.
+        classThis,
+    }
+
+    // Whether the frame has its address instead of the value.
+    package bool isRef() const @safe @nogc nothrow pure {
+        return reference == Reference.ref_ || reference == Reference.this_;
+    }
+
+    // Whether this local is the receiver of the function.
+    package bool isThis() const @safe @nogc nothrow pure {
+        return reference == Reference.this_
+            || reference == Reference.classThis;
     }
 }
 

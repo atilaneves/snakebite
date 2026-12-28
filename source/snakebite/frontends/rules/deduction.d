@@ -255,7 +255,7 @@ package Unqualified withoutQualifiers(in Scope scope_, in NodeIndex node)
 // of a slice has none of its qualifiers. When a parameter is only a parameter
 // of the template with qualifiers, `kind` is `qualified`, and the copy has the
 // qualifiers of what it refers to.
-private Type ofCopy(ref TypeTable types, in Type type, in Node.Kind kind)
+package Type ofCopy(ref TypeTable types, in Type type, in Node.Kind kind)
     @safe nothrow pure
 {
     const typeKind = types.kindOf(type);
@@ -771,7 +771,7 @@ private bool haveDefaults(Lookup)(
 
 
 // Whether the pattern at `node` is the last parameter, which takes a sequence.
-private bool isLastSequence(in Parameters parameters, in NodeIndex node)
+package bool isLastSequence(in Parameters parameters, in NodeIndex node)
     @safe @nogc nothrow pure
 {
     const scope_ = parameters.scope_;

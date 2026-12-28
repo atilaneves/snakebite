@@ -164,20 +164,18 @@ private Operand operandOf(Reading)(
             || kind == TypeTable.Kind.staticArray) {
         const from = elaboration.nextOf(value.type);
         // dmd also takes an array whose elements it can copy.
-        const canBeCopied =
-            (!value.isText || from.unqualified == element.unqualified)
+        const isOther = from.unqualified != element.unqualified;
+        const isCopied = !(value.isText && isOther)
             && !from.isAny(BasicType.void_) && !element.isAny(BasicType.void_)
             && conversionOf(*elaboration, value.type, type) == Match.none
             && conversionOf(*elaboration, from, element) != Match.none
             && reading.factsOf(from).size == reading.factsOf(element).size;
-        if (canBeCopied && kind == TypeTable.Kind.staticArray)
-            reading.notImplemented(
-                node,
-                "an append of a static array with other elements",
-            );
-        if (canBeCopied) {
+        if (isCopied) {
+            const own = kind == TypeTable.Kind.staticArray
+                ? as(elaboration.arrayOf(from))
+                : value;
             // A string constant is no value of a type with other elements.
-            const slice = value.isText ? inFrame(reading, value) : value;
+            const slice = own.isText ? inFrame(reading, own) : own;
             return Operand(Operand.Kind.array, slice.reinterpreted(type));
         }
         if (canConvert(reading, value, type, node))

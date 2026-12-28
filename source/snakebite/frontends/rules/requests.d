@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    isIntegerOrVoid, Node, ParameterParts, Qualifiers, Template,
+    isIntegerOrVoid, Node, Operator, ParameterParts, Qualifiers, Template,
     TemplateParameterParts;
 import std.typecons: Nullable;
 
@@ -101,9 +101,9 @@ package InstanceIndex mixinDefinition(Lookup)(
 // The function that a call at `node` of `symbol` means. The arguments for the
 // template are held from `first` on, and those of the call are the last ones
 // of `Elaboration.callArguments`, from `firstCalled` on. What a call means
-// depends only on the types of its arguments and on which of them have an
-// address. `hasReceiver` says whether the first argument is the value that a
-// member of a struct is called on.
+// depends on the types of its arguments, on which of them have an address,
+// and on constants that affect a match. `hasReceiver` says whether the first
+// argument is the value that a member of a struct is called on.
 package Meaning calledMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -198,10 +198,7 @@ package Meaning calledMeaning(Lookup)(
                 elaboration.ofRuntime(value.type, enum_),
             );
         else
-            // dmd folds an argument before it looks for the function.
-            elaboration.hold(
-                Meaning.ofRuntime(value.foldedType, value.hasAddress),
-            );
+            elaboration.hold(runtimeArgument(elaboration, scope_, argument));
     }
     const Arguments arguments = {
         first: first,
@@ -210,6 +207,29 @@ package Meaning calledMeaning(Lookup)(
         hasReceiver: hasReceiver,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// The runtime argument that the overload request holds. D can apply the
+// conversions of a literal to some expressions that give a slice. A slice in
+// storage or one that a call or a runtime `~` gives has only its type.
+private Meaning runtimeArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument argument,
+) {
+    const value = &argument.value;
+    // dmd folds an argument before it looks for the function.
+    const type = value.foldedType;
+    if (!type.isBasic && !value.isConstant
+            && elaboration.kindOf(type) == TypeTable.Kind.dynamicArray) {
+        const item = scope_.node(argument.node);
+        if (value.hasAddress || item.kind == Node.Kind.call
+                || (item.kind == Node.Kind.binary
+                    && item.operator == Operator.concatenate))
+            return Meaning.ofRuntimeSlice(type, value.hasAddress);
+    }
+    return Meaning.ofRuntime(type, value.hasAddress);
 }
 
 
@@ -556,10 +576,19 @@ private Meaning asArgument(Lookup)(
     import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
 
     const typed = elaboration.valueOf(meaning);
+    // D gives an instance another name for a string.
+    const value = valueOfTyped(typed);
+    const isSlice =
+        elaboration.kindOf(typed.type) == TypeTable.Kind.dynamicArray;
+    if (isSlice && value.isText && elaboration.canBeLiteral(value.text))
+        scope_.notImplemented(
+            node,
+            "an array literal of characters as the argument of a template",
+        );
     // A number can have this bit too.
-    if ((typed.bits & keptTypeBit) == 0 || !valueOfTyped(typed).keepsType)
+    if ((typed.bits & keptTypeBit) == 0 || !value.keepsType)
         return meaning;
-    const text = valueOfTyped(typed).text;
+    const text = value.text;
     // The first use of an instance says whether the constant keeps its type.
     if (scope_.node(node).kind != Node.Kind.slice)
         elaboration.addKept(text);
@@ -746,6 +775,7 @@ private Meaning unfinished(Lookup)(
 
 // Makes the instance for `request`, which is the first one for its template,
 // `symbol`, with `arguments`.
+pragma(inline, true)
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -807,18 +837,29 @@ private Meaning newMeaning(Lookup)(
 
 // Whether D refuses the instance `chosen` of a function template with no call:
 // only an argument says what an `auto ref` parameter is.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private bool needsCall(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex chosen,
 ) {
     import snakebite.frontends.rules.functions: defaultOfAutoRef;
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
     import snakebite.frontends.syntax.representation: ParameterParts;
     import std.algorithm.searching: any;
 
     const scope_ = elaboration.scopeOf(chosen);
     const parameters =
         scope_.calledWith(elaboration.instance(chosen).template_);
-    if (!parameters.save.any!(node => scope_.node(node).passedAs.isAuto))
+    // An empty sequence gives no parameter.
+    bool isAutoRef(in NodeIndex node) {
+        return scope_.node(node).passedAs.isAuto && parameterTypesAt(
+            elaboration,
+            scope_,
+            scope_.parts!ParameterParts(node).type,
+        ).length != 0;
+    }
+    if (!parameters.save.any!isAutoRef)
         return false;
     // dmd then permits it in some places.
     foreach (node; parameters.save)
