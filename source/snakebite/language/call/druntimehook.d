@@ -6,6 +6,7 @@ private:
 
 import object: TypeInfo_Class;
 import snakebite.ffi.argumentplan: Register;
+import snakebite.native.address: Address;
 
 
 // A druntime hook either backend calls directly by linker symbol, with
@@ -374,50 +375,44 @@ public struct ClassContent {
     // See `collectorDataOf`.
     public const(void)* collectorData;
     // The class information of the base class.
-    public const(void)* base;
+    public Address base;
     public ubyte[] initialImage;
     public void*[] virtualTable;
-    public const(void)* defaultConstructor;
-    public const(void)* destructor;
+    // The functions, or none.
+    public Address defaultConstructor;
+    public Address destructor;
 }
-
-
-// The class information of a new class before it has its content, and the
-// symbol of the virtual table that its first word refers to. The layout here
-// and below is the one of the druntime in this process: the functions that
-// read the information, such as the ones that cast or destroy an object, are
-// the compiled ones of that druntime.
-public const(ubyte)[] emptyClassInfo() @trusted @nogc nothrow pure {
-    return cast(const(ubyte)[]) TypeInfo_Class.classinfo.m_init;
-}
-
-
-public enum classInfoTableSymbol =
-    "_D" ~ TypeInfo_Class.mangleof[1 .. $] ~ "6__vtblZ";
 
 
 // Where class information has the slice of the initial image of an object.
 public enum size_t initialImageOffset = TypeInfo_Class.m_init.offsetof;
 
 
-// Gives the class information at `place`, which was a copy of
-// `emptyClassInfo`, its content: `ClassInfoToDt` in `glue/toobj.d` of dmd.
-public void writeClassInfo(void* place, ClassContent content) nothrow pure {
+// Gives `info`, new class information that `data` made, its content:
+// `ClassInfoToDt` in `glue/toobj.d` of dmd. The layout is the one of the
+// druntime in this process: the functions that read the information, such as
+// the ones that cast or destroy an object, are the compiled ones of that
+// druntime. `data` is as in `snakebite.language.statics.typedata`.
+public void writeClassInfo(Data)(
+    ref Data data,
+    TypeInfo_Class info,
+    ClassContent content,
+) {
     import snakebite.language.statics.namesignature: signatureOfName;
 
-    // `auto`: it gets its fields.
-    auto info = cast(TypeInfo_Class) place;
     info.m_flags = flagsOf(content.facts);
     info.name = content.name;
     info.nameSig = signatureOfName(content.name);
     info.depth = cast(ushort) content.depth;
     info.m_RTInfo = cast(immutable(void)*) content.collectorData;
-    info.base = cast(TypeInfo_Class) content.base;
+    data.storeReference(&info.base, content.base);
     info.m_init = cast(byte[]) content.initialImage;
     info.vtbl = content.virtualTable;
-    info.defaultConstructor =
-        cast(typeof(info.defaultConstructor)) content.defaultConstructor;
-    info.destructor = cast(void*) content.destructor;
+    data.storeReference(
+        &info.defaultConstructor,
+        content.defaultConstructor,
+    );
+    data.storeReference(&info.destructor, content.destructor);
 }
 
 

@@ -514,11 +514,6 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.addressOfSymbol(symbol, declaredBy);
     }
 
-    // Where `address` is while the program compiles.
-    package const(void)* loaded(in Address address) {
-        return _lookup.loaded(address);
-    }
-
     // The address of `code` as the program has it. `signature` is for a call
     // from native code.
     package auto addressOfGuest(

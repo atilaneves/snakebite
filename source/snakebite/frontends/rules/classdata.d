@@ -41,7 +41,7 @@ private struct ClassData(Lookup) {
         if (!isDefinedElsewhere(*_elaboration, members))
             return newInfo(type);
         return _elaboration.classOf(type).info =
-            loadedSymbol(classInfoSymbol(*_elaboration, type));
+            symbolAddress(classInfoSymbol(*_elaboration, type));
     }
 
     private Address newInfo(in Type type) {
@@ -52,7 +52,14 @@ private struct ClassData(Lookup) {
         import snakebite.language.call.druntimehook:
             ClassContent, collectorDataOf, writeClassInfo;
 
-        const placed = emptyInfo;
+        // `auto`: it writes the data of the program.
+        auto data = _elaboration.typeData;
+        // `auto`: it gets its fields.
+        auto info = data.newObject!TypeInfo_Class;
+        const placed = _elaboration.addressOfTypeInfo(
+            /*symbol*/ null,
+            cast(const(void)*) info,
+        );
         // A method can refer to the class, so the class has its information
         // before that is complete.
         _elaboration.classOf(type).info = placed;
@@ -69,9 +76,9 @@ private struct ClassData(Lookup) {
             (firstMethod + methods.length) * size_t.sizeof,
             size_t.alignof,
         );
-        table[0] = cast(void*) placed.word;
+        data.storeReference(&table[0], placed);
         foreach (i, method; methods)
-            table[firstMethod + i] = entryOf(method);
+            data.storeReference(&table[firstMethod + i], entryOf(method));
         *cast(void**) image.ptr = table.ptr;
         writeFieldsOf(type, image);
         const base = baseOf(*_elaboration, type);
@@ -82,13 +89,13 @@ private struct ClassData(Lookup) {
             collectorData: addressOf(
                 collectorDataOf(pointerBitmapOf(*_elaboration, type)),
             ),
-            base: cast(void*) _elaboration.classInfoOf(base.get).word,
+            base: _elaboration.classInfoOf(base.get),
             initialImage: image,
             virtualTable: table,
             defaultConstructor: defaultConstructorOf(type),
             destructor: destructorOf(type),
         };
-        writeClassInfo(cast(void*) placed.word, content);
+        writeClassInfo(data, info, content);
         return placed;
     }
 
@@ -120,28 +127,8 @@ private struct ClassData(Lookup) {
     }
 
     // The address of what the linker symbol `symbol` of another object names.
-    private Address loadedSymbol(in char[] symbol) {
-        import snakebite.native.address: Target;
-
-        const named = _elaboration
-            .addressOfSymbol(symbol, /*declaredBy*/ symbol);
-        return Address(Target.Kind.hostSymbol, _elaboration.loaded(named));
-    }
-
-    // New class information with no content.
-    private Address emptyInfo() {
-        import snakebite.language.call.druntimehook:
-            classInfoTableSymbol, emptyClassInfo;
-
-        const initial = emptyClassInfo;
-        return _elaboration.constantOf(
-            TypeFacts(initial.length, size_t.alignof),
-            (scope ubyte[] bytes) {
-                bytes[] = initial;
-                *cast(size_t*) bytes.ptr =
-                    loadedSymbol(classInfoTableSymbol).word;
-            },
-        );
+    private Address symbolAddress(in char[] symbol) {
+        return _elaboration.addressOfSymbol(symbol, /*declaredBy*/ symbol);
     }
 
     private auto factsOf(in Type type) {
@@ -177,35 +164,34 @@ private struct ClassData(Lookup) {
     }
 
     // The address that calls the function `index`, as each reader of a virtual
-    // table finds it, or null for a function with no body.
-    private void* entryOf(in FunctionIndex index) {
+    // table finds it, or none for a function with no body.
+    private Address entryOf(in FunctionIndex index) {
         import snakebite.frontends.rules.functions: demandBody, isWithoutBody;
         import snakebite.frontends.rules.nativecalls: addressOf;
 
         const function_ = _elaboration.functionAt(index);
         if (isWithoutBody(*_elaboration, function_))
-            return null;
+            return Address.init;
         demandBody(*_elaboration, index);
         if (_elaboration.functionAt(index).findings.returnType.isNull)
             _elaboration.scopeOf(function_.instance).notImplemented(
                 _elaboration.templateOf(function_.instance).calledWith,
                 "a virtual function whose return type D infers",
             );
-        const address = addressOf(*_elaboration, index);
-        return cast(void*) _elaboration.loaded(address);
+        return addressOf(*_elaboration, index);
     }
 
     // The constructor that makes an object of the class `type` with no
     // arguments. One that has only parameters with default arguments is none
     // for dmd.
-    private void* defaultConstructorOf(in Type type) {
+    private Address defaultConstructorOf(in Type type) {
         import snakebite.frontends.rules.aggregates: constructors;
         import snakebite.frontends.rules.classes: classWithConstructor;
         import snakebite.frontends.syntax.representation: Template;
 
         const maker = classWithConstructor(*_elaboration, type);
         if (maker.isNull)
-            return null;
+            return Address.init;
         const scope_ = _elaboration.scopeOfMembers(maker.get);
         foreach (each; constructors(*_elaboration, maker.get)) {
             const record = scope_.template_(each);
@@ -224,16 +210,16 @@ private struct ClassData(Lookup) {
         if (maker.get != type.unqualified)
             stop(type, "a class with a base class whose constructor needs "
                 ~ "default arguments");
-        return null;
+        return Address.init;
     }
 
     // The function that ends the part of an object that the class `type` itself
     // declares.
-    private void* destructorOf(in Type type) {
+    private Address destructorOf(in Type type) {
         import snakebite.frontends.rules.aggregates: declares;
 
         if (!_elaboration.aggregateOf(type).hasDestructor)
-            return null;
+            return Address.init;
         enum name = Identifiers.WellKnown.__dtor_;
         foreach (index; _elaboration.aggregateOf(type).indices) {
             const field = _elaboration.field(index).type;

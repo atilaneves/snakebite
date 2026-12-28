@@ -264,17 +264,6 @@ private struct Compilation {
         return Address(Target.Kind.callbackEntry, callbacks.entryOf(code));
     }
 
-    // Where `address` is while the program compiles. Data of the program that
-    // has it needs no more work before the program runs.
-    package(snakebite.frontends) const(void)* loaded(in Address address) {
-        import snakebite.native.address: Target;
-
-        if (address.target.kind != Target.Kind.functionWord)
-            return cast(const(void)*) _plans.store.wordOf(address.target);
-        const code = cast(const(Function)*) address.word;
-        return _plans.store.callbacks.entryOf(code);
-    }
-
     // The parameters of `function_` as a call finds them. That of an object is
     // no part of it.
     package(snakebite.frontends) auto signatureOf(
