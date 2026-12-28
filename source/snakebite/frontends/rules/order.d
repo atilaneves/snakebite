@@ -70,16 +70,30 @@ package enum Division {
 // expression at `later` ran.
 package Value heldBefore(Reading)(
     ref Reading reading,
-    in Value value,
+    Value value,
     in NodeIndex later,
     in Division division = Division.inOrder,
 ) {
+    hold(reading, value, later, division);
+    return value;
+}
+
+
+// Makes `value` what `heldBefore` gives, with no copy of a value that is that
+// already.
+package void hold(Reading)(
+    ref Reading reading,
+    ref Value value,
+    in NodeIndex later,
+    in Division division,
+) {
     if (!value.isShared)
-        return reading.settled(value);
+        return reading.settle(value);
     const canFail = value.access != Access.direct;
     const isLoaded = canAssign(reading, later)
         || (canFail && canStop(reading, later, division));
-    return isLoaded ? reading.owned(value) : value;
+    if (isLoaded)
+        value = reading.owned(value);
 }
 
 

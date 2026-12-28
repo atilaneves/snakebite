@@ -15,7 +15,7 @@ import std.algorithm.comparison: min;
 
 
 // Whether D converts `value` to `type` with no cast. `type` is not `void`.
-package Targets.Answer implicitConversion(in Value value, in BasicType type)
+package Targets.Answer implicitConversion(in ref Value value, in BasicType type)
     @safe @nogc nothrow pure
 {
     // Most values have the type already.
@@ -26,7 +26,7 @@ package Targets.Answer implicitConversion(in Value value, in BasicType type)
 
 
 // All that D converts `value` to with no cast.
-package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
+package Conversions conversionsOf(in ref Value value) @safe @nogc nothrow pure {
     if (!value.isUsable)
         return Conversions.init;
     // Not `auto`, which is `const` here: it gets the targets of the value
@@ -48,7 +48,7 @@ package Conversions conversionsOf(in Value value) @safe @nogc nothrow pure {
 
 // `value` when its type is enough for a conversion, as after a cast to that
 // type.
-package Value asResult(in Value value) @safe @nogc nothrow pure {
+package Value asResult(in ref Value value) @safe @nogc nothrow pure {
     const own = conversionsOf(value);
     const type = targetsOfType(value.basic);
     // `auto`: it gets the targets of the type.
@@ -67,7 +67,7 @@ package Value asResult(in Value value) @safe @nogc nothrow pure {
 
 // `value` after dmd folds its expression: a cast of a constant is then a
 // constant.
-package Value folded(in Value value) @safe @nogc nothrow pure {
+package Value folded(in ref Value value) @safe @nogc nothrow pure {
     // `auto`: it loses what the expression shows.
     auto result = value.reinterpreted(value.foldedType);
     if (value.isConstant)
@@ -85,7 +85,7 @@ package Value folded(in Value value) @safe @nogc nothrow pure {
 
 
 // The enum that D converts `value` to: its own type is the first one.
-package EnumTarget enumTargetOf(in Value value) @safe @nogc nothrow pure {
+package EnumTarget enumTargetOf(in ref Value value) @safe @nogc nothrow pure {
     return value.type.isEnumOfIntegers && !value.conversions.enum_.isFolded
         ? EnumTarget(value.type, EnumTarget.Match.exact)
         : value.conversions.enum_;
@@ -100,7 +100,7 @@ private bool isEnumOfIntegers(in Type type) @safe @nogc nothrow pure {
 
 // The enum that D converts the integer `value` to after a cast to `type`: see
 // `castTo` in `dcast.d` of dmd.
-package EnumTarget enumTargetAfterCast(in Value value, in Type type)
+package EnumTarget enumTargetAfterCast(in ref Value value, in Type type)
     @safe @nogc nothrow pure
 {
     if (value.type == type)
@@ -142,7 +142,7 @@ private bool isCopied(in Type from, in Type to) @safe @nogc nothrow pure {
 // As above, for the operand `value` of an operator that gives both operands the
 // type `type`. `isKept` says whether dmd leaves this one as it is.
 package EnumTarget enumTargetOfOperand(
-    in Value value,
+    in ref Value value,
     in BasicType type,
     in bool isKept,
 ) @safe @nogc nothrow pure {
@@ -197,9 +197,10 @@ private EnumTarget withoutFolded(in EnumTarget target)
 
 // What D converts `value` to after it casts it to another type. `result` is the
 // value after the cast.
-package Conversions conversionsAfterCast(in Value value, in Value result)
-    @safe @nogc nothrow pure
-{
+package Conversions conversionsAfterCast(
+    in ref Value value,
+    in ref Value result,
+) @safe @nogc nothrow pure {
     const before = conversionsOf(value);
     const enum_ = enumTargetAfterCast(value, Type(result.basic));
     const type = targetsOfType(result.basic);
@@ -259,7 +260,7 @@ private Targets wideTargetsOf(in BasicType from) @safe @nogc nothrow pure {
 
 
 // D also converts a value to a type that has each value of its range.
-private Targets targetsOfRange(in Value value) @safe @nogc nothrow pure {
+private Targets targetsOfRange(in ref Value value) @safe @nogc nothrow pure {
     if (!value.range.isExact)
         return targetsWhere!(to => Targets.Answer.undecided);
     if (value.range.isSmall)

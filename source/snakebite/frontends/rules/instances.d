@@ -233,12 +233,11 @@ package struct Instances {
         @nogc
     {
         import snakebite.frontends.rules.hashindex: hashOf;
-        import snakebite.frontends.syntax.numbertable: mixed;
 
         // `auto`: each argument changes it.
         auto hash = hashOf(symbol);
         foreach (argument; arguments)
-            hash = mixed(hash, hashOf(argument));
+            hash = hashOf(argument, hash);
         return hash;
     }
 
