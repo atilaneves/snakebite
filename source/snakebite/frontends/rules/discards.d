@@ -131,11 +131,11 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const type = operand.value.basic.promoted;
             return discardedCast(reading, operand, type);
         }
-        case index:
-            return discardedElement(reading, node);
+        case index, slice:
+            return discardedBracket(reading, node);
         case integer, boolean, binary, not:
         case null_, floating_, string_, dollar, functionLiteral, missing,
-                addressOf, dereference, slice, arrayLiteral, is_, traits,
+                addressOf, dereference, arrayLiteral, is_, traits,
                 namedArgument, basicType, obsoleteType, qualified, pointer,
                 functionType, parameterType, typeof_, vector, super_, typeid_,
                 fileName, lineNumber:
@@ -157,15 +157,17 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// As `discarded`, for `a[b]`. When `a` is a sequence of parameters, it is a
-// variable that dmd made.
-private Discarded discardedElement(Reading)(
+// When `a` is a sequence of parameters, `a[b]` is a variable that dmd made.
+private Discarded discardedBracket(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.lifetimes: kept;
 
+    const start = reading.mark;
     const value = expression(reading, node);
+    if (value.unused == Unused.ofCall)
+        return discardedCallResult(reading, node, value, start);
     const isVariable = value.unused == Unused.ofTemporary;
     reading.drop(kept(reading, value, node));
     const use = isVariable ? Use.accepted : Use.useless;
@@ -179,11 +181,22 @@ private Discarded discardedValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
+    const start = reading.mark;
+    const value = expression(reading, node);
+    return discardedCallResult(reading, node, value, start);
+}
+
+
+// What D permits when nothing uses `value`, which is or can be from a call.
+private Discarded discardedCallResult(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Reading.Mark start,
+) {
     import snakebite.frontends.rules.attributes: checkAttributesOfType;
     import snakebite.frontends.rules.lifetimes: isDestroyed, kept;
 
-    const start = reading.mark;
-    const value = expression(reading, node);
     if (reading.isInvalid)
         return Discarded.init;
     const unused = value.withNoUse;
@@ -211,7 +224,7 @@ private Discarded discardedValue(Reading)(
             return Discarded(unused, Use.accepted);
         case ofComma:
             return Discarded(unused, Use.acceptedInCast);
-        case refused:
+        case refused, ofCall:
             break;
     }
     if (isPart || value.isLiteral)

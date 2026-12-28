@@ -4,11 +4,11 @@ module snakebite.frontends.rules.expressions;
 private:
 
 
-import snakebite.frontends.rules.appends: appendAssignment;
 import snakebite.frontends.rules.arrayliterals: literalOf, literalValue;
 import snakebite.frontends.rules.arrays: elementsAssignment;
 import snakebite.frontends.rules.assignments:
-    assignment, compoundAssignment, Kept, step, usedAssignment;
+    assignment, assignmentTargetType, compoundAssignment, Kept, step,
+    usedAssignment;
 import snakebite.frontends.rules.calls: callValue;
 import snakebite.frontends.rules.conditions:
     conditionalValue, logical, negation;
@@ -136,16 +136,29 @@ package Value assigned(Reading)(
     in Kept kept,
 ) {
     const operator = reading.node(node).operator;
-    if (operator == Operator.concatenate)
-        return appendAssignment(reading, node);
     if (operator != Operator.none)
         return compoundAssignment(reading, node, kept);
-    const target = reading.node(reading.firstChild(node));
-    if (target.kind == Node.Kind.slice)
+    const target = reading.firstChild(node);
+    if (reading.node(target).kind == Node.Kind.slice
+            && targetsElements(reading, target))
         return elementsAssignment(reading, node, kept);
     return kept == Kept.none
         ? assignment(reading, node, kept)
         : usedAssignment(reading, node);
+}
+
+
+// When the brackets at `node` call a member, an assignment changes the
+// place that the function returns. For an array it changes the elements.
+private bool targetsElements(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.typetable: hasMembers;
+
+    const type = assignmentTargetType(reading, reading.firstChild(node));
+    if (type.isNull)
+        return true;
+    // `auto`: a base type can add qualifiers to the type table.
+    auto elaboration = reading.elaboration;
+    return !elaboration.kindOf(elaboration.valuesOf(type.get)).hasMembers;
 }
 
 

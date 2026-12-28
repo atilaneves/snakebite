@@ -24,6 +24,34 @@ import snakebite.frontends.syntax.representation:
 import std.typecons: nullable, Nullable;
 
 
+// The text that D passes to the template of an overloaded operator.
+package string spelling(in Operator operator) @safe @nogc nothrow pure {
+    final switch (operator) with (Operator) {
+        case none: return "=";
+        case add, plus: return "+";
+        case subtract, negate: return "-";
+        case multiply: return "*";
+        case divide: return "/";
+        case modulo: return "%";
+        case bitAnd: return "&";
+        case bitOr: return "|";
+        case bitXor: return "^";
+        case shiftLeft: return "<<";
+        case shiftRight: return ">>";
+        case unsignedShiftRight: return ">>>";
+        case lessThan: return "<";
+        case lessOrEqual: return "<=";
+        case greaterThan: return ">";
+        case greaterOrEqual: return ">=";
+        case equal: return "==";
+        case notEqual: return "!=";
+        case identical: return "is";
+        case notIdentical: return "!is";
+        case concatenate, complement: return "~";
+    }
+}
+
+
 // The two operands of an operator.
 package struct Operands {
     package Value left;

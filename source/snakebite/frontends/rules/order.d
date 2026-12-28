@@ -442,7 +442,7 @@ private alias IsAlsoInMemory = Flag!"IsAlsoInMemory";
 // The type of the expression at `node` when it is a variable, or a field, the
 // length or the pointer of one. Null for each other expression: an `a.b` can
 // also be a call.
-private Nullable!Type partType(Reading)(
+package Nullable!Type partType(Reading)(
     ref Reading reading,
     in NodeIndex written,
     in IsAlsoInMemory isAlsoInMemory = IsAlsoInMemory.no,

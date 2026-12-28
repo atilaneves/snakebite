@@ -121,6 +121,40 @@ package Value callValue(Reading)(
 private enum callOfTemplate = "a call of this template";
 
 
+// The value of the member call that an operator at `node` makes. The code of
+// `receiver` starts at `start`. The operator supplies the template arguments
+// and the source nodes of the call arguments.
+package Value operatorCall(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning member,
+    in CallArgument receiver,
+    in Reading.Mark start,
+    in NodeIndex[] arguments,
+    in Meaning[] templateArguments = null,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const firstCalled = elaboration.callArguments.length;
+    const truncated = elaboration.startCallArguments;
+    scope held = elaboration.startHolding;
+    const firstHeld = held.first;
+    elaboration.addCallArgument(receiver);
+    foreach (argument; templateArguments)
+        elaboration.hold(argument);
+    const isOfNamedClass = isSuper(reading, receiver.node);
+    const memberCall = Callee(member, HasReceiver.yes, isOfNamedClass);
+    const callee = templateArguments.length == 0
+        ? memberCall
+        : templateCallee(reading, node, memberCall, /*hasNoArguments*/ false);
+    if (!callee.meaning.isValid || reading.isInvalid)
+        return reading.invalid;
+    if (!readArguments(reading, node, arguments, firstCalled, callee, start))
+        return Value.init;
+    return callOf(reading, node, callee, firstHeld, firstCalled);
+}
+
+
 // The value that the arguments after `calleeNode` in the expression at `node`
 // make of the struct or the union `type`. `wanted` says where the value goes.
 package Value aggregateValue(Reading)(
@@ -333,7 +367,6 @@ private Callee calleeOf(Reading)(
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.constructors: constructorOfThis;
     import snakebite.frontends.rules.entities: entityOf, isMember, thisValue;
-    import snakebite.frontends.rules.plainfunctions: areFunctions;
     import snakebite.frontends.rules.requests: holdArguments, holdRequest;
     import snakebite.frontends.rules.variables: storedVariable;
 
@@ -358,13 +391,9 @@ private Callee calleeOf(Reading)(
                 holdRequest(*reading.elaboration, reading.source, node),
                 node,
             );
-        checkMixed(reading, node, callee.meaning);
-        if (reading.source.childrenAfter(node, template_).empty)
-            checkDefaults(reading, node, callee.meaning);
-        // Such a function takes no arguments of a template.
-        const isPlain = callee.meaning.isSymbol
-            && areFunctions(*reading.elaboration, callee.meaning);
-        return isPlain ? Callee(Meaning.invalid) : callee;
+        const hasNoArguments =
+            reading.source.childrenAfter(node, template_).empty;
+        return templateCallee(reading, node, callee, hasNoArguments);
     }
     // Most callees are a function of a module, and no value.
     if (kind == Node.Kind.name) {
@@ -517,6 +546,24 @@ private void checkDefaults(Reading)(
     if (template_.numParameters != 0 && template_.numCalledWith != 0
             && hasAllArguments(*reading.elaboration, set, /*numArguments*/ 0))
         reading.notImplemented(node, "`!()` that takes default arguments");
+}
+
+
+// Which callee can take the explicit arguments of the template at `node`.
+private Callee templateCallee(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Callee callee,
+    in bool hasNoArguments,
+) {
+    import snakebite.frontends.rules.plainfunctions: areFunctions;
+
+    checkMixed(reading, node, callee.meaning);
+    if (hasNoArguments)
+        checkDefaults(reading, node, callee.meaning);
+    const isPlain = callee.meaning.isSymbol
+        && areFunctions(*reading.elaboration, callee.meaning);
+    return isPlain ? Callee(Meaning.invalid) : callee;
 }
 
 
@@ -739,6 +786,26 @@ private bool readArguments(Reading)(
     in Callee callee,
     in Reading.Mark start,
 ) {
+    const calleeNode = reading.firstChild(node);
+    return readArguments(
+        reading,
+        node,
+        reading.source.childrenAfter(node, calleeNode),
+        firstCalled,
+        callee,
+        start,
+    );
+}
+
+
+private bool readArguments(Reading, Arguments)(
+    ref Reading reading,
+    in NodeIndex node,
+    Arguments arguments,
+    in uint firstCalled,
+    in Callee callee,
+    in Reading.Mark start,
+) {
     import snakebite.frontends.rules.entities: sequenceAt;
     import snakebite.frontends.rules.lifetimes: checkEnd, StoredValue;
     import snakebite.frontends.rules.order: canAssign;
@@ -768,8 +835,7 @@ private bool readArguments(Reading)(
             elaboration.callArguments[firstCalled].value,
         );
     const objectRead = readOfObject(reading, callee, firstCalled, start);
-    const calleeNode = reading.firstChild(node);
-    foreach (written; reading.source.childrenAfter(node, calleeNode)) {
+    foreach (written; arguments) {
         const argument = unmixed(reading, written);
         if (reading.isInvalid)
             return false;

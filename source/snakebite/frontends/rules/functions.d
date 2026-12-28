@@ -72,15 +72,21 @@ package struct Findings {
         return !only(safe, pure_, nothrow_, nogc).canFind(Finding.unknown);
     }
 
-    // Whether the body keeps each promise in `attributes`.
-    package bool keeps(in FunctionAttributes attributes) const
-        @safe @nogc nothrow pure
+    // Whether the body keeps each promise in `attributes`. When
+    // `allowsUnknown`, a promise fails only when the rules know it fails.
+    package bool keeps(
+        in FunctionAttributes attributes,
+        in bool allowsUnknown = false,
+    ) const @safe @nogc nothrow pure
     {
-        with (Finding)
-            return (safe == kept || attributes.safety != Safety.safe)
-                && (pure_ == kept || !attributes.isPure)
-                && (nothrow_ == kept || !attributes.isNothrow)
-                && (nogc == kept || !attributes.isNogc);
+        bool permits(in Finding finding) {
+            return finding == Finding.kept
+                || (allowsUnknown && finding == Finding.unknown);
+        }
+        return (attributes.safety != Safety.safe || permits(safe))
+            && (!attributes.isPure || permits(pure_))
+            && (!attributes.isNothrow || permits(nothrow_))
+            && (!attributes.isNogc || permits(nogc));
     }
 }
 
