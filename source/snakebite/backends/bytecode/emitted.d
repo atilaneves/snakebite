@@ -54,6 +54,15 @@ package struct PendingExceptionHandler {
     package size_t _handler;
     package size_t _catchOffset;
     package size_t _cleanupEnd = size_t.max;
+
+    // Each instruction that the handler names is now where `places` says.
+    private void moveTo(in size_t[] places) @safe @nogc nothrow pure {
+        _bodyStart = places[_bodyStart];
+        _bodyEnd = places[_bodyEnd];
+        _handler = places[_handler];
+        if (_cleanupEnd != size_t.max)
+            _cleanupEnd = places[_cleanupEnd];
+    }
 }
 
 package struct ColdRange {
@@ -206,6 +215,48 @@ package struct EmittedCode {
         import snakebite.native.value: alignUp;
 
         return alignUp(frameSize, facts.alignment);
+    }
+
+    // Writes each instruction again after `change` changed it. `change` gets
+    // the index that the instruction had, and can emit other instructions
+    // before it: a jump to the instruction goes to these.
+    package void rewrite(Change)(scope Change change) {
+        import snakebite.backends.bytecode.relocation: Place;
+
+        const old = instructions.data.dup;
+        // Where the new code for each instruction starts, and where the
+        // instruction itself is.
+        auto starts = new size_t[old.length + 1];
+        auto places = new size_t[old.length];
+        instructions.truncate(0);
+        foreach (index, each; old) {
+            starts[index] = instructions.length;
+            // Not `auto`, which is `const` here: it changes.
+            Instruction instruction = each;
+            change(index, instruction);
+            places[index] = instructions.length;
+            instructions ~= instruction;
+        }
+        starts[$ - 1] = instructions.length;
+        foreach (ref instruction; instructions.data)
+            if (auto target = branchTargetField(instruction))
+                *target = starts[*target];
+        foreach (ref handler; exceptionHandlers.data)
+            handler.moveTo(starts);
+        foreach (ref reloc; relocs.data)
+            if (reloc.place.section == Place.Section.instruction)
+                reloc.place.index = places[reloc.place.index];
+    }
+
+    // The frame slots where the handlers that start at `index` find what they
+    // catch.
+    package auto caughtAt(in size_t index) const {
+        import std.algorithm.iteration: filter, map;
+
+        return exceptionHandlers.data
+            .filter!(each => each._handler == index)
+            .map!(each => each._catchOffset)
+            .filter!(offset => offset != size_t.max);
     }
 
     // Takes back the code, and keeps the storage of the arrays for another

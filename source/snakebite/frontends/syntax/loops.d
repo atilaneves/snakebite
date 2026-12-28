@@ -6,7 +6,8 @@ private:
 
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
-import snakebite.frontends.syntax.representation: ForeachUse, Node;
+import snakebite.frontends.syntax.representation:
+    ForeachUse, Node, TemplateName;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
@@ -33,7 +34,8 @@ package void foreachStatement(ref Parser parser) @safe {
         parser.missing("a `foreach` with more than two variables");
     parser.expect(Token.Kind.semicolon);
     parser.wholeExpression;
-    if (parser.accept(Token.Kind.range)) {
+    const isRange = parser.accept(Token.Kind.range);
+    if (isRange) {
         // D has one variable here.
         if (!second.node.isNone)
             return parser.fail;
@@ -44,9 +46,12 @@ package void foreachStatement(ref Parser parser) @safe {
     if (parser.isInvalid)
         return;
     // What the loop goes over does not see its variables.
-    declare(parser, first);
+    const kind = isRange
+        ? TemplateName.Kind.numbered
+        : TemplateName.Kind.loopVariable;
+    declare(parser, first, kind);
     if (!second.node.isNone)
-        declare(parser, second);
+        declare(parser, second, kind);
     parser.bodyOfLoop;
     const use =
         ForeachUse(hasIndex: !second.node.isNone, isReverse: isReverse);
@@ -126,11 +131,15 @@ private bool endsAfterName(in Token name, in Token next)
 
 
 // Gives `variable` its slot.
-private void declare(ref Parser parser, in LoopVariable variable) @safe {
+private void declare(
+    ref Parser parser,
+    in LoopVariable variable,
+    in TemplateName.Kind kind,
+) @safe {
     import snakebite.frontends.syntax.representation: PassedAs;
     import snakebite.frontends.syntax.templates: declaredSlot;
 
-    const slot = declaredSlot(parser, variable.name);
+    const slot = declaredSlot(parser, variable.name, kind);
     if (parser.isInvalid)
         return;
     // `auto`: it gets what the text says.

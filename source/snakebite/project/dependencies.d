@@ -6,19 +6,35 @@ private:
 import snakebite.project.dub: SourceSet;
 
 
-// Collects image data from a live program without resetting the frontend.
-// `program` runs at most once, only when cache validation needs image source.
-// For startup without a live program, use `prepareStartupDependencies`.
-public const(imported!"snakebite.image.dependency".DependencyImage)* prepareDependencies(
+// Collects image data from a live program without resetting the frontend. For
+// startup without a live program, use `prepareStartupDependencies`.
+public const(imported!"snakebite.image.dependency".DependencyImage)*
+prepareDependencies(
     in string directory,
     in SourceSet sources,
-    scope imported!"snakebite.program".Program delegate() program,
+    imported!"snakebite.program".Program program,
     in imported!"snakebite.image.preparation".Optimise optimise
         = imported!"snakebite.image.preparation".Optimise.yes,
     in bool projectEntry = true,
 ) {
-    return Preparation(directory, sources, optimise, projectEntry
-        ? Mode.projectEntry : Mode.live).run(program);
+    const mode = projectEntry ? Mode.projectEntry : Mode.live;
+    return Preparation(directory, sources, optimise, mode).ofProgram(program);
+}
+
+
+// As above, for a program whose image `source` is known.
+public const(imported!"snakebite.image.dependency".DependencyImage)*
+prepareDependencies(
+    in string directory,
+    in SourceSet sources,
+    in imported!"snakebite.image.preparation".ImageSource source,
+    in imported!"snakebite.image.preparation".Optimise optimise,
+) {
+    import snakebite.image.preparation: SourceFiles;
+
+    // The program did not say which files it imports.
+    return Preparation(directory, sources, optimise, Mode.projectEntry)
+        .prepared(SourceFiles.init, source.defersStartup, () => Analysis(source));
 }
 
 
@@ -28,7 +44,8 @@ public const(imported!"snakebite.image.dependency".DependencyImage)* prepareDepe
 // so constructors can wait for workers that use the frontend. A clean cache
 // hit does not analyse or reset. Unrelated stderr writers must be absent
 // during analysis because diagnostic capture redirects process-wide fd 2.
-public const(imported!"snakebite.image.dependency".DependencyImage)* prepareStartupDependencies(
+public const(imported!"snakebite.image.dependency".DependencyImage)*
+prepareStartupDependencies(
     in string directory,
     SourceSet sources,
     in imported!"snakebite.image.preparation".Optimise optimise
@@ -37,32 +54,20 @@ public const(imported!"snakebite.image.dependency".DependencyImage)* prepareStar
     import snakebite.project.loading: loadProject;
 
     const buildsDependencyImage = true;
-    return Preparation(directory, sources, optimise, Mode.startup).run(
-        () => loadProject(directory, sources, buildsDependencyImage).program);
+    return Preparation(directory, sources, optimise, Mode.startup).atStartup(
+        () => loadProject(directory, sources, buildsDependencyImage).program,
+    );
 }
 
 
-private struct DependencyAnalysis {
-    imported!"snakebite.image.preparation".ImageSource source;
-    string[] inputs;
-}
-
-
-private DependencyAnalysis dependencyAnalysis(
-    imported!"snakebite.program".Program program,
-) {
-    import snakebite.frontend.compiler: withCompilerLock;
+// What the image needs to know of a program.
+private struct Analysis {
     import snakebite.image.preparation: ImageSource;
-    import snakebite.project.imagesource: imageInputs;
 
-    DependencyAnalysis result;
-    withCompilerLock({
-        result = DependencyAnalysis(
-            imageSourceNamed(program, ImageSource.soleModuleName),
-            imageInputs(program),
-        );
-    });
-    return result;
+    ImageSource source;
+    // The files that the compile of `source` can read. A source with no
+    // declarations imports no module of the program, so it has none.
+    string[] inputs;
 }
 
 
@@ -73,29 +78,17 @@ public imported!"snakebite.image.preparation".ImageSource imageSource(
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
     import snakebite.image.preparation: ImageSource;
+    import snakebite.project.imagesource: imageDeclarations;
 
     ImageSource source;
     withCompilerLock({
-        source = imageSourceNamed(program, sourceModuleName(program));
+        source = ImageSource(
+            sourceModuleName(program),
+            defersStartup(program),
+            imageDeclarations(program),
+        );
     });
     return source;
-}
-
-
-// The image source of `program` in the module `moduleName`. The caller holds
-// the compiler lock.
-private imported!"snakebite.image.preparation".ImageSource imageSourceNamed(
-    imported!"snakebite.program".Program program,
-    in string moduleName,
-) {
-    import snakebite.image.preparation: ImageSource;
-    import snakebite.project.imagesource: imageDeclarations;
-
-    return ImageSource(
-        moduleName,
-        defersStartup(program),
-        imageDeclarations(program),
-    );
 }
 
 
@@ -128,7 +121,6 @@ private enum Mode { live, projectEntry, startup }
 
 
 private struct Preparation {
-    import snakebite.program: Program;
     import snakebite.image.dependency: DependencyImage;
     import snakebite.image.preparation: ImageBuild, Optimise;
 
@@ -158,46 +150,122 @@ private struct Preparation {
         _imageDirectory = buildPath(projectStateDirectory(directory), "images");
     }
 
-    private const(DependencyImage)* run(scope Program delegate() program) {
-        import snakebite.image.preparation: ProjectImageCache;
-        import snakebite.frontend.compiler: withScratchFrontend;
-        import std.path: buildPath;
-
-        DependencyAnalysis analysed;
-        bool analysedOnce;
-        DependencyAnalysis analysis() {
-            if (!analysedOnce) {
-                // End scratch analysis before the cache can build or load an
-                // image: its constructors can wait for frontend workers.
-                analysed = _mode == Mode.startup
-                    ? withScratchFrontend(() => dependencyAnalysis(program()))
-                    : dependencyAnalysis(program());
-                analysed.source.defersStartup = analysed.source.defersStartup
-                    && _mode == Mode.projectEntry;
-                analysedOnce = true;
-            }
-            return analysed;
-        }
-
-        auto cache = ProjectImageCache(
-            buildPath(_imageDirectory, "project.json"), settings, _sources.files);
-        auto image = new DependencyImage;
-        const prepared = cache.prepare(*image,
-            () => analysis.source.text,
-            () {
-                _sources.dependencies.build;
-                DependencyImage built;
-                if (analysis.source.declarations.length
-                        || _sources.linkerFiles.length)
-                    built = buildImage(analysis);
-                return ProjectImageCache.Prepared(built,
-                    watchedInputs(analysis.inputs));
-            });
-        return prepared ? image : null;
+    private const(DependencyImage)* ofProgram(
+        imported!"snakebite.program".Program program,
+    ) {
+        return prepared(
+            filesOf(program),
+            defersStartOf(program),
+            () => analysisOf(program),
+        );
     }
 
-    // What decides the record of the project before any analysis. The text
-    // of `_build` holds each of its fields.
+    // The image of a project that `load` analyses, only when the record does
+    // not say the image source.
+    private const(DependencyImage)* atStartup(
+        scope imported!"snakebite.program".Program delegate() load,
+    ) {
+        import snakebite.frontend.compiler: withScratchFrontend;
+        import snakebite.image.preparation: SourceFiles;
+
+        // `auto`: the loader changes the image.
+        auto image = new DependencyImage;
+        const restored = cache.restoreUnanalysed(*image, _sources.files);
+        if (!restored.isNull)
+            return restored.get ? image : null;
+        // End scratch analysis before the cache can build or load an image:
+        // its constructors can wait for frontend workers.
+        SourceFiles files;
+        // `auto`: `prepared` gets a copy that can change.
+        auto analysis = withScratchFrontend({
+            // `auto`: the walk of the program changes it.
+            auto program = load();
+            files = filesOf(program);
+            return analysisOf(program);
+        });
+        return prepared(files, analysis.source.defersStartup, () => analysis);
+    }
+
+    // The image of a program with the source files `files`. `analyse` runs only
+    // when the record does not say the image source of these files.
+    private const(DependencyImage)* prepared(
+        in imported!"snakebite.image.preparation".SourceFiles files,
+        in bool defersStartup,
+        scope Analysis delegate() analyse,
+    ) {
+        import snakebite.image.preparation: prepareImage, ProjectImageCache;
+
+        // `auto`: the loader changes the image.
+        auto image = new DependencyImage;
+        Analysis analysis;
+        const hasImage = cache.prepare(*image, files, defersStartup, {
+            analysis = analyse();
+            return analysis.source;
+        }, {
+            _sources.dependencies.build;
+            DependencyImage built;
+            if (analysis.source.declarations.length
+                    || _sources.linkerFiles.length)
+                built = prepareImage(_build, analysis.source, analysis.inputs,
+                    _imageDirectory);
+            return ProjectImageCache.Prepared(built, analysis.inputs
+                ~ _sources.linkerFiles ~ _sources.dependencies.inputs);
+        });
+        return hasImage ? image : null;
+    }
+
+    private imported!"snakebite.image.preparation".ProjectImageCache cache()
+            const {
+        import snakebite.image.preparation: ProjectImageCache;
+        import std.path: buildPath;
+
+        return ProjectImageCache(
+            buildPath(_imageDirectory, "project.json"), settings);
+    }
+
+    private imported!"snakebite.image.preparation".SourceFiles filesOf(
+        imported!"snakebite.program".Program program,
+    ) const {
+        import snakebite.image.preparation: SourceFiles;
+        import snakebite.project.imagesource: importedFiles;
+
+        return SourceFiles(_sources.files.dup, importedFiles(program));
+    }
+
+    private Analysis analysisOf(
+        imported!"snakebite.program".Program program,
+    ) const {
+        import snakebite.image.preparation: ImageSource;
+        import snakebite.project.imagesource: imageDeclarations, imageInputs;
+
+        const source = ImageSource(
+            ImageSource.soleModuleName,
+            defersStartOf(program),
+            imageDeclarations(program),
+        );
+        const hasDeclarations = source.declarations.length != 0;
+        return Analysis(source, hasDeclarations ? imageInputs(program) : null);
+    }
+
+    // Whether the image defers the start of its modules for `program`. A
+    // session runs no C entry point.
+    private bool defersStartOf(
+        imported!"snakebite.program".Program program,
+    ) const {
+        return isProjectEntry && defersStartup(program);
+    }
+
+    private bool isProjectEntry() const {
+        final switch (_mode) with (Mode) {
+            case projectEntry:
+                return true;
+            case live, startup:
+                return false;
+        }
+    }
+
+    // What decides the image, apart from its source and the files that its
+    // build reads. The text of `_build` holds each of its fields.
     private string settings() const {
         import std.conv: text;
         import std.json: JSONValue;
@@ -205,19 +273,6 @@ private struct Preparation {
 
         return text(_build, JSONValue(_sources.sourceOverrides),
             _sources.dependencies.identity, environment.get("DFLAGS", ""),
-            environment.get("LFLAGS", ""),
-            "\nprojectEntry:", _mode == Mode.projectEntry);
-    }
-
-    private DependencyImage buildImage(in DependencyAnalysis analysis) const {
-        import snakebite.image.preparation: prepareImage;
-
-        return prepareImage(_build, analysis.source, analysis.inputs,
-            _imageDirectory);
-    }
-
-    private string[] watchedInputs(in string[] analysisInputs) const {
-        return analysisInputs ~ _sources.linkerFiles
-            ~ _sources.dependencies.inputs;
+            environment.get("LFLAGS", ""));
     }
 }

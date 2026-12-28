@@ -32,6 +32,16 @@ package bool isPointerOrNull(Reading)(ref Reading reading, in Value value) {
 }
 
 
+// Whether `value` is the address of something: a pointer, a reference to an
+// object, or `null`.
+package bool isAddress(Reading)(ref Reading reading, in Value value) {
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+
+    return isPointerOrNull(reading, value) || (value.isUsable
+        && reading.elaboration.kindOf(value.type).isClassOrInterface);
+}
+
+
 // The address that the pointer `value` is, as an integer. For a constant it is
 // 0 only when the value is `null`.
 package Value asWord(in Value value) @safe @nogc nothrow pure {
@@ -86,8 +96,8 @@ private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
                 // It stops at a member that is not a field.
                 demandFields(*reading.elaboration, type);
                 return false;
-            case basic, pointer, enum_, class_, functionLiteral, function_,
-                    parameter, placeholder:
+            case basic, pointer, delegate_, enum_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return true;
         }
     }
@@ -258,7 +268,8 @@ private Nullable!bool canBeCondition(Reading)(
                 : Nullable!bool.init;
         case enum_:
             return canBeCondition(reading, elaboration.valuesOf(type));
-        case dynamicArray, associativeArray, pointer, class_:
+        case dynamicArray, associativeArray, pointer, delegate_, class_,
+                interface_:
             return true.nullable;
         case staticArray:
             return false.nullable;
@@ -272,7 +283,7 @@ private Nullable!bool canBeCondition(Reading)(
 }
 
 
-// Makes `value` a condition: a pointer is true when it is not null, and a slice
+// Makes `value` a condition: an address is true when it is not null, and a slice
 // when it is not all zero. An integer is itself. Almost each condition is an
 // integer, so the change is in its place, with no copy.
 package void makeCondition(Reading)(
@@ -310,9 +321,7 @@ private Value otherAsCondition(Reading)(
         truth.assignment = value.assignment;
         return truth;
     }
-    const isObject =
-        reading.elaboration.kindOf(value.type) == TypeTable.Kind.class_;
-    if (isPointerOrNull(reading, value) || isObject)
+    if (isAddress(reading, value))
         return value.asWord;
     stopWithoutTruth(reading, value.type, node);
     if (value.isConstant)

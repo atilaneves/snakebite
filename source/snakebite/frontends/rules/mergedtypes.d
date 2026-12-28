@@ -59,11 +59,11 @@ package bool isMerged(
                 addressOf, dereference, moduleScope, dot, instance,
                 arrayLiteral, typeof_, functionType, parameterType, vector, is_,
                 traits, alias_, enumConstant, enumType, enumMember, successor,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_,
-                fullImport, message, lateName, mixedPart, expansion,
-                templateMixin, scopeGuard, tryFinally, typeid_, fileName,
-                lineNumber, new_:
+                aggregate, bases, super_, new_, typeid_, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, lateName, mixedPart, expansion, templateMixin,
+                fileName, lineNumber, scopeGuard, tryFinally:
             return false;
     }
 }
@@ -143,11 +143,11 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 addressOf, dereference, moduleScope, dot, instance,
                 arrayLiteral, typeof_, functionType, parameterType, vector, is_,
                 traits, alias_, enumConstant, enumType, enumMember, successor,
-                aggregate, field, template_, templateParameter, aliasAssign,
-                staticVariable, staticIf, staticForeach, staticAssert, assert_,
-                fullImport, message, lateName, mixedPart, expansion,
-                templateMixin, scopeGuard, tryFinally, typeid_, fileName,
-                lineNumber, new_:
+                aggregate, bases, super_, new_, typeid_, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, lateName, mixedPart, expansion, templateMixin,
+                fileName, lineNumber, scopeGuard, tryFinally:
             return false;
     }
 }
@@ -196,11 +196,11 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     moduleScope, dot, instance, arrayLiteral, typeof_,
                     functionType, parameterType, vector, is_, traits, alias_,
                     enumConstant, enumType, enumMember, successor, aggregate,
-                    field, template_, templateParameter, aliasAssign,
-                    typeid_, fileName, lineNumber, new_,
-                    staticVariable, staticIf, staticForeach, staticAssert,
-                    assert_, fullImport, message, lateName, mixedPart,
-                    expansion, templateMixin, scopeGuard, tryFinally:
+                    bases, super_, new_, typeid_, field, template_,
+                    templateParameter, aliasAssign, staticVariable, staticIf,
+                    staticForeach, staticAssert, assert_, attribute, fullImport,
+                    message, lateName, mixedPart, expansion, templateMixin,
+                    fileName, lineNumber, scopeGuard, tryFinally:
                 return;
         }
         part = scope_.firstChild(part);

@@ -83,17 +83,18 @@ public enum Qualifier {
 
 
 // The qualifier that the type information of a type names when the type has the
-// ones that the arguments say, or else `const`.
+// ones that the arguments say, or else `inout`: the order is the one of
+// `getTypeInfoType` in `typinf.d` of dmd.
 public Qualifier namedQualifier(
     in bool isShared,
+    in bool isConst,
     in bool isImmutable,
-    in bool isInout,
 ) @safe @nogc nothrow pure {
     if (isShared)
         return Qualifier.shared_;
-    if (isImmutable)
-        return Qualifier.immutable_;
-    return isInout ? Qualifier.inout_ : Qualifier.const_;
+    if (isConst)
+        return Qualifier.const_;
+    return isImmutable ? Qualifier.immutable_ : Qualifier.inout_;
 }
 
 

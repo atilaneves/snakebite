@@ -41,6 +41,8 @@ package(snakebite.frontends) alias DeclarationIndex = Number!"declaration";
 package(snakebite.frontends) alias ConditionIndex = Number!"condition";
 package(snakebite.frontends) alias ImportIndex = Number!"import";
 package(snakebite.frontends) alias ModuleIndex = Number!"module";
+// The place of an attribute that a source declares itself.
+package(snakebite.frontends) alias AttributeIndex = Number!"user attribute";
 package(snakebite.frontends) alias GroupIndex = Number!"attribute group";
 // The bits of a `ParameterStorage`.
 package(snakebite.frontends) alias StorageBits = Number!"parameter storage";
