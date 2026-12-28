@@ -11008,6 +11008,61 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 2, id="static_if_after_a_field_of_a_static_if",
         ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum probe(T) = is(typeof(mb.aa));\n"
+                    "enum v = probe!int ? 2 : 1;\nimport mb;\n"
+                ),
+                "lib/mb.d": (
+                    "import ma;\n"
+                    "static if (true) static if (true) enum aa = 1;\n"
+                ),
+            },
+            "v", 2, id="qualified_use_adds_names_in_imported_cycle",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "static if (true) {\n"
+                    "static if (is(typeof(mb.aa)) || is(typeof(aa))) enum v = 2; "
+                    "else enum v = 1;\n}\nimport mb;\n"
+                ),
+                "app/mb.d": "import ma;\nimport mc : aa;\n",
+                "app/mc.d": "enum aa = 1;\n",
+            },
+            "v", 1, id="qualified_use_applies_selective_import_protection",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = is(typeof(mb.aa)) ? 2 : 1;\nimport mb;\n"
+                ),
+                "app/mb.d": 'import ma;\nmixin("public import mc;");\n',
+                "app/mc.d": "enum aa = 1;\n",
+            },
+            "v", 2, id="qualified_use_sees_a_public_import_from_a_mixin",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "struct S {\n" + ASK + "}\nenum v = S.v;\nimport mb;\n"
+                ),
+                "app/mb.d": "import ma;\nstatic if (true) import mc : aa;\n",
+                "app/mc.d": "enum aa = 1;\n",
+            },
+            "v", 1, id="aggregate_member_before_a_conditional_import",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+                "lib/ma.d": (
+                    "enum v = is(typeof(mb.aa)) ? 2 : 1;\nimport mb;\n"
+                ),
+            },
+            "v", 1, id="qualified_use_leaves_an_active_module_in_place",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(

@@ -1714,9 +1714,41 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const start = outer.module_ == scope_.module_
             ? min(outer.position, place)
             : place;
+        const imports = outer.module_ == scope_.module_ && start == outer.position
+            ? outer.completedImports
+            : null;
         return _analysisPlace.setUntilEnd(
-            AnalysisPlace(scope_.module_, start, outer.importedFirst),
+            AnalysisPlace(scope_.module_, start, imports),
         );
+    }
+
+    // The qualifier can finish the module only if the first pass is not
+    // already working in it.
+    package void completeQualifiedImport(in ModuleIndex module_) {
+        import snakebite.frontends.rules.analysisorder: completesAtUse;
+
+        if (completesAtUse(this, module_))
+            _analysisPlace.completedImports ~= module_;
+    }
+
+    // A module aggregate's members can be read before any later use of it.
+    // An instance of a template is analysed when the instance is needed.
+    package auto analyseAt(in Type type) return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        const declaration = declaredType(type);
+        if (!declaration.instance.isNone)
+            return _analysisPlace.setUntilEnd(_analysisPlace);
+        const scope_ = scopeOfDeclared(type);
+        return analyseAt(scope_, scope_.positionOf(declaration.node));
+    }
+
+    package auto analyseAt(in Nullable!Type aggregate) return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return aggregate.isNull
+            ? _analysisPlace.setUntilEnd(_analysisPlace)
+            : analyseAt(aggregate.get);
     }
 
     // A use found a name whose meaning is not the same for each use of it: see

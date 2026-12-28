@@ -705,12 +705,11 @@ private Meaning declareName(Lookup)(
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const item = scope_.node(node);
+    const aggregate = aggregateOfMembers(elaboration, scope_.instance);
+    const atDeclaration = elaboration.analyseAt(aggregate);
     elaboration.checkStack(scope_, node);
     if (item.kind == Node.Kind.field) {
-        demandFields(
-            elaboration,
-            aggregateOfMembers(elaboration, scope_.instance).get,
-        );
+        demandFields(elaboration, aggregate.get);
         return elaboration.meaningIn(scope_, item.memberSlot);
     }
     scope declaration = startDeclaration(elaboration, scope_.instance);

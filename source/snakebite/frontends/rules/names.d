@@ -1026,6 +1026,7 @@ package Meaning memberOfModule(Lookup)(
     }
     if (from.isNone)
         return Meaning.invalid;
+    elaboration.completeQualifiedImport(from);
     const meaning =
         publicMeaning(elaboration, scope_.module_, from, identifier, use)
             .meaning;
@@ -1274,7 +1275,11 @@ private Found boundName(Lookup)(
     const identifier = scope_.identifierOf(binding.importedName);
     const outerPlace = elaboration.analysisPlace;
     elaboration.analysisPlace =
-        AnalysisPlace(outerPlace.module_, outerPlace.position, from);
+        AnalysisPlace(
+            outerPlace.module_,
+            outerPlace.position,
+            outerPlace.completedImports ~ from,
+        );
     scope(exit) elaboration.analysisPlace = outerPlace;
     const use = NameUse(scope_.module_, binding.start);
     return publicMeaning(elaboration, scope_.module_, from, identifier, use);

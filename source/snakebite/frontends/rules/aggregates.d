@@ -280,6 +280,7 @@ private Aggregate.State readTypes(Lookup)(
     import snakebite.frontends.rules.classes: readBase;
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
+    const atDeclaration = elaboration.analyseAt(type);
     const scope_ = elaboration.scopeOfMembers(type);
 
     Aggregate.State ended(in Aggregate.State state, in NodeIndex cause) {
@@ -1256,6 +1257,7 @@ package Aggregate.State readDeclarations(Lookup)(
         return Aggregate.State.known;
     if (elaboration.aggregateOf(type).declaredState != Aggregate.State.unread)
         return elaboration.aggregateOf(type).declaredState;
+    const atDeclaration = elaboration.analyseAt(type);
     elaboration.aggregateOf(type).declaredState = Aggregate.State.inProgress;
     const members = elaboration.aggregateOf(type).members;
     scope declaration = startDeclaration(elaboration, members);
@@ -1482,6 +1484,7 @@ package Meaning initialOf(Lookup)(
             "a field of a union with a value",
         );
     // D reads it after the declarations around the type.
+    const atDeclaration = elaboration.analyseAt(type);
     const later = elaboration.readLater;
     return convertedMeaningAt(
         elaboration,

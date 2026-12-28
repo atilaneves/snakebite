@@ -286,6 +286,18 @@ package bool importsPath(Lookup)(
     const known = isPackage ? &modules._packagePaths : &modules._modulePaths;
     if (known.find(path).isNone)
         return false;
+    // The name lookup has already selected a module or package. A plain
+    // import of this path suffices even when another import can also name it.
+    if (modules._withConditionalImport.length != 0)
+        foreach (index; scope_.importIndices) {
+            const import_ = scope_.import_(index);
+            if (!import_.namesModule || import_.isLocal || isAdded(scope_, import_))
+                continue;
+            const imported = elaboration.pathOf(scope_.module_, index);
+            if (imported == path
+                    || (isPackage && elaboration.isIn(imported, path)))
+                return true;
+        }
     checkConditionalImports(elaboration, *modules, scope_.module_, use);
     return true;
 }

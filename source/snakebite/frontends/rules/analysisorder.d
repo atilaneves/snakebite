@@ -8,7 +8,8 @@ import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.importedmodules: isAdded;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, ImportIndex, ModuleIndex;
-import std.algorithm.searching: any;
+import std.algorithm.searching: any, canFind;
+import std.typecons: Nullable;
 
 
 // Where the check of the declarations of the program is. dmd analyses a module
@@ -22,10 +23,15 @@ package struct AnalysisPlace {
     package ModuleIndex module_;
     // The byte of the file of the module that the check is at.
     package uint position;
-    // The module that a selective import names, while one of its names is
-    // looked up. dmd analyses that module for the first use of such a name,
-    // also when the use is before the import. None in another lookup.
-    package ModuleIndex importedFirst;
+    // Modules that a qualified or selective lookup has made dmd analyse at
+    // this place, including for another lookup in the same expression.
+    package const(ModuleIndex)[] completedImports;
+
+    package bool completed(in ModuleIndex module_) const
+        @safe @nogc nothrow pure
+    {
+        return completedImports.canFind(module_);
+    }
 }
 
 
@@ -39,7 +45,8 @@ package void checkIsAnalysed(Lookup)(
 ) {
     const place = elaboration.analysisPlace;
     // The conditions of a module of the program say what the module has now.
-    if (place.module_.isNone || (user == from && from == place.module_))
+    if (place.module_.isNone || place.completed(from)
+            || (user == from && from == place.module_))
         return;
     // Another module that is not analysed yet has asked for `user`.
     const isUserOther = user != place.module_
@@ -104,7 +111,7 @@ private bool isImportedAt(Lookup)(
     bool isIn(in ModuleIndex imported) {
         return leadsTo(elaboration, imported, from, place.module_, searched);
     }
-    if (isIn(place.importedFirst) || isIn(elaboration.objectModule))
+    if (place.completedImports.any!isIn || isIn(elaboration.objectModule))
         return true;
     foreach (index; scope_.importIndices) {
         const import_ = scope_.import_(index);
@@ -208,25 +215,39 @@ package DeclarationPhase declarationPhase(Lookup)(
         return start < place.position
             ? DeclarationPhase.earlier
             : DeclarationPhase.later;
-    if (place.importedFirst == module_)
+    if (place.completed(module_))
         return DeclarationPhase.earlier;
     if (elaboration.isRoot(place.module_))
         return !canImport(elaboration, module_, place.module_)
             && isImportedAt(elaboration, place, module_)
             ? DeclarationPhase.earlier
             : DeclarationPhase.uncertain;
-    return phaseAtLibraryUse(elaboration, place, module_, start);
+    return phaseAtUse(elaboration, place, module_, Nullable!uint(start));
 }
 
 
-// The first pass starts at the first root and follows each import at its
-// position. Follow that order only up to the use or the first declaration that
-// could make dmd analyse a module before its import.
-private DeclarationPhase phaseAtLibraryUse(Lookup)(
+// Whether a qualified use can finish analysing `module_`: dmd leaves a
+// module alone when the first pass is already in it.
+package bool completesAtUse(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
+) {
+    const place = elaboration.analysisPlace;
+    return !place.module_.isNone && place.module_ != module_
+        && !place.completed(module_)
+        && phaseAtUse(elaboration, place, module_, Nullable!uint.init)
+            == DeclarationPhase.earlier;
+}
+
+
+// Follow the first pass from the first root to the use. For a declaration,
+// report whether the pass has reached its position. For a qualified lookup,
+// report whether it can see the completed module.
+private DeclarationPhase phaseAtUse(Lookup)(
     ref Elaboration!Lookup elaboration,
     in AnalysisPlace place,
     in imported!"snakebite.frontends.syntax.numbers".ModuleIndex wanted,
-    in uint position,
+    in Nullable!uint declarationPosition,
 ) {
     // `auto`: visiting the import of the declaration's module can change it.
     auto phase = DeclarationPhase.later;
@@ -240,7 +261,9 @@ private DeclarationPhase phaseAtLibraryUse(Lookup)(
         const limit = hasUse ? place.position : uint.max;
         const demand = firstDemand(elaboration, scope_, limit);
         void advance(in uint until) {
-            if (module_ == wanted && position < until && position < demand)
+            if (!declarationPosition.isNull && module_ == wanted
+                    && declarationPosition.get < until
+                    && declarationPosition.get < demand)
                 phase = DeclarationPhase.earlier;
             else if (demand < until)
                 phase = DeclarationPhase.uncertain;
@@ -267,10 +290,15 @@ private DeclarationPhase phaseAtLibraryUse(Lookup)(
                 return true;
         }
         advance(limit);
+        if (declarationPosition.isNull && phase == DeclarationPhase.later) {
+            if ((!hasUse && module_ == wanted)
+                    || (hasUse && wanted !in entered))
+                phase = DeclarationPhase.earlier;
+        }
         return hasUse || phase != DeclarationPhase.later;
     }
 
-    if (!place.importedFirst.isNone || wanted == elaboration.objectModule)
+    if (place.completedImports.length != 0 || wanted == elaboration.objectModule)
         return DeclarationPhase.uncertain;
     entered[elaboration.objectModule] = true;
     foreach (root; elaboration.roots)
@@ -287,11 +315,18 @@ private uint firstDemand(Lookup)(
     uint first,
 ) {
     import std.algorithm.comparison: min;
+    import snakebite.frontends.syntax.representation: Node;
 
     if (scope_.hasHiddenNames)
         return uint.min;
-    foreach (index; scope_.conditionIndices)
-        first = min(first, scope_.condition(index).start);
+    foreach (index; scope_.conditionIndices) {
+        const start = scope_.condition(index).start;
+        if (start >= first)
+            continue;
+        elaboration.demandCondition(scope_.module_, index);
+        if (scope_.node(scope_.condition(index).node).kind != Node.Kind.boolean)
+            first = min(first, start);
+    }
     foreach (index; scope_.declarationIndices) {
         const declaration = scope_.declaration(index);
         const start = scope_.source.placeInFile(declaration.start);
@@ -310,7 +345,9 @@ private bool canDemandModule(Lookup)(
     in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
 ) {
     import snakebite.frontends.syntax.representation:
-        EnumConstantParts, Node, StaticVariableParts;
+        EnumConstantParts, Node, StaticVariableParts, Template,
+        TemplateParameterParts;
+    import snakebite.frontends.rules.declarations: templateOf;
 
     if (!scope_.declaration(index).group.isNone)
         return true;
@@ -319,6 +356,22 @@ private bool canDemandModule(Lookup)(
     if (!scope_.attributesOf(node).isNone)
         return true;
     const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.template_) {
+        const index_ = templateOf(scope_, node);
+        const header = scope_.template_(index_);
+        if (header.form != Template.Form.constant
+                || !scope_.isAbsent(header.type)
+                || !scope_.isAbsent(header.constraint))
+            return true;
+        foreach (parameter; scope_.parametersOf(index_)) {
+            const parts = scope_.parts!TemplateParameterParts(parameter);
+            if (!scope_.isAbsent(parts.type)
+                    || !scope_.isAbsent(parts.specialisation)
+                    || !scope_.isAbsent(parts.default_))
+                return true;
+        }
+        return false;
+    }
     if (kind == Node.Kind.staticVariable) {
         const parts = scope_.parts!StaticVariableParts(node);
         return scope_.node(parts.type).kind != Node.Kind.basicType
@@ -352,7 +405,9 @@ package void checkIsReached(Lookup)(
     in NameUse use,
     in imported!"snakebite.frontends.syntax.numbers".ConditionIndex condition,
 ) {
-    if (condition.isNone || use.module_.isNone || elaboration.isRoot(scope_.module_)
+    if (condition.isNone || use.module_.isNone
+            || elaboration.analysisPlace.completed(scope_.module_)
+            || elaboration.isRoot(scope_.module_)
             || elaboration.isRoot(use.module_))
         return;
     elaboration.noteOrderedUse;
