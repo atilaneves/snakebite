@@ -123,6 +123,8 @@ private struct Compilation {
     private Arrays!Arg _arguments;
     private Arrays!(HostCallLayout.Argument) _hostArguments;
     private Arrays!char _functionNames;
+    // The memory of the functions themselves.
+    private Arrays!Function _functions;
     private FunctionArrays _functionArrays;
     // Writers that no function uses now. One function can start another one
     // before it ends, so there can be more than one.
@@ -195,14 +197,19 @@ private struct Compilation {
 
     // What the rules ask: see `Elaboration`.
 
-    package(snakebite.frontends) CodeWriter newWriter() {
-        return _writers.length == 0
+    // Sets `writer`, which is where the caller keeps it: a writer is large, and
+    // each function needs one.
+    package(snakebite.frontends) void lendWriter(ref CodeWriter writer) {
+        writer = _writers.length == 0
             ? CodeWriter(_program)
             : _writers.takeLast;
     }
 
     package(snakebite.frontends) Function* newFunction() {
-        return _module.newFunction;
+        // `auto`: the compile fills it.
+        auto function_ = &_functions.take(numItems: 1)[0];
+        _module.addFunction(function_);
+        return function_;
     }
 
     package(snakebite.frontends) Arg[] arguments(in size_t numArguments) {

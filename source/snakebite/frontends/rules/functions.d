@@ -998,6 +998,7 @@ private void compile(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
+    import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.nocode: NoCode;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.layouts: missingFor;
@@ -1036,25 +1037,26 @@ private void compile(Lookup)(
     // Only what the body says of the function counts when another object has
     // the code.
     if (isCompiled)
-        compileWith(elaboration, index, scope_, NoCode.init);
+        compileWith!NoCode(elaboration, index, scope_);
     else
-        compileWith(elaboration, index, scope_, elaboration.newWriter);
+        compileWith!CodeWriter(elaboration, index, scope_);
 }
 
 
 // Reads the body of the function, whose source is `scope_` and whose code goes
-// to `writer`.
-private void compileWith(Lookup, Writer)(
+// to a `Writer`.
+private void compileWith(Writer, Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
     in Scope scope_,
-    Writer writer,
 ) {
     import snakebite.frontends.rules.closures:
         completeCode, dropCode, markUses;
 
-    // `auto`: the reading moves the writer.
-    auto reading = readingOf(elaboration, scope_, writer);
+    import snakebite.frontends.rules.reading: Reading;
+
+    // `auto`: the rules change it.
+    auto reading = Reading!(Lookup, Writer)(&elaboration, scope_);
     reading.beginFrame(elaboration.functionAt(index).frame);
     const uses = markUses(elaboration);
     const isValid = readBody(reading, index, uses);
@@ -1142,17 +1144,6 @@ private Findings withPromises(
     if (attributes.isNogc)
         findings.nogc = Finding.kept;
     return findings;
-}
-
-
-private auto readingOf(Lookup, Writer)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    Writer writer,
-) {
-    import snakebite.frontends.rules.reading: Reading;
-
-    return Reading!(Lookup, Writer)(&elaboration, scope_, writer);
 }
 
 
@@ -1697,6 +1688,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     import snakebite.frontends.rules.calls: takesArgument;
     import snakebite.frontends.rules.lifetimes: begin, isDestroyed, StoredValue;
     import snakebite.frontends.rules.nocode: NoCode;
+    import snakebite.frontends.rules.reading: Reading;
     import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.statements: statement;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -1716,7 +1708,7 @@ package Nullable!LiteralResult checkedLiteral(Lookup)(
     const outerPromises = elaboration.promises.setUntilEnd(attributes);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     // `auto`: the rules change it.
-    auto reading = readingOf(elaboration, inner, NoCode.init);
+    auto reading = Reading!(Lookup, NoCode)(&elaboration, inner);
     reading.isInLiteral = true;
     reading.returnsPlace = attributes.isRef;
     reading.promises = attributes;

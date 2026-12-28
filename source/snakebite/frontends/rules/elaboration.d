@@ -216,7 +216,7 @@ package(snakebite.frontends) struct Scope {
 //   `readBody(module_, template_)`: as `demandBody`, for a module of the
 //     program; the result says whether the text is valid.
 // It has also what the code of the functions needs:
-//   `newWriter`: a writer for the code of one function;
+//   `lendWriter(writer)`: makes `writer` one for the code of one function;
 //   `newFunction`: a function with no code yet;
 //   `complete(elaboration, function_, writer)`: gives a function its code;
 //   `putBack(writer)`: takes back a writer whose code nothing needs;
@@ -461,8 +461,8 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // What the code of the functions needs.
 
-    package auto newWriter() {
-        return _lookup.newWriter;
+    package void lendWriter(Writer)(ref Writer writer) {
+        _lookup.lendWriter(writer);
     }
 
     package void complete(Writer)(in FunctionIndex index, ref Writer writer) {

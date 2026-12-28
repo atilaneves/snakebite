@@ -421,14 +421,11 @@ package struct Reading(Lookup, Writer) {
     // Whether the statement is in one that a constant condition skips.
     private bool _isInSkipped;
 
-    package this(
-        Elaboration!Lookup* elaboration,
-        in Scope source,
-        Writer writer,
-    ) {
+    package this(Elaboration!Lookup* elaboration, in Scope source) {
         _elaboration = elaboration;
         this.source = source;
-        this.writer = writer;
+        static if (hasCode)
+            elaboration.lendWriter(writer);
         firstLive = firstTemporary = numLives;
         firstTarget = elaboration.targets.length;
         firstLabel = elaboration.labels.length;
