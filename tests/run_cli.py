@@ -2687,9 +2687,11 @@ NATIVE_LINKS = {
         'libs "foo"\nlflags "-Llib" "--defsym=other=foo"',
         "extern(C) int foo(); extern(C) int other();",
         "10 * foo + other", "11"),
+    # Some linkers bind every symbol on load by default. This program needs
+    # the loader to resolve the missing symbol only if the call runs.
     "a_symbol_that_may_be_missing": NativeLink(
         'libs "partial"\n'
-        'lflags "-Llib" "--unresolved-symbols=ignore-all"',
+        'lflags "-Llib" "--unresolved-symbols=ignore-all" "-z" "lazy"',
         "extern(C) int partial(int);", "partial(0)", "8"),
     "an_object_file": NativeLink('lflags "lib/foo.o"'),
     "an_object_file_of_the_recipe": NativeLink('sourceFiles "lib/foo.o"'),
