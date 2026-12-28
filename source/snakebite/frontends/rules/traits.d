@@ -660,7 +660,7 @@ private Meaning attributes(Lookup)(
         case type, symbol, function_, local, container, field, variable:
             // The parser stops at each attribute of the program.
             return elaboration.ofSequence(/*items*/ null);
-        case value, runtime, runtimeOfEnum:
+        case value, runtime, runtimeSlice, runtimeOfEnum:
             scope_.notImplemented(node, "the attributes of a value");
         case sequence:
             scope_.notImplemented(node, "the attributes of a sequence");
@@ -791,7 +791,7 @@ private Nullable!Type typeOfArgument(Lookup)(
             return elaboration.valueOf(meaning).type.nullable;
         case local:
             return elaboration.locals[meaning.local].type.nullable;
-        case runtime:
+        case runtime, runtimeSlice:
             return meaning.runtimeType.nullable;
         case field:
             return typeOfField(elaboration, meaning).nullable;

@@ -34,10 +34,18 @@ package enum HasReceiver : bool {
 // An argument of a call, for the choice of the function.
 package struct Called {
     package Type type;
-    package bool hasAddress;
+    private Meaning _origin;
     // Null when the value is not known, or when it has no effect.
     package Nullable!TypedValue constant;
     package EnumTarget enum_;
+
+    package bool hasAddress() const @safe @nogc nothrow pure {
+        return _origin.isRuntime && _origin.hasAddress;
+    }
+
+    package bool isRuntimeSlice() const @safe @nogc nothrow pure {
+        return _origin.kind == Meaning.Kind.runtimeSlice;
+    }
 }
 
 
@@ -69,14 +77,14 @@ package struct Arguments {
         if (!held.isValue)
             return Called(
                 elaboration.runtimeTypeOf(held),
-                held.isRuntime && held.hasAddress,
+                held,
                 Nullable!TypedValue.init,
                 elaboration.enumTargetOf(held),
             );
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,
-            /*hasAddress*/ false,
+            held,
             Nullable!TypedValue(constant),
         );
     }
@@ -1075,7 +1083,8 @@ private Nullable!Matches matchedCall(Lookup)(
                 result.ofCall = min(result.ofCall, known);
                 result.isRefused |= known == Match.none;
                 result.dependsOnText |= known == Match.qualifies
-                    && !argument.hasAddress && isText(elaboration, from)
+                    && !argument.isRuntimeSlice && !argument.hasAddress
+                    && isText(elaboration, from)
                     && from.unqualified == type.get.unqualified;
                 // dmd compares such a type only to see if the function matches.
                 if (types.isSequence) {

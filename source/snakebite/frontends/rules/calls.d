@@ -2371,6 +2371,9 @@ package Nullable!Match matchOfCalled(Lookup)(
     if (!argument.enum_.isNone && !isRef)
         return matchOfEnum(elaboration, argument, to);
     const match = matchOf(elaboration, argument.type, to, isRef);
+    if (!isRef && match.isNull && argument.isRuntimeSlice
+            && cannotConvertSliceElements(elaboration, argument.type, to))
+        return Match.none.nullable;
     const isSameType = !match.isNull && match.get >= Match.qualifies;
     if (isRef || isSameType || !to.isBasic)
         return match;
@@ -2392,6 +2395,26 @@ package Nullable!Match matchOfCalled(Lookup)(
             && implicitConversion(number, to.basic)
                 == Targets.Answer.permitted;
     return (isPossible ? Match.converts : Match.none).nullable;
+}
+
+
+// Whether `from`, which is a runtime slice, and `to` have basic elements
+// that need a copy or a change to mutable. An implicit conversion of the
+// slice itself still refers to its elements.
+private bool cannotConvertSliceElements(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type from,
+    in Type to,
+) {
+    if (elaboration.kindOf(to) != TypeTable.Kind.dynamicArray)
+        return false;
+    const source = elaboration.nextOf(from);
+    const target = elaboration.nextOf(to);
+    const isMutable = target.qualifiers == Qualifiers.none
+        || target.qualifiers == Qualifiers.shared_;
+    return source.isBasic && target.isBasic && !target.isAny(BasicType.void_)
+        && (source.unqualified != target.unqualified
+            || (source.isFixed && isMutable));
 }
 
 

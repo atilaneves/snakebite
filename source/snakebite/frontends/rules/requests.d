@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    isIntegerOrVoid, Node, ParameterParts, Qualifiers, Template,
+    isIntegerOrVoid, Node, Operator, ParameterParts, Qualifiers, Template,
     TemplateParameterParts;
 import std.typecons: Nullable;
 
@@ -101,9 +101,9 @@ package InstanceIndex mixinDefinition(Lookup)(
 // The function that a call at `node` of `symbol` means. The arguments for the
 // template are held from `first` on, and those of the call are the last ones
 // of `Elaboration.callArguments`, from `firstCalled` on. What a call means
-// depends only on the types of its arguments and on which of them have an
-// address. `hasReceiver` says whether the first argument is the value that a
-// member of a struct is called on.
+// depends on the types of its arguments, on which of them have an address,
+// and on constants that affect a match. `hasReceiver` says whether the first
+// argument is the value that a member of a struct is called on.
 package Meaning calledMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -198,7 +198,7 @@ package Meaning calledMeaning(Lookup)(
                 elaboration.ofRuntime(value.type, enum_),
             );
         else
-            elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
+            elaboration.hold(runtimeArgument(elaboration, scope_, argument));
     }
     const Arguments arguments = {
         first: first,
@@ -207,6 +207,27 @@ package Meaning calledMeaning(Lookup)(
         hasReceiver: hasReceiver,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// The runtime argument that the overload request holds. D can apply the
+// conversions of a literal to some expressions that give a slice. A slice in
+// storage or one that a call or a runtime `~` gives has only its type.
+private Meaning runtimeArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument argument,
+) {
+    const value = &argument.value;
+    if (!value.type.isBasic && !value.isConstant
+            && elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray) {
+        const item = scope_.node(argument.node);
+        if (value.hasAddress || item.kind == Node.Kind.call
+                || (item.kind == Node.Kind.binary
+                    && item.operator == Operator.concatenate))
+            return Meaning.ofRuntimeSlice(value.type, value.hasAddress);
+    }
+    return Meaning.ofRuntime(value.type, value.hasAddress);
 }
 
 

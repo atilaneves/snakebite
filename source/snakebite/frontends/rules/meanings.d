@@ -63,6 +63,8 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
+        // A runtime slice whose conversion uses its type, as for a variable.
+        runtimeSlice,
         // Something that only has members with names: an instance of a
         // template that has no member with its own name.
         container,
@@ -204,6 +206,12 @@ package(snakebite.frontends) struct Meaning {
         return Meaning(Kind.runtime, withFlag(type.number, hasAddress));
     }
 
+    package static Meaning ofRuntimeSlice(in Type type, in bool hasAddress)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.runtimeSlice, withFlag(type.number, hasAddress));
+    }
+
     package bool isFunction() const @safe @nogc nothrow pure {
         return kind == Kind.function_;
     }
@@ -213,7 +221,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package bool isRuntime() const @safe @nogc nothrow pure {
-        return kind == Kind.runtime;
+        return kind == Kind.runtime || kind == Kind.runtimeSlice;
     }
 
     package this(in InstanceIndex instance) @safe @nogc nothrow pure {

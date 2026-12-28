@@ -681,15 +681,12 @@ private Joining joiningOf(Reading)(
                 /*hasElement*/ true,
             );
     }
-    // `null` is an array of the type of the other one, without the qualifiers
-    // of the array itself.
-    if (isSlice(left._type) && right.type.isAny(BasicType.null_)) {
-        const type = elaboration.arrayOf(nextOf(left._type));
-        return Joining(type, type, type);
-    }
-    if (isSlice(right.type) && left._type.isAny(BasicType.null_)) {
-        const type = elaboration.arrayOf(nextOf(right.type));
-        return Joining(type, type, type);
+    // D takes `null` as the type of the other slice.
+    const isLeftNull = left._type.isAny(BasicType.null_);
+    const isRightNull = right.type.isAny(BasicType.null_);
+    if (isLeftNull && isSlice(right.type) || isRightNull && isSlice(left._type)) {
+        const type = isLeftNull ? right.type : left._type;
+        return Joining(mutableSlice(type), type, type);
     }
     if (!isLeftArray || !isRightArray) {
         reading.invalid;
@@ -738,12 +735,11 @@ private bool isFreeText(in Value value) @safe @nogc nothrow pure {
 
 
 // The `~` of an array of the type `left` and one of the type `right`, whose
-// elements differ only in their qualifiers. dmd first gives the two one type:
-// that of both when they are equal, or else a slice of elements that are
-// `const` when their qualifiers differ. Then the array itself loses its
-// qualifiers (`toHeadMutable`). Those of a static array are the ones of its
-// elements too. When the qualifiers of the elements differ, the elements then
-// lose the `const` again, if they are not structs or unions.
+// elements differ only in their qualifiers. dmd makes both slices of `const`
+// elements when those qualifiers differ. The result then loses that `const`,
+// except for structs and unions. With equal element qualifiers, dmd tries to
+// convert the left array to the type of the right one first. A static array
+// converts to a slice, and a slice does not convert to a static array.
 private Joining ofArrays(Reading)(
     ref Reading reading,
     in Type left,
@@ -762,12 +758,24 @@ private Joining ofArrays(Reading)(
         const whole = isKept ? type : ofMutable;
         return Joining(whole, type, type);
     }
-    const whole = elaboration.arrayOf(next);
-    if (left != right)
-        return Joining(whole, whole, whole);
-    const isStatic = elaboration.kindOf(left) == TypeTable.Kind.staticArray;
-    const result = isStatic ? ofMutable : whole;
-    return Joining(result, left, right);
+    const isLeftStatic = elaboration.kindOf(left) == TypeTable.Kind.staticArray;
+    const isRightStatic =
+        elaboration.kindOf(right) == TypeTable.Kind.staticArray;
+    if (isLeftStatic && isRightStatic) {
+        if (left == right)
+            return Joining(ofMutable, left, right);
+        const slice = elaboration.arrayOf(next);
+        return Joining(slice, slice, slice);
+    }
+    const common = isRightStatic ? left : right;
+    return Joining(mutableSlice(common), common, common);
+}
+
+
+// dmd makes the slice itself mutable and keeps `shared` (`toHeadMutable`).
+private Type mutableSlice(in Type type) @safe @nogc nothrow pure {
+    return type.withQualifiers(cast(Qualifiers) (type.qualifiers
+        & Qualifiers.shared_));
 }
 
 
