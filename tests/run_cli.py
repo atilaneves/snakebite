@@ -3133,6 +3133,7 @@ def test_module_load_keeps_its_root_image_during_a_rebuild(tmp_path: Path) -> No
                 old.kill()
 
 
+# These runtime paths can give a native caller an entry for a root function.
 @pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "module build"])
 @pytest.mark.parametrize("language, guest, native", [
     pytest.param("c", """
@@ -3256,6 +3257,112 @@ def test_root_function_is_available_to_a_native_initializer(
     lines = [line for line in guest_lines(result)
              if line.startswith(("constructor", "value"))]
     assert lines == ["constructor 42", "constructor complete", "value 77"], output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
+def test_native_initializer_can_be_the_only_caller_of_a_root_function(
+    tmp_path: Path, runner: str,
+) -> None:
+    app = tmp_path / "app"
+    write(app / "dub.sdl", dub_project_recipe("only-native-caller")
+          + 'mainSourceFile "source/prog.d"\n'
+          + 'sourceFiles "early.o"\ndflags "-betterC"\n')
+    write(app / "source" / "prog.d", """
+        module prog;
+        extern(C) int answer() { return 42; }
+        extern(C) int main() { return 0; }
+        """)
+    write(app / "early.c", r"""
+        #include <stdio.h>
+        extern int answer(void);
+        __attribute__((constructor)) static void early(void) {
+            printf("early %d\n", answer());
+        }
+        """)
+    subprocess.run(["cc", "-fPIC", "-c", "early.c"], cwd=app, check=True,
+                   timeout=60)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    assert "early 42" in guest_lines(result), output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
+def test_dub_dependency_constructor_can_call_the_root(
+    tmp_path: Path, runner: str,
+) -> None:
+    app = tmp_path / "app"
+    name = dub_name("constructor-calls-root-dep")
+    write(app / "dub.sdl", dub_project_recipe("constructor-calls-root")
+          + f'dependency "{name}" path="../dep"\n')
+    write(app / "source" / "prog.d", r"""
+        module prog;
+        import core.stdc.stdio: printf;
+        import dep: answer;
+        extern(C) int rootAnswer() { return 42; }
+        void main() { printf("value %d\n", answer()); }
+        """)
+    write(tmp_path / "dep" / "dub.sdl", f'name "{name}"\ntargetType "library"\n')
+    write(tmp_path / "dep" / "source" / "dep.d", r"""
+        module dep;
+        import core.stdc.stdio: printf;
+        extern(C) int rootAnswer();
+        shared static this() { printf("constructor %d\n", rootAnswer()); }
+        int answer() { return 17; }
+        """)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    lines = [line for line in guest_lines(result)
+             if line.startswith(("constructor", "value"))]
+    assert lines == ["constructor 42", "value 17"], output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
+def test_provider_uses_the_native_origin_from_a_linker_response(
+    tmp_path: Path, runner: str,
+) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'targetPath "native output"\nsourceFiles "lib/wrap.o"\n'
+        'libs "originanswer"\nlflags "-Llib" "@lib/link.rsp"',
+        "extern(C) int wrappedAnswer();", "wrappedAnswer"))
+    write(app / "source" / "own.d", """
+        module own;
+        extern(C) int foo() { return 42; }
+        """)
+    lib = app / "lib"
+    write(lib / "wrap.c", """
+        int foo(void);
+        int origin_answer(void);
+        int wrappedAnswer(void) { return foo() + origin_answer(); }
+        """)
+    subprocess.run(["cc", "-fPIC", "-c", "wrap.c"], cwd=lib, check=True,
+                   timeout=60)
+    for name, value in [("first", 35), ("second", 40)]:
+        write(lib / "origin.c", f"int origin_answer(void) {{ return {value}; }}\n")
+        subprocess.run(["cc", "-fPIC", "-shared", "origin.c", "-o",
+                        "liboriginanswer.so", "-Wl,-soname,liboriginanswer.so"],
+                       cwd=lib, check=True, timeout=60)
+        runtime = app / "native output" / "nested path" / name
+        runtime.mkdir(parents=True)
+        shutil.copy2(lib / "liboriginanswer.so", runtime)
+    write(lib / "link.rsp", "@lib/paths.rsp\n")
+
+    def expect(value: int) -> None:
+        result = run_native_link(app, runner)
+        assert result.returncode == 0, output(result)
+        assert f"value {value}" in guest_lines(result), output(result)
+
+    first = "$ORIGIN/nested path/first"
+    second = "${ORIGIN}/nested path/second"
+    write(lib / "paths.rsp", f"-rpath '{first}:{second}'\n")
+    expect(77)
+    expect(77)
+    write(lib / "paths.rsp", f"-rpath='{second}:{first}'\n")
+    expect(82)
+    expect(82)
 
 
 @pytest.mark.parametrize("runner", ["bytecode", "module build"])

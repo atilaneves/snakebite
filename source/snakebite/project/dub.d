@@ -37,6 +37,24 @@ public struct DubDependencies {
         return _directory.length ? dubInputs(_directory, _description) : null;
     }
 
+    // The directory where Dub puts the native executable.
+    public string executableDirectory() const @safe {
+        import std.path: buildPath;
+
+        if (!_directory.length)
+            return null;
+        const project = _description.project;
+        if (const target = project.rootPackage in project.targetLookup) {
+            const settings = project.targets[*target].buildSettings;
+            return buildPath(_directory, settings.targetPath);
+        }
+        foreach (ref package_; project.packages)
+            if (package_.name == project.rootPackage
+                    && package_.configuration == project.configuration)
+                return buildPath(package_.path, package_.targetPath);
+        return _directory;
+    }
+
     // The linker files that dub's build makes: the libraries of the targets.
     // The other linker files (a `.o`, a `.a` or a `.so` that a recipe names)
     // exist before the build.
@@ -131,7 +149,7 @@ public string[] dubBuildInputs(
 
 
 // A file of a recipe's `sourceFiles` that goes to the linker.
-private bool isLinkerFile(in string path) @safe pure {
+public bool isLinkerFile(in string path) @safe pure {
     import std.algorithm.searching: endsWith;
 
     return path.endsWith(".a", ".o", ".so") != 0;
@@ -596,7 +614,7 @@ public SourceSet dubSources(
     import snakebite.frontend.compiler: FrontendFlags;
     import std.algorithm.iteration: filter, map;
     import std.algorithm.searching: canFind, startsWith;
-    import std.array: array, replace;
+    import std.array: array;
     import std.conv: text;
     import dub.compilers.buildsettings:
         BuildOption, BuildSettings, TargetType;
@@ -623,8 +641,6 @@ public SourceSet dubSources(
                 settings.dflags = package_.dflags.dup;
                 settings.lflags = package_.lflags.dup;
                 settings.libs = package_.libs.dup;
-                settings.targetPath =
-                    buildPath(package_.path, package_.targetPath);
                 settings.versions = package_.versions.dup;
                 settings.debugVersions = package_.debugVersions.dup;
                 options = package_.options.map!(option => text(option)).array;
@@ -698,18 +714,8 @@ public SourceSet dubSources(
     }
     const flags = settings.lflags.filter!(flag => flag.length > 0).array
         ~ settings.libs.map!(library => "-l" ~ library).array;
-    // The dynamic loader reads `$ORIGIN` as the directory of the file that
-    // names it. For the project that is its executable, which dub puts in the
-    // target path, and an image is in another directory.
-    const targetDirectory = buildPath(directory, settings.targetPath);
-    const linkerFlags = otherFiles
-        ~ (flags.map!(flag => "-L" ~ flag).array
-            ~ settings.dflags.filter!(flag => flag.startsWith("-L", "-Xcc="))
-                .array)
-            .map!(flag => flag
-                .replace("$ORIGIN", targetDirectory)
-                .replace("${ORIGIN}", targetDirectory))
-            .array;
+    const linkerFlags = otherFiles ~ flags.map!(flag => "-L" ~ flag).array
+        ~ settings.dflags.filter!(flag => flag.startsWith("-L", "-Xcc=")).array;
 
     auto sources = SourceSet(
         files.dup,

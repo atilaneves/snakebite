@@ -178,9 +178,9 @@ private string buildFileText(
         imageSourcePath;
     import snakebite.frontend.hostcompiler: compilerConfigurationFiles, hostCompiler,
         hostConfigurationFiles;
-    import snakebite.image.linkarguments: LinkArguments;
     import snakebite.image.preparation: compilerPath, defaultCompiler;
     import snakebite.image.rootexports: providerPath;
+    import snakebite.project.dependencies: linkArguments;
     import std.algorithm.iteration: filter, map, uniq;
     import std.algorithm.searching: canFind;
     import std.algorithm.sorting: sort;
@@ -198,8 +198,8 @@ private string buildFileText(
     // A configuration file changes the text: the statements name it. When it
     // is removed, `build.ninja` is made again without it.
     string[] linkerGeneratorInputs;
-    const link = LinkArguments(sources.linkerFlags, directory,
-        linkerGeneratorInputs);
+    const link = sources.linkArguments(directory, linkerGeneratorInputs);
+    const linkOptions = link.arguments.map!(flag => "--lflag=" ~ flag).array;
     const generatorInputs = [sb] ~ buildInputs ~ frontendConfiguration
         ~ compilerConfiguration
         ~ linkerGeneratorInputs.map!existingAncestor.array;
@@ -274,7 +274,7 @@ private string buildFileText(
     text ~= statement(sourceInputs, "phony", null, null);
     const compileOptions =
         (sources.importedCFilesAreRoots ? ["--c-imports-are-roots"] : null)
-        ~ (link.decideSymbols ? ["--linker-decides-symbols"] : null);
+        ~ linkOptions ~ sources.linkerFiles;
     // The compile statements depend on no other statement: an edit of an
     // imported module starts each compile whose dependency file names it.
     foreach (compile; compiles) {
@@ -305,14 +305,12 @@ private string buildFileText(
         imageSources ~ sources.linkerFiles,
         [sb, compiler] ~ compilerConfiguration ~ namedFiles
             ~ (linkerGeneratorInputs.length ? [files.ninjaFile] : null),
-        implicitOutputs: link.decideSymbols ? [providerPath(files.image)] : null,
+        implicitOutputs: link.linksCode(sources.linkerFiles.length != 0)
+            ? [providerPath(files.image)] : null,
     );
     foreach (name; compilerVariables)
         text ~= statementVariable(name, variables[name]);
-    text ~= statementVariable(
-        "options",
-        sources.linkerFlags.map!(flag => "--lflag=" ~ flag).array,
-    );
+    text ~= statementVariable("options", linkOptions);
     const defaults = compiles.map!(compile => compile.program).array
         ~ files.image;
     text ~= "\ndefault " ~ defaults.map!ninjaPath.join(" ") ~ "\n";
