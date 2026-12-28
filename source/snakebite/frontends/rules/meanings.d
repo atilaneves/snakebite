@@ -481,7 +481,7 @@ package struct Meanings {
 
     // A constant that keeps its type (`keptTypeBit`) and has the text at
     // `index` is the argument of a template, or it is a `~` that D folds only
-    // after a conversion of it.
+    // after a conversion of it, or a run while the program compiles gave it.
     package void addKept(in TextIndex index) {
         if (_isKept.length <= index.value)
             _isKept.length = index.value + 1;

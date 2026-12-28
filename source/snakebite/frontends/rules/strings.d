@@ -129,10 +129,12 @@ package Nullable!Value convertedText(Reading)(
         & (Qualifiers.const_ | Qualifiers.immutable_)) == 0;
     if (canChange && !isArray)
         return Nullable!Value.init;
+    // For D the value of a variable is not the literal that it comes from.
+    const isNoLiteral = value.keepsType || value.hasAddress;
     // `auto`: a literal can get other characters.
     auto text = value.text;
     if (elaboration.nextOf(value.type).basic != element.basic) {
-        if (value.keepsType)
+        if (isNoLiteral)
             return reading.invalid.nullable;
         const item = reading.node(node);
         if (item.kind != Node.Kind.string_)
@@ -163,7 +165,7 @@ package Nullable!Value convertedText(Reading)(
     }
     if (kind != TypeTable.Kind.pointer)
         return ofType(type).nullable;
-    if (value.keepsType)
+    if (isNoLiteral)
         return reading.invalid.nullable;
     if (reading.node(node).kind != Node.Kind.string_
             && elaboration.canKeepType(value.text))

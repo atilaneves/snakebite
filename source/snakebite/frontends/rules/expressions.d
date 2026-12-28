@@ -426,9 +426,13 @@ private Value otherConverted(Reading)(
     const match = conversionOf(*elaboration, value.type, type);
     if (match != Match.none && from == TypeTable.Kind.enum_
             && value.type.unqualified != type.unqualified) {
-        const plain =
-            value.reinterpreted(elaboration.nextOf(value.type));
-        return implicitlyConverted(reading, plain, type, node);
+        const values = elaboration.nextOf(value.type);
+        const plain = value.reinterpreted(values);
+        const isSlice =
+            elaboration.kindOf(values) == TypeTable.Kind.dynamicArray;
+        // A string of an enum is no literal for D.
+        const converted = isSlice ? plain.withKeptType : plain;
+        return implicitlyConverted(reading, converted, type, node);
     }
     if (match == Match.none && value.isFloating && isPlainInteger(type)) {
         if (value.isConstant
