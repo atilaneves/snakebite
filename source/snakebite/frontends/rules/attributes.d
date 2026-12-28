@@ -624,11 +624,13 @@ private Nullable!AttributeOwner ownerAt(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.entities: isMember, memberAsked;
+    import snakebite.frontends.rules.requests: isNamedValid;
     import snakebite.frontends.rules.samevalues: constantIn, namedConstantAt;
     import snakebite.frontends.rules.traits: isRefusedName;
 
     const meaning = meaningOf(elaboration, scope_, argument);
-    if (isRefusedName(elaboration, scope_, meaning, argument))
+    if (isRefusedName(elaboration, scope_, meaning, argument)
+            || !isNamedValid(elaboration, meaning))
         return Nullable!AttributeOwner.init;
     const isOfValue = meaning.isValue || meaning.isRuntime
         || meaning.kind == Meaning.Kind.runtimeOfEnum;

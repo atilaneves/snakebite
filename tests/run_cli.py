@@ -10218,6 +10218,46 @@ SMALL_LIBRARY = {
     "viabad.d": "module viabad;\nint viaBad()() { import bad; return 1; }\n",
 }
 
+# A function of the library with an error in its body, which gives the type of
+# the result. dmd reads the body only when something names the function, and it
+# reports the error also when that is in a test for errors.
+BAD_BODIES = {
+    "inferred.d": """module inferred;
+auto bad() { return noSuchName; }
+auto callsBad() { return bad(); }
+auto callsBadInTemplate()() { return bad(); }
+auto importsBad() { import bad; return 1; }
+struct S { auto front() { return noSuchName; } }
+enum isRange(R) = is(typeof(R.init.front));
+enum always(alias a) = true;
+int ifValid()() if (is(typeof(bad()))) { return 1; }
+""",
+    "bad.d": 'module bad;\nint ok;\nint x = "s";\n',
+}
+
+USES_OF_BAD_BODIES = {
+    "type_of_a_call": "static assert(!is(typeof(bad())));",
+    "compiled_call": "static assert(!__traits(compiles, bad()));",
+    "address": "static assert(!__traits(compiles, &bad));",
+    "run_time_assert": "assert(is(typeof(bad())));",
+    "constraint": "static assert(!__traits(compiles, ifValid()));",
+    "method": "static assert(!isRange!S);",
+    "function_that_calls_it": "static assert(!is(typeof(callsBad())));",
+    "template_that_calls_it":
+        "static assert(!is(typeof(callsBadInTemplate())));",
+    "template_argument": "static assert(always!bad);",
+    "late_module": "static assert(__traits(isStaticFunction, importsBad));",
+} | {
+    trait: f"enum x = __traits({trait}, bad);"
+    for trait in (
+        "identifier", "isArithmetic", "isDisabled", "isRef",
+        "isStaticFunction", "isTemplate", "isVirtualMethod",
+    )
+} | {
+    "getAttributes": "alias x = __traits(getAttributes, bad);",
+    "isSame": "enum x = __traits(isSame, bad, bad);",
+}
+
 SMALL_APP = """module app;
 import lib;
 enum tag = 1;
@@ -10617,6 +10657,13 @@ enum e = line!();
         "// here", "// here\n",
         error="another line",
     ),
+} | {
+    f"error_in_an_inferred_body_{name}": EditPair(
+        "module app;\nimport inferred;\nunittest {\n// here\n}\n" + MAIN,
+        "// here", use, BAD_BODIES,
+        error="noSuchName" if name != "late_module" else 'bad.d',
+    )
+    for name, use in USES_OF_BAD_BODIES.items()
 }
 
 
@@ -11636,6 +11683,66 @@ def test_fixture_fails_a_test_with_a_plain_dub_name(
         assert not (cache / plain).exists()
     finally:
         shutil.rmtree(cache / plain, ignore_errors=True)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_aggregate_template_mixin_declarations(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "mixins.d",
+        """
+        module mixins;
+
+        mixin template Checked(T) {
+            static assert(T.sizeof == int.sizeof);
+            enum injected = 11;
+        }
+
+        mixin template Nested(T) {
+            mixin Checked!T;
+        }
+        """,
+    )
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import mixins: Checked, Nested;
+
+        struct Sample {
+            int first;
+            version (all) { mixin Nested!Sample named; }
+            enum last = injected + 2;
+        }
+
+        struct Shadow {
+            int field;
+            mixin Nested!Shadow;
+            enum injected = 17;
+        }
+
+        static assert(Sample.injected == 11);
+        static assert(Sample.named.injected == 11);
+        static assert(Sample.last == 13);
+        static assert(Shadow.injected == 17);
+        static assert(Sample.sizeof == int.sizeof);
+        alias Names = __traits(allMembers, Sample);
+        alias Own = __traits(derivedMembers, Sample);
+        static assert(Names.length == 3 && Own.length == 3);
+        static assert(Names[0] == "first" && Own[0] == Names[0]);
+        static assert(Names[1] == "injected" && Own[1] == Names[1]);
+        static assert(Names[2] == "last" && Own[2] == Names[2]);
+
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
 
 
 # The tests can run in parallel (see build/pytest-workers.sh) because the

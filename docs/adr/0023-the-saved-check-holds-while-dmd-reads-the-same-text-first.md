@@ -37,8 +37,10 @@ point.
 3. The record says nothing of the function bodies and of the instances that
    they make. The fused frontend must analyse these as dmd does, or stop
    (ADR-0022). The record is exact only where it does so: a record cannot
-   correct another result of the fused frontend. One open case is an error in
-   the body of a function that dmd analyses for its return type (#1289).
+   correct another result of the fused frontend. dmd reads the body of a
+   function for its return type as soon as something names the function. It
+   reports errors in that body also in a test for errors. So does the fused
+   frontend (#1289).
    The fused frontend uses the order of dmd for names that a module gets while
    dmd analyses it, for example from a `static if` or a mixin. It stops where
    it does not know that order (#1290).

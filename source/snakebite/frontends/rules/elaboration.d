@@ -366,6 +366,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package bool isInDefault;
     // How many tests are at work for which an error is an answer.
     package uint numTests;
+    // Whether an error in a function that a test asked for is an error of the
+    // program, and not only the answer of the test.
+    package bool hasErrorOutsideTests;
     // The sequence whose length `$` is, or no meaning.
     package Meaning indexedSequence;
     // The last expression that is not valid because it is a template, a module

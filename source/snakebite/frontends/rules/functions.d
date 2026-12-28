@@ -1068,6 +1068,8 @@ private void compileWith(Lookup, Writer)(
     const start = elaboration.templateOf(function_.instance).calledWith;
     if (!isValid) {
         dropCode(elaboration, uses);
+        if (elaboration.numTests != 0 && !isSpeculative(elaboration, index))
+            elaboration.hasErrorOutsideTests = true;
         if (function_.isAssumedValid && elaboration.numTests != 0)
             scope_.notImplemented(
                 start,
@@ -1091,6 +1093,32 @@ private void compileWith(Lookup, Writer)(
     }
     static if (reading.hasCode)
         completeCode(elaboration, index, reading.writer, uses);
+}
+
+
+// Whether a test that asks for the body of the function gets the errors in it
+// as its answer. dmd reads the body of another function for the type of the
+// result, and then an error in it is an error of the program
+// (`functionSemantic3` in `funcsem.d`).
+private bool isSpeculative(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const instance = elaboration.functionAt(index).instance;
+    if (elaboration.templateOf(instance).form != Template.Form.function_
+            || isInTemplate(elaboration, instance))
+        return true;
+    // dmd reads a function in another one at its declaration, so the answer of
+    // the test has the errors in it, or the function around it has them.
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = elaboration.instance(instance).outer;
+    for (; !around.isNone; around = elaboration.instance(around).outer)
+        if (elaboration.templateOf(around).isFunction)
+            return true;
+    return false;
 }
 
 

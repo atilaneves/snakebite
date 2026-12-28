@@ -62,6 +62,8 @@ package(snakebite.frontends) Validity checkModules(Lookup, Roots)(
     foreach (root; roots)
         if (!checkFunctions(elaboration, elaboration.scopeOf(root)))
             return Validity.invalid;
+    if (elaboration.hasErrorOutsideTests)
+        return Validity.invalid;
     checkSymbols(elaboration);
     return Validity.valid;
 }
@@ -685,6 +687,7 @@ private bool checkAsked(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.functions: isInferred, readNow;
+    import snakebite.frontends.rules.requests: isInInstance;
 
     // dmd reads such a function in the order of the text.
     bool hasOwnTurn(in FunctionIndex index) {
@@ -699,8 +702,17 @@ private bool checkAsked(Lookup)(
         const next = elaboration.dequeue;
         if (next.isNone)
             return true;
-        if (!hasOwnTurn(next) && !readNow(elaboration, next))
-            return false;
+        if (hasOwnTurn(next) || readNow(elaboration, next))
+            continue;
+        // dmd reads the bodies in an instance of a struct only for some
+        // instances (`templateInstanceSemantic3` in `templatesem.d`).
+        const instance = elaboration.functionAt(next).instance;
+        if (isInInstance(elaboration, elaboration.instance(instance).outer))
+            elaboration.scopeOf(instance).notImplemented(
+                elaboration.templateOf(instance).calledWith,
+                "a struct of a template with a function that is not valid",
+            );
+        return false;
     }
 }
 

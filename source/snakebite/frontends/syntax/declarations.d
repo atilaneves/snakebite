@@ -112,7 +112,7 @@ package void moduleDeclaration(
 ) @safe {
     import snakebite.frontends.syntax.attributes: readPassedAttributes;
     import snakebite.frontends.syntax.mixins:
-        readsMixedText, templateMixin;
+        readsMixedText, startsTemplateMixin, templateMixin;
     import snakebite.frontends.syntax.moduleblocks:
         moduleBlock, moduleStaticForeach, moduleStaticIf, moduleVersion;
 
@@ -319,14 +319,6 @@ private AttributesOf moduleMember(ref Parser parser) @safe {
 }
 
 
-// Whether a mixin of a template is at the position, and not a declaration of a
-// template or a mixin of a text.
-private bool startsTemplateMixin(ref Parser parser) @safe {
-    return parser.token == Keyword.mixin_ && parser.peek != Keyword.template_
-        && parser.peek != Token.Kind.parenOpen;
-}
-
-
 // The name of the declaration at `node`.
 private NameIndex nameAt(ref Parser parser, in NodeIndex node) @safe {
     if (parser.node(node).kind == Node.Kind.missing)
@@ -412,7 +404,7 @@ private void withoutPassed(ref Parser parser) @safe {
         functionOrVariables, startsFunction;
     import snakebite.frontends.syntax.members: memberDeclaration;
     import snakebite.frontends.syntax.mixins:
-        readsMixedText, templateMixin;
+        readsMixedText, startsTemplateMixin, templateMixin;
 
     if (parser.isInMembers)
         return memberDeclaration(parser);
