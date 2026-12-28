@@ -280,6 +280,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
     private FunctionIndex[uint] _functionsOfTypes;
+    // An address of a function that the code at `node` of `scope_` takes.
+    private static struct TakenAddress {
+        private Scope scope_;
+        private NodeIndex node;
+    }
+    // By the type of the function: see `noteInferred`.
+    private TakenAddress[uint] _inferred;
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
     private Column!(DeclaredVariable, VariableIndex) _variables;
@@ -744,6 +751,26 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package FunctionIndex addFunction(DeclaredFunction function_) {
         function_.code = _lookup.newFunction;
         return _functions.put(function_);
+    }
+
+    // Keeps that `type` is the one of a function whose address the code at
+    // `node` of `scope_` takes, and that dmd can have found a `scope` for its
+    // parameters that the type does not show.
+    package void noteInferred(
+        in Type type,
+        in Scope scope_,
+        in NodeIndex node,
+    ) @safe nothrow pure {
+        _inferred[type.number] = TakenAddress(scope_, node);
+    }
+
+    // Stops at such an address when `type` is the one of such a function.
+    package void stopAtInferred(in Type type) const {
+        if (const taken = type.number in _inferred)
+            taken.scope_.notImplemented(
+                taken.node,
+                "a function with this type for one with a `scope` parameter",
+            );
     }
 
     // The function that `functionOfType` made for the function type `type`, or

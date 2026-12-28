@@ -213,7 +213,7 @@ private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
         case enum_:
             return staysInPlace(reading, elaboration.valuesOf(type));
         case basic, pointer, associativeArray, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return true;
         case dynamicArray: {
             const next = elaboration.nextOf(type);

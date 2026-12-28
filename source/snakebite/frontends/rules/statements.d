@@ -1011,15 +1011,6 @@ package Flow overSequence(Reading)(
         sequence,
         variables,
         {
-            const element =
-                reading.elaboration.meaningIn(source, variables.element);
-            // The variable is a copy, which the body can change.
-            if (element.isRuntime || element.isVariable || element.isLocal)
-                reading.notImplemented(
-                    parts.variable,
-                    "a `foreach` over a sequence with a variable",
-                );
-            checkLifetime(reading, element, parts.variable);
             if (numDone == 1)
                 checkNames(reading, parts.body_);
             if (numDone++ != 0)
@@ -1028,8 +1019,9 @@ package Flow overSequence(Reading)(
                     source,
                     (in MemberSlot slot) => false,
                 );
-            const item = reading.elaboration
-                .meaningIn(source, reading.node(element).memberSlot);
+            const item =
+                reading.elaboration.meaningIn(source, variables.element);
+            checkLifetime(reading, item, element);
             Flow withVariable(ref Reading reading, in NodeIndex body_) {
                 const firstLive = reading.numLives;
                 const start = reading.mark;
@@ -1393,7 +1385,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
             declared.instance = reading.source.instance;
         }
     }
-    if (value.isText && !isInitial && (type.qualifiers & fixed))
+    if (value.isText && !isInitial && type.isFixed)
         declared.range = lengthOfLocal(reading, value);
     reading.elaboration.addLocal(reading.source, item.memberSlot, declared);
     const hasValue = item.kind != Node.Kind.uninitialized;

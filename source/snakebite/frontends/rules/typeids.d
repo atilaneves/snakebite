@@ -93,6 +93,8 @@ private ObjectMember infoClassOf(Lookup)(
             return ObjectMember.TypeInfo_Interface;
         case function_:
             return ObjectMember.TypeInfo_Function;
+        case delegate_:
+            return ObjectMember.TypeInfo_Delegate;
     }
 }
 
@@ -163,6 +165,8 @@ private void checkCanBuild(Lookup)(
             return;
         case function_:
             return stop("the `typeid` of a function type");
+        case delegate_:
+            return stop("the `typeid` of a delegate");
         case interface_:
             return stop("the `typeid` of an interface");
         case associativeArray:
@@ -226,8 +230,8 @@ private imported!"snakebite.native.address".Address builtInfo(Lookup)(
             const length = cast(size_t) elaboration.lengthOf(type);
             return made(staticArrayInfo(data, nextInfo, length));
         }
-        case class_, interface_, associativeArray, function_, functionLiteral,
-                parameter, placeholder:
+        case class_, interface_, associativeArray, function_, delegate_,
+                functionLiteral, parameter, placeholder:
             internalFailure("a type has type information that no rule makes");
     }
 }

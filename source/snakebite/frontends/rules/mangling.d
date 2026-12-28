@@ -14,8 +14,8 @@ import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, FunctionAttributes, isRef, ParameterStorage, Passing, Qualifiers,
-    Safety, Template;
+    BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
+    Template;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
@@ -659,6 +659,9 @@ private struct Mangler(Lookup) {
             case pointer:
                 output.put('P');
                 return this.type(_elaboration.nextOf(type), own);
+            case delegate_:
+                output.put('D');
+                return this.type(_elaboration.nextOf(type), own);
             case dynamicArray:
                 output.put('A');
                 return this.type(_elaboration.nextOf(type), own);
@@ -697,6 +700,8 @@ private struct Mangler(Lookup) {
             output.put("Na");
         if (use.isNothrow)
             output.put("Nb");
+        if (use.isRef)
+            output.put("Nc");
         if (use.isNogc)
             output.put("Ni");
         if (use.safety == Safety.trusted)
@@ -704,18 +709,14 @@ private struct Mangler(Lookup) {
         else if (use.safety == Safety.safe)
             output.put("Nf");
         foreach (parameter; _elaboration.parameterTypes(type)) {
-            const isIn = parameter.passing == Passing.byIn;
-            const ParameterStorage storage = {
-                isIn: isIn,
-                isOut: parameter.passing == Passing.byOut,
-            };
+            const storage = parameter.passing.storage;
             storageOf(storage, parameter.passing.isRef);
             this.type(
                 parameter.type,
-                isIn ? Qualifiers.const_ : Qualifiers.none,
+                storage.isIn ? Qualifiers.const_ : Qualifiers.none,
             );
         }
-        output.put(endOf(Template.ExtraArguments.none));
+        output.put(endOf(use.extraArguments));
         this.type(_elaboration.nextOf(type), Qualifiers.none);
     }
 

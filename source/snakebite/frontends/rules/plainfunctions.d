@@ -272,7 +272,7 @@ package bool canBeCovariant(Lookup)(
             case pointer, dynamicArray, class_, interface_:
                 return true;
             case basic, enum_, staticArray, associativeArray, functionLiteral,
-                    function_, parameter, placeholder:
+                    function_, delegate_, parameter, placeholder:
                 return false;
         }
     })(owns, others);

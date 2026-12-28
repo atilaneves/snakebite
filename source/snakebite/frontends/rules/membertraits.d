@@ -140,7 +140,8 @@ package Meaning memberNames(Lookup)(
                 elaboration.hold(nameMeaning(elaboration, name));
             return elaboration.ofSequence(elaboration.heldFrom(held.first));
         }
-        case basic, pointer, dynamicArray, staticArray, associativeArray:
+        case basic, pointer, delegate_, dynamicArray, staticArray,
+                associativeArray:
             return Meaning.invalid;
         case class_, interface_, functionLiteral, function_, parameter,
                 placeholder:

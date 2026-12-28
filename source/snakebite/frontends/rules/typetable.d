@@ -212,6 +212,9 @@ package(snakebite.frontends) struct TypeTable {
         functionLiteral,
 
         function_,
+        // A context and a function that gets it: the next type is the one of
+        // the function, which says what the qualifiers of the context are.
+        delegate_,
         // A parameter of a function type. The type of a function has the first
         // one, and each one has the next one.
         parameter,
@@ -232,6 +235,8 @@ package(snakebite.frontends) struct TypeTable {
         private DeclaredIndex _declaration;
         // Of a static array. For a placeholder it is the number of it, for a
         // function a `FunctionTypeUse`, and for a parameter a `Passing`.
+        // For a delegate it is the qualifier that can hide the qualifier of
+        // its function in the mangling, or zero.
         private ulong _length;
     }
 
@@ -281,13 +286,15 @@ package(snakebite.frontends) struct TypeTable {
         return type.isBasic ? Kind.basic : _entries[type.index]._kind;
     }
 
-    // The type of the elements, or of what a pointer points to: a qualifier
-    // of a type is one of each type in it. For an enum, the type of its
-    // values.
+    // The type inside `type`. A qualifier of a container also qualifies
+    // its elements. A qualifier of a delegate or its context does not change
+    // the function signature or its return type.
     pragma(inline, true)
     package Type nextOf(in Type type) {
         const entry = _entries[type.index];
-        return entry._kind == Kind.enum_
+        const keepsQualifiers = entry._kind == Kind.enum_
+            || entry._kind == Kind.delegate_ || entry._kind == Kind.function_;
+        return keepsQualifiers
             ? entry._next
             : qualified(entry._next, type.qualifiers);
     }
@@ -343,9 +350,12 @@ package(snakebite.frontends) struct TypeTable {
             case basic, enum_, struct_, union_, class_, interface_,
                     functionLiteral, placeholder:
                 return type.withQualifiers(all);
-            // A pointer to a function can be `const`, and its function not.
+            // A pointer to a function or a delegate can be `const`, and its
+            // function not.
             case function_, parameter:
                 return type;
+            case delegate_:
+                return qualifiedDelegate(entry._next, all);
             case pointer, dynamicArray, associativeArray:
                 entry._next = qualified(entry._next, all);
                 return typeOf(entry, all);
@@ -360,6 +370,49 @@ package(snakebite.frontends) struct TypeTable {
     package Type pointerTo(in Type next) {
         const entry = Entry(_kind: Kind.pointer, _next: next);
         return typeOf(entry, Qualifiers.none);
+    }
+
+    // The qualifiers of the delegate and of its function can have one
+    // mangling, with the function's qualifiers absent. D keeps the first
+    // signature with that mangling.
+    private Type qualifiedDelegate(in Type function_, in Qualifiers outer) {
+        const context = function_.qualifiers;
+        const sharesMangle = outer != Qualifiers.none
+            && (context == Qualifiers.none || context == outer);
+        if (!sharesMangle)
+            return typeOf(Entry(_kind: Kind.delegate_, _next: function_), outer);
+        const entry = Entry(
+            _kind: Kind.delegate_,
+            _next: function_,
+            _length: outer,
+        );
+        return Type(intern!delegateKey(entry), BasicType.null_, outer);
+    }
+
+    // Whether this type includes a delegate whose signature D takes from the
+    // first type with the same mangling.
+    package bool dependsOnDelegateOrder(in Type type) {
+        final switch (kindOf(type)) with (Kind) {
+            case delegate_:
+                return _entries[type.index]._length != 0;
+            case pointer, dynamicArray, staticArray, associativeArray:
+                return dependsOnDelegateOrder(nextOf(type));
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
+                return false;
+        }
+    }
+
+    private static Entry delegateKey(Entry entry) @safe @nogc nothrow pure {
+        if (entry._kind == Kind.delegate_ && entry._length != 0)
+            entry._next = entry._next.unqualified;
+        return entry;
+    }
+
+    package Type delegateOf(in Type function_)
+    in (kindOf(function_) == Kind.function_)
+    {
+        return qualifiedDelegate(function_, Qualifiers.none);
     }
 
     package Type arrayOf(in Type next) {
@@ -399,6 +452,14 @@ package(snakebite.frontends) struct TypeTable {
                 const base = valuesOf(key.unqualified);
                 return hasMutableNext(base) ? key.unqualified : key;
             }
+            case delegate_: {
+                if (!hasMutableNext(key))
+                    return key;
+                // D applies constOf before mutableOf, so an existing shared
+                // or immutable qualifier of the wrapper does not stay.
+                const constant = qualifiedDelegate(nextOf(key), Qualifiers.const_);
+                return delegateOf(nextOf(constant));
+            }
             case pointer, dynamicArray, staticArray, associativeArray: {
                 if (!hasMutableNext(key))
                     return key;
@@ -420,6 +481,8 @@ package(snakebite.frontends) struct TypeTable {
             case basic, enum_, struct_, union_, class_, interface_,
                     functionLiteral, function_, parameter, placeholder:
                 return false;
+            case delegate_:
+                return !(nextOf(type).qualifiers & Qualifiers.immutable_);
             case pointer, dynamicArray, staticArray, associativeArray:
                 return !(nextOf(type).qualifiers & Qualifiers.immutable_);
         }
@@ -451,8 +514,10 @@ package(snakebite.frontends) struct TypeTable {
     package Type functionOf(
         in Type result,
         in ParameterType[] parameters,
-        in FunctionTypeUse use,
+        FunctionTypeUse use,
     ) {
+        const qualifiers = use.qualifiers;
+        use.qualifiers = Qualifiers.none;
         // `auto`: it gets the parameters, the last one first.
         auto first = Type.init;
         foreach_reverse (ref parameter; parameters) {
@@ -460,7 +525,7 @@ package(snakebite.frontends) struct TypeTable {
                 _kind: Kind.parameter,
                 _next: parameter.type,
                 _key: first,
-                _length: parameter.passing,
+                _length: parameter.passing.packed,
             );
             first = typeOf(entry, Qualifiers.none);
         }
@@ -470,14 +535,17 @@ package(snakebite.frontends) struct TypeTable {
             _key: first,
             _length: use.packed,
         );
-        return typeOf(entry, Qualifiers.none);
+        return typeOf(entry, qualifiers);
     }
 
     package FunctionTypeUse useOf(in Type function_) const @nogc
     in (kindOf(function_) == Kind.function_)
     {
-        return FunctionTypeUse
+        // `auto`: it also gets the qualifiers of the context.
+        auto use = FunctionTypeUse
             .unpacked(cast(uint) _entries[function_.index]._length);
+        use.qualifiers = function_.qualifiers;
+        return use;
     }
 
     // The parameters of a function type, as a range.
@@ -496,7 +564,7 @@ package(snakebite.frontends) struct TypeTable {
                 const entry = _types._entries[_parameter.index];
                 return ParameterType(
                     entry._next,
-                    cast(Passing) entry._length,
+                    Passing.unpacked(cast(uint) entry._length),
                 );
             }
 
@@ -532,7 +600,8 @@ package(snakebite.frontends) struct TypeTable {
     private bool hasInnerInout(in Type type) {
         final switch (kindOf(type)) with (Kind) {
             case basic, enum_, struct_, union_, class_, interface_,
-                    functionLiteral, function_, parameter, placeholder:
+                    functionLiteral, function_, delegate_, parameter,
+                    placeholder:
                 return false;
             case pointer, dynamicArray, staticArray, associativeArray:
                 return hasInout(nextOf(type));
@@ -557,6 +626,8 @@ package(snakebite.frontends) struct TypeTable {
             case basic, enum_, struct_, union_, class_, interface_,
                     functionLiteral, function_, parameter, placeholder:
                 return type.withQualifiers(own);
+            case delegate_:
+                return qualifiedDelegate(nextOf(type), own);
             case pointer:
                 return qualified(
                     pointerTo(withoutInout(nextOf(type), actual)),
@@ -593,6 +664,8 @@ package(snakebite.frontends) struct TypeTable {
             case basic, enum_, struct_, union_, class_, interface_,
                     functionLiteral, function_, parameter, placeholder:
                 return type.withQualifiers(own);
+            case delegate_:
+                return qualifiedDelegate(nextOf(type), own);
             case pointer:
                 const next = without(nextOf(type), removed);
                 return qualified(pointerTo(next), own);
@@ -613,14 +686,15 @@ package(snakebite.frontends) struct TypeTable {
     }
 
     // The place of `entry`, which the table gets when it is new.
-    private TypeIndex intern(in Entry entry) {
+    private TypeIndex intern(alias keyOf = sameEntry)(in Entry entry) {
         import snakebite.failure.report: internalFailure;
         import snakebite.frontends.rules.hashindex: hashOf;
 
-        const hash = hashOf(entry);
+        const key = keyOf(entry);
+        const hash = hashOf(key);
         const known = _index.find(
             hash,
-            (in TypeIndex index) => _entries[index] == entry,
+            (in TypeIndex index) => keyOf(_entries[index]) == key,
         );
         if (!known.isNone)
             return known;
@@ -629,5 +703,9 @@ package(snakebite.frontends) struct TypeTable {
             internalFailure("the program has too many types");
         _index.add(hash, index);
         return index;
+    }
+
+    private static Entry sameEntry(in Entry entry) @safe @nogc nothrow pure {
+        return entry;
     }
 }

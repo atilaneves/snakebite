@@ -60,7 +60,7 @@ private struct Marker(Lookup) {
 
     private void markValue(in Type type, in size_t start) {
         import snakebite.failure.report: internalFailure;
-        import snakebite.native.value: arrayPointerOffset;
+        import snakebite.native.value: arrayPointerOffset, delegateContextOffset;
 
         final switch (_elaboration.kindOf(type)) with (TypeTable.Kind) {
             case basic:
@@ -74,6 +74,9 @@ private struct Marker(Lookup) {
                 return;
             case associativeArray, class_, interface_:
                 return mark(start);
+            // The collector owns the context, but no code.
+            case delegate_:
+                return mark(start + delegateContextOffset);
             case dynamicArray:
                 return mark(start + arrayPointerOffset);
             case enum_:

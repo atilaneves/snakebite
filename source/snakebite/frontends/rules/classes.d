@@ -678,7 +678,7 @@ private bool canBeCovariant(Lookup)(
     final switch (kind) with (TypeTable.Kind) {
         case struct_, union_, class_, interface_:
             return own.unqualified == base.unqualified;
-        case pointer, dynamicArray:
+        case pointer, delegate_, dynamicArray:
             return kind == elaboration.kindOf(base);
         case basic, enum_, staticArray, associativeArray, functionLiteral,
                 function_, parameter, placeholder:

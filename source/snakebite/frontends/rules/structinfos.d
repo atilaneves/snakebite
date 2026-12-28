@@ -236,8 +236,8 @@ private bool needsComparison(Lookup)(
                 if (needsComparison(elaboration, scope_, node, inner))
                     return true;
                 break;
-            case pointer, function_, functionLiteral, parameter, placeholder,
-                    staticArray, enum_:
+            case pointer, delegate_, function_, functionLiteral, parameter,
+                    placeholder, staticArray, enum_:
                 break;
         }
     }

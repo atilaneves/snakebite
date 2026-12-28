@@ -41,6 +41,8 @@ package Layout layoutOf(Lookup)(
             return Layout.of!(void*);
         case dynamicArray:
             return Layout.of!(void[]);
+        case delegate_:
+            return Layout.of!(void delegate());
         case associativeArray:
             return Layout.of!(int[int]);
         case enum_:
@@ -350,8 +352,8 @@ package(snakebite.frontends) bool canHoldAddress(Lookup)(
         }
         case struct_, union_:
             return elaboration.aggregateOf(type).canHoldAddress;
-        case pointer, dynamicArray, associativeArray, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+        case pointer, delegate_, dynamicArray, associativeArray, class_,
+                interface_, functionLiteral, function_, parameter, placeholder:
             return true;
     }
 }
@@ -402,8 +404,8 @@ package bool isOfFunctions(Lookup)(
                 && elaboration.aggregateOf(type).isOfFunctions;
         case enum_:
             return isOfFunctions(elaboration, elaboration.nextOf(type));
-        case associativeArray, interface_, functionLiteral, function_,
-                parameter, placeholder:
+        case delegate_, associativeArray, interface_, functionLiteral,
+                function_, parameter, placeholder:
             return false;
     }
 }
@@ -420,6 +422,8 @@ package string missingFor(Lookup)(
         return "a value of an `enum` type in a function";
     if (kind == TypeTable.Kind.associativeArray)
         return "a value of an associative array in a function";
+    if (kind == TypeTable.Kind.delegate_)
+        return "a value of the type of a delegate";
     if (!kind.isAggregate || readFields(elaboration, inner)
             != Aggregate.State.known)
         return valueOfOtherType;
@@ -474,6 +478,8 @@ private imported!"snakebite.native.value".TypeFacts factsOfOther(Lookup)(
             return type.basic.factsOf;
         case pointer, associativeArray, class_, interface_:
             return TypeFacts.pointer;
+        case delegate_:
+            return TypeFacts.delegateValue;
         case dynamicArray: {
             const element =
                 .factsOf(elaboration, scope_, elaboration.nextOf(type));

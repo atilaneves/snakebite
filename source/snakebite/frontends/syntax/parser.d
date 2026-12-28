@@ -1048,6 +1048,8 @@ package(snakebite.frontends) struct Parser {
     // Whether the name, the `typeof` or the `mixin` at the position is the
     // start of a type, and the name of a variable follows that type.
     private bool startsVariable() {
+        import snakebite.frontends.syntax.functions: startsFunctionType;
+
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
         const isTypeof = (token == Keyword.typeof_ || token == Keyword.mixin_)
@@ -1078,8 +1080,8 @@ package(snakebite.frontends) struct Parser {
                 case star:
                     break;
                 default:
-                    // No expression has a `function` after a name.
-                    return next.isName || next == Keyword.function_;
+                    // No expression has one of these after a name.
+                    return next.isName || startsFunctionType(next);
             }
             next = lexer.next;
         }
@@ -2083,7 +2085,8 @@ package(snakebite.frontends) struct Parser {
     // What follows the expression or the type whose nodes start at `first`.
     // `isInParentheses` says whether it is in parentheses.
     package void postfixes(in NodeIndex first, bool isInParentheses) {
-        import snakebite.frontends.syntax.functions: functionSuffix;
+        import snakebite.frontends.syntax.functions:
+            functionSuffix, startsFunctionType;
 
         while (true) {
             with (Token.Kind) switch (token.kind) {
@@ -2124,9 +2127,7 @@ package(snakebite.frontends) struct Parser {
                 case power:
                     missing("the operator `^^`");
                 default:
-                    if (token == Keyword.delegate_)
-                        missing("the type of a delegate");
-                    if (token != Keyword.function_)
+                    if (!startsFunctionType(token))
                         return;
                     // First, because it stops where a property of the type
                     // follows, which makes it an expression.

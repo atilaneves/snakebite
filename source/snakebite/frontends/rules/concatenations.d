@@ -456,7 +456,7 @@ private bool isRunTime(Reading)(ref Reading reading, in NodeIndex written) {
                 enumMember, successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, expansion, templateMixin,
-                scopeGuard, tryFinally:
+                scopeGuard, tryFinally, attribute:
         case Node.Kind.expression:
             return false;
     }
@@ -508,8 +508,8 @@ private void checkOperand(Reading)(
             return;
         case pointer, associativeArray:
             return;
-        case class_, interface_, functionLiteral, function_, parameter,
-                placeholder:
+        case class_, interface_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             stop;
     }
 }

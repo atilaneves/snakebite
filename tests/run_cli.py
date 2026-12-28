@@ -9618,6 +9618,189 @@ class ProjectWithDependency:
                 for path in self.app.glob(".snakebite/*/images/*.so")}
 
 
+# The suffix qualifies the context, and an outer qualifier applies to the
+# delegate itself. Both use the native layout of a context and a function.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_delegate_type_qualifiers_and_layout(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(tmp_path / "app.d", """
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(Plain);
+        alias SharedDelegate = shared(const(Plain));
+        alias SharedContext = shared(const(ConstContext));
+        alias NamedConstContext = const(ConstContext);
+        alias SharedNamedContext = shared(NamedConstContext);
+        alias RefReturn = ref int delegate();
+        alias RefReturnOfDelegate = ref int delegate() delegate();
+        alias RefReturnInArray = ref int delegate()[];
+
+        struct Fields {
+            byte before;
+            int delegate() const callback;
+            byte after;
+        }
+
+        static assert(is(Plain == delegate));
+        static assert(!is(Plain == function));
+        static assert(!is(ConstContext == ConstDelegate));
+        static assert(!is(ConstContext == const));
+        static assert(is(ConstDelegate == const));
+        static assert(is(ConstContext : Plain));
+        static assert(!is(Plain : ConstContext));
+        static assert(is(ConstDelegate : Plain));
+        static assert(is(Plain : ConstDelegate));
+        static assert(is(Plain* : ConstDelegate*));
+        static assert(!is(ConstDelegate* : Plain*));
+        static assert(!is(SharedDelegate == SharedContext));
+        static assert(!is(ConstDelegate : SharedContext));
+        static assert(is(ConstDelegate : SharedDelegate));
+        static assert(is(SharedNamedContext == SharedDelegate));
+        static assert(ConstContext.mangleof == "DxFZi");
+        static assert(ConstDelegate.mangleof == "xDFZi");
+        static assert(RefReturn.mangleof == "DFNcZi");
+        static assert(RefReturnOfDelegate.mangleof == "DFNcZDFZi");
+        static assert(RefReturnInArray.mangleof == "ADFNcZi");
+        static assert(Fields.callback.offsetof == (void*).sizeof);
+        static assert(Fields.after.offsetof == 3 * (void*).sizeof);
+
+        void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# A conversion to a const delegate inside a pointer or slice can qualify
+# the context of its function. Its attributes must still match.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_delegate_type_in_pointer_and_slice(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(tmp_path / "app.d", """
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(ConstContext);
+        alias Pure = int delegate() pure;
+
+        static assert(is(Plain[] : ConstDelegate[]));
+        static assert(is(Plain* : ConstDelegate*));
+        static assert(!is(Plain* : ConstContext*));
+        static assert(!is(Pure[] : ConstDelegate[]));
+        static assert(!is(Pure* : ConstDelegate*));
+
+        void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# An associative array takes outer qualifiers off its key. The first key type
+# still determines the context qualifier when the const types share a mangling.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("first_context", ["Plain", "ConstContext"])
+def test_delegate_type_as_associative_array_key(
+    tmp_path: Path, frontend: str, first_context: str,
+) -> None:
+    mangling = "HDFZii" if first_context == "Plain" else "HDxFZii"
+    write(tmp_path / "app.d", f"""
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias First = int[{first_context}];
+        alias ImmutableContext = int delegate() immutable;
+
+        static assert(is(First == int[Plain]));
+        static assert(is(First == int[ConstContext]));
+        static assert(is(First == int[immutable(ConstContext)]));
+        static assert(is(First == int[shared(ConstContext)]));
+        static assert(!is(First == int[const(ImmutableContext)]));
+        static assert(First.mangleof == "{mangling}");
+
+        void main() {{}}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# The two types have the same mangling. The first declaration determines
+# whether the common type retains the context qualifier.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("const_context_first", [False, True])
+@pytest.mark.parametrize("reverse_use", [False, True])
+def test_delegate_type_keeps_first_signature(
+    tmp_path: Path, frontend: str, const_context_first: bool, reverse_use: bool,
+) -> None:
+    aliases = [
+        "alias R = const(Plain);",
+        "alias S = const(ConstContext);",
+    ]
+    if const_context_first:
+        aliases.reverse()
+    first, second = ("S", "R") if reverse_use else ("R", "S")
+    declarations = "\n".join(aliases)
+    write(tmp_path / "app.d", f"""
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        {declarations}
+
+        int main() {{
+            return 10 + 2 * is({first} : ConstContext)
+                + 4 * is({second} : ConstContext)
+                + is({first} == {second});
+        }}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == (17 if const_context_first else 11), (
+        output(result)
+    )
+
+
+# Looking up the alias in the import can read its type before the root alias.
+# DMD reads the root alias first, so the result must never be 11.
+def test_delegate_type_reports_unknown_import_order(tmp_path: Path) -> None:
+    write(tmp_path / "lib" / "defs.d", """
+        module defs;
+
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(ConstContext);
+        """)
+    write(tmp_path / "app" / "app.d", """
+        module app;
+
+        import defs;
+        alias Pick = defs.ConstDelegate;
+        alias Plain = const(int delegate());
+
+        int main() { return 10 + is(Plain : defs.ConstContext); }
+        """)
+
+    args = ("-I", "lib", "app")
+    dmd = run_sb("--frontend=dmd", *args, cwd=tmp_path)
+    assert dmd.returncode == 10, output(dmd)
+
+    fused = run_sb("--frontend=fused", *args, cwd=tmp_path)
+    assert fused.returncode == 1, output(fused)
+    assert "the order of a qualified delegate type in an imported module" in (
+        fused.stderr
+    )
+
+
 # Each frontend runs the program with the image that it needs, after no run
 # with the other frontend: at the first run, and after an edit of the root
 # module, of the dependency or of a compiler option of the dependency.
@@ -10662,6 +10845,50 @@ def test_gshared_const_with_immutable_indirections_keeps_safety(tmp_path: Path) 
     assert native.returncode == 0, output(native)
     assert fused.returncode == 0, output(fused)
     assert guest_lines(fused) == guest_lines(native)
+
+
+def test_const_local_aggregates_keep_their_storage(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+
+        struct Point {
+            int x;
+            int y;
+        }
+
+        static immutable letters = ['a', 'b'];
+
+        int length() {
+            immutable(char)[2] start = "ab";
+            return cast(int) (start ~ *&letters).length;
+        }
+
+        int main() {
+            const char[2] chars = "\u00e9";
+            static if (chars[0] != 0xc3)
+                static assert(false);
+            @(chars[0]) int tagged;
+            static assert(__traits(getAttributes, tagged)[0] == 0xc3);
+            const Point point = Point(3, 4);
+            static if (point.x != 3)
+                static assert(false);
+            assert(point.y == 4);
+            assert(&point.x is cast(const(int)*) &point);
+            assert(chars[0] == 0xc3);
+            assert(&chars[0] is chars.ptr);
+            assert(length() == 4);
+            return 0;
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
 
 
 def write(path: Path, text: str = "") -> None:
