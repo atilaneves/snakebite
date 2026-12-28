@@ -34,17 +34,33 @@ package enum HasReceiver : bool {
 // An argument of a call, for the choice of the function.
 package struct Called {
     package Type type;
-    private Meaning _origin;
+    private Flags _flags;
     // Null when the value is not known, or when it has no effect.
     package Nullable!TypedValue constant;
     package EnumTarget enum_;
 
+    private enum Flags : ubyte {
+        none = 0,
+        addressable = 1 << 0,
+        runtimeSlice = 1 << 1,
+    }
+
     package bool hasAddress() const @safe @nogc nothrow pure {
-        return _origin.isRuntime && _origin.hasAddress;
+        return (_flags & Flags.addressable) != 0;
     }
 
     package bool isRuntimeSlice() const @safe @nogc nothrow pure {
-        return _origin.kind == Meaning.Kind.runtimeSlice;
+        return (_flags & Flags.runtimeSlice) != 0;
+    }
+
+    private static Flags flagsOf(in Meaning meaning) @safe @nogc nothrow pure {
+        const address = meaning.isRuntime && meaning.hasAddress
+            ? Flags.addressable
+            : Flags.none;
+        const slice = meaning.kind == Meaning.Kind.runtimeSlice
+            ? Flags.runtimeSlice
+            : Flags.none;
+        return cast(Flags) (address | slice);
     }
 }
 
@@ -77,14 +93,14 @@ package struct Arguments {
         if (!held.isValue)
             return Called(
                 elaboration.runtimeTypeOf(held),
-                held,
+                Called.flagsOf(held),
                 Nullable!TypedValue.init,
                 elaboration.enumTargetOf(held),
             );
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,
-            held,
+            Called.Flags.none,
             Nullable!TypedValue(constant),
         );
     }
