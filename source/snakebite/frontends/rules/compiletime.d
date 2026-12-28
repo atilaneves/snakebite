@@ -93,7 +93,7 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference, typeid_, new_:
+                addressOf, dereference, super_, new_, typeid_:
             return readMeaning(elaboration, scope_, node);
         case fileName, lineNumber:
             return placeMeaning(elaboration, scope_, item.kind, node);
@@ -192,7 +192,7 @@ private Meaning anyMeaningOf(Lookup)(
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, fullImport, message,
                 expansion, templateMixin, scopeGuard, tryFinally:
@@ -423,14 +423,14 @@ package void checkOperand(
 
 // Stops when dmd can refuse `type`, which the `[]` or `[a]` at `node` makes,
 // because it reads the text as an expression: it then looks for an operator of
-// the `struct` in it.
+// the type with members in it.
 private void checkBrackets(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
     in NodeIndex node,
 ) {
-    if (scope_.node(node).isInExpression && isOfAggregates(elaboration, type))
+    if (scope_.node(node).isInExpression && isOfMembers(elaboration, type))
         scope_.notImplemented(node, "an array type in an expression");
     // D has no array of functions, but it has one of pointers to them.
     if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
@@ -438,19 +438,18 @@ private void checkBrackets(Lookup)(
 }
 
 
-// Whether `type` is a `struct` or a `union`, or is made of one without a
+// Whether `type` has members, or is made of a type that has them without a
 // pointer.
-private bool isOfAggregates(Lookup)(
+private bool isOfMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case struct_, union_:
+        case struct_, union_, class_, interface_:
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
-            return isOfAggregates(elaboration, elaboration.nextOf(type));
-        case basic, pointer, class_, functionLiteral, function_, parameter,
-                placeholder:
+            return isOfMembers(elaboration, elaboration.nextOf(type));
+        case basic, pointer, functionLiteral, function_, parameter, placeholder:
             return false;
     }
 }
@@ -499,6 +498,7 @@ package Nullable!bool staticCondition(Lookup)(
 // The truth of the `&&` or `||` at `node`, or null when it is not valid.
 // `operandTruth` gives the one of an operand. The operands of a chain, as in
 // `a && b && c`, are read in a loop, as `branchOnLeft` does.
+pragma(inline, true)
 private Nullable!bool logicalTruth(alias operandTruth, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -837,7 +837,8 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray, class_:
+        case pointer, dynamicArray, staticArray, associativeArray, class_,
+                interface_:
             return true;
         case functionLiteral, function_, parameter, placeholder:
             return false;
@@ -978,7 +979,7 @@ private bool canBeDereferenced(Lookup)(
             // A field is no operator.
             demandFields(elaboration, type);
             return false;
-        case pointer, class_, functionLiteral, function_, parameter,
+        case pointer, class_, interface_, functionLiteral, function_, parameter,
                 placeholder:
             return true;
     }

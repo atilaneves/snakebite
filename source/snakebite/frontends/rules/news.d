@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.reading: Wanted;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -17,6 +17,7 @@ import snakebite.language.call.druntimehook: ObjectMember;
 // `new T`, `new T(a)` or `new T[a]` at `node`.
 package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.objects: newObject;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -66,10 +67,10 @@ package Value newValue(Reading)(ref Reading reading, in NodeIndex node) {
         case dynamicArray:
             return newArrayWith(reading, node, type.get, arguments);
         case class_:
-            reading.notImplemented(node, "a new object of a class");
+            return newObject(reading, node, typeNode, type.get);
         case associativeArray:
             reading.notImplemented(node, "a new associative array");
-        case staticArray, function_:
+        case staticArray, function_, interface_:
             return reading.invalid;
         case functionLiteral, parameter, placeholder:
             reading.notImplemented(node, "a `new` of this type");
@@ -97,8 +98,12 @@ package bool convertsAsNew(Reading)(
         elaboration.qualified(from, Qualifiers.immutable_),
         elaboration.qualified(type, Qualifiers.immutable_),
     );
-    if (match == Match.none
-            || elaboration.nextOf(type).qualifiers & Qualifiers.inout_)
+    if (match == Match.none)
+        return false;
+    // The constructor and the initial value of each field decide.
+    if (elaboration.kindOf(from).isClassOrInterface)
+        reading.notImplemented(node, "this conversion of a value");
+    if (elaboration.nextOf(type).qualifiers & Qualifiers.inout_)
         return false;
     const item = elaboration.nextOf(from);
     // The initial value and the arguments have to convert too. Without a
@@ -131,7 +136,7 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 functionLiteral, binary, unary, conditional, cast_, andAnd,
                 orOr, not, assign, prefixStep, postfixStep, comma, call,
                 addressOf, dereference, arrayLiteral, is_, typeid_, fileName,
-                lineNumber, new_, missing, namedArgument:
+                lineNumber, new_, super_, missing, namedArgument:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
                 compound, if_, while_, do_, for_, with_, return_, plainName,
@@ -141,8 +146,8 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, staticVariable, alias_, enumConstant,
                 enumType, enumMember, successor, aggregate, field, template_,
                 templateParameter, aliasAssign, staticIf, staticForeach,
-                staticAssert, assert_, expansion, templateMixin, scopeGuard,
-                tryFinally:
+                staticAssert, assert_, expansion, templateMixin, bases,
+                scopeGuard, tryFinally:
         case Node.Kind.expression:
             return false;
     }

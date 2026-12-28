@@ -7,11 +7,11 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.typeconversions: isArithmetic;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, isFloating, Template;
+    BasicType, Children, FunctionAttributes, isFloating, Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -84,19 +84,44 @@ package Meaning traitsMeaning(Lookup)(
                 node,
                 arguments,
             );
-        case isAbstractClass_.value, isFinalClass_.value:
-            return each!((ref const types, in type) {
-                if (types.kindOf(type) == TypeTable.Kind.class_)
-                    scope_.notImplemented(node, "this trait of a class");
-                return false;
-            })(elaboration, scope_, node, arguments);
-        // No function that the rules have is a member of a class.
-        case isAbstractFunction_.value, isFinalFunction_.value,
-                isOverrideFunction_.value, isVirtualFunction_.value,
-                isVirtualMethod_.value: {
-            const meaning = onlyOf(elaboration, scope_, arguments);
-            return meaning.isValid ? Meaning.ofBool(false) : meaning;
+        case isAbstractClass_.value:
+            return each!isAbstractClass(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+            );
+        case isFinalClass_.value:
+            return each!isFinalClassType(
+                elaboration,
+                scope_,
+                node,
+                arguments,
+            );
+        case getLinkage_.value: {
+            import snakebite.frontends.rules.strings: textMeaning;
+
+            demandClass(elaboration, scope_, node, arguments);
+            // `canBeOfAggregate` stops at a class of another linkage.
+            return textMeaning(elaboration, "D");
         }
+        case isCOMClass_.value:
+            // Only an interface makes a class one of COM, and here no class
+            // has an interface.
+            demandClass(elaboration, scope_, node, arguments);
+            return Meaning.ofBool(false);
+        case classInstanceSize_.value:
+            return instanceSize(elaboration, scope_, arguments);
+        case isAbstractFunction_.value:
+            return ofMethod!isAbstractMethod(elaboration, scope_, arguments);
+        case isFinalFunction_.value:
+            return ofMethod!isFinalMethod(elaboration, scope_, arguments);
+        case isOverrideFunction_.value:
+            return ofMethod!isOverrideMethod(elaboration, scope_, arguments);
+        case isVirtualFunction_.value:
+            return ofMethod!isVirtualFunction(elaboration, scope_, arguments);
+        case isVirtualMethod_.value:
+            return ofMethod!isVirtualMethod(elaboration, scope_, arguments);
         case isDisabled_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             return meaning.isValid
@@ -121,7 +146,7 @@ package Meaning traitsMeaning(Lookup)(
         case isNested_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             const canBeNested = isFunction(elaboration, meaning)
-                || isAggregate(elaboration, meaning);
+                || hasMembers(elaboration, meaning);
             if (!canBeNested)
                 return Meaning.invalid;
             return Meaning.ofBool(
@@ -374,6 +399,189 @@ private bool isDisabled(Lookup)(
 }
 
 
+// Stops when the one argument of the trait at `node` is not a class.
+private void demandClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Children arguments,
+) {
+    const type = onlyTypeOf(elaboration, scope_, arguments);
+    if (type.isNull || elaboration.kindOf(type.get) != TypeTable.Kind.class_)
+        scope_.notImplemented(node, "this trait of what is not a class");
+}
+
+
+private Meaning instanceSize(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    import snakebite.frontends.rules.layouts: layoutOfObject;
+    import snakebite.frontends.rules.meanings: TypedValue;
+
+    const meaning = onlyOf(elaboration, scope_, arguments);
+    if (!meaning.isType || !elaboration.kindOf(meaning.type).isClassOrInterface)
+        return Meaning.invalid;
+    const size = layoutOfObject(elaboration, meaning.type).size;
+    return elaboration.ofValue(TypedValue(Type(BasicType.ulong_), size));
+}
+
+
+private bool isAbstractClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.classes: isAbstract;
+
+    return elaboration.kindOf(type).isClassOrInterface
+        && isAbstract(elaboration, type);
+}
+
+
+private bool isFinalClassType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.classes: isFinalClass;
+
+    return elaboration.kindOf(type).isClassOrInterface
+        && isFinalClass(elaboration, type);
+}
+
+
+// A function in the declaration of a class or an interface. It is no instance
+// of a template.
+private struct Method {
+    // The class or the interface.
+    private Type owner;
+    private Scope scope_;
+    private TemplateIndex template_;
+
+    private ref const(FunctionAttributes) attributes() const return scope
+        @safe @nogc nothrow pure
+    {
+        return scope_.template_(template_).attributes;
+    }
+}
+
+
+// Whether `isOne` says yes to the one argument. D says no for what is no
+// function of a class.
+private Meaning ofMethod(alias isOne, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    const meaning = onlyOf(elaboration, scope_, arguments);
+    if (!meaning.isValid)
+        return meaning;
+    const method = methodOf(elaboration, meaning);
+    return Meaning.ofBool(!method.isNull && isOne(elaboration, method.get));
+}
+
+
+// The function of a class that `meaning` is, or null. For a name with
+// overloads D asks about the first one.
+private Nullable!Method methodOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+
+    const isFound = !isLiteral(elaboration, meaning)
+        && isFunction(elaboration, meaning);
+    if (!isFound)
+        return Nullable!Method.init;
+    Method method;
+    InstanceIndex outer;
+    if (meaning.isFunction) {
+        const index = elaboration.functionAt(meaning.function_).instance;
+        const instance = elaboration.instance(index);
+        outer = instance.outer;
+        method.scope_ = elaboration.scopeOf(index);
+        method.template_ = instance.template_;
+    } else {
+        const symbol = elaboration.symbolOf(meaning);
+        outer = symbol.instance;
+        method.scope_ = elaboration.scopeOf(symbol.module_);
+        method.template_ = symbol.template_;
+    }
+    const owner = aggregateOfMembers(elaboration, outer);
+    const isOfClass = !owner.isNull
+        && elaboration.kindOf(owner.get).isClassOrInterface
+        && method.scope_.template_(method.template_).form
+            == Template.Form.function_;
+    if (!isOfClass)
+        return Nullable!Method.init;
+    method.owner = owner.get;
+    return method.nullable;
+}
+
+
+private bool isAbstractMethod(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Method method,
+) {
+    // D says it of each function of an interface, also of one with a body.
+    return method.attributes.isAbstract
+        || elaboration.kindOf(method.owner) == TypeTable.Kind.interface_;
+}
+
+
+private bool isFinalMethod(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Method method,
+) {
+    import snakebite.frontends.rules.classes: isFinalClass;
+
+    return method.attributes.isFinal || isFinalClass(elaboration, method.owner);
+}
+
+
+private bool isOverrideMethod(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Method method,
+) {
+    return method.attributes.isOverride;
+}
+
+
+private bool isVirtualFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Method method,
+) {
+    import snakebite.frontends.rules.classes: isVirtual;
+
+    const isOfInterface =
+        elaboration.kindOf(method.owner) == TypeTable.Kind.interface_;
+    return isVirtual(method.scope_, method.template_)
+        && !(isOfInterface && isFinalMethod(elaboration, method));
+}
+
+
+private bool isVirtualMethod(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Method method,
+) {
+    import snakebite.frontends.rules.classes: methodsOf;
+    import std.algorithm.searching: any;
+
+    if (!isVirtualFunction(elaboration, method))
+        return false;
+    if (!isFinalMethod(elaboration, method))
+        return true;
+    // A `final` function is in the table only when it replaces another one.
+    return isOverrideMethod(elaboration, method)
+        || methodsOf(elaboration, method.owner).any!((index) {
+            const instance = elaboration.functionAt(index).instance;
+            return elaboration.instance(instance).template_ == method.template_
+                && elaboration.scopeOf(instance).module_
+                    == method.scope_.module_;
+        });
+}
+
+
 // Whether `meaning` is a function literal.
 private bool isLiteral(Lookup)(
     ref const Elaboration!Lookup elaboration,
@@ -385,11 +593,14 @@ private bool isLiteral(Lookup)(
 }
 
 
-private bool isAggregate(Lookup)(
+private bool hasMembers(Lookup)(
     ref const Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
-    return meaning.isType && elaboration.kindOf(meaning.type).isAggregate;
+    static import snakebite.frontends.rules.typetable;
+
+    return meaning.isType && snakebite.frontends.rules.typetable
+        .hasMembers(elaboration.kindOf(meaning.type));
 }
 
 
@@ -696,7 +907,7 @@ private Meaning aliasThis(Lookup)(
         return meaning;
     if (meaning.isType) {
         // An `alias this` is a member that is not a field.
-        if (elaboration.kindOf(meaning.type).isAggregate)
+        if (hasMembers(elaboration, meaning))
             demandFields(elaboration, meaning.type);
     }
     return elaboration.ofSequence(/*items*/ null);
@@ -720,7 +931,7 @@ package bool startsAsZero(Lookup)(
                 && type.basic != BasicType.dchar_
                 && type.basic != BasicType.null_
                 && type.basic != BasicType.noreturn_;
-        case pointer, dynamicArray, associativeArray:
+        case pointer, dynamicArray, associativeArray, class_, interface_:
             return true;
         case staticArray: {
             // dmd reads an enum in an array as the type of its values, also
@@ -746,8 +957,7 @@ package bool startsAsZero(Lookup)(
         }
         case struct_, union_:
             return hasZeroFields(elaboration, scope_, node, type);
-        case class_, functionLiteral, function_, parameter,
-                placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             scope_.notImplemented(node, "the initial value of this type");
     }
 }

@@ -136,6 +136,20 @@ package const(char)[] mangledMeaning(Lookup)(
 }
 
 
+// The linker symbol of the class information of the class `type`.
+package const(char)[] classInfoSymbol(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    // `auto`: it writes the symbol.
+    auto writer = start(elaboration);
+    writer.put("_D");
+    writer.declaredName(type);
+    writer.put("7__ClassZ");
+    return writer.text;
+}
+
+
 // The name of the module of `scope_` as each symbol in it has it.
 package const(char)[] mangledModuleName(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -170,11 +184,14 @@ private const(char)[] mangledFunction(Lookup)(
     in Meaning function_,
 ) {
     import snakebite.frontends.rules.definitions: isInTemplate;
-    import snakebite.frontends.rules.functions: isInferred, readNow;
+    import snakebite.frontends.rules.functions:
+        canBeReplaced, demandInherited, isInferred, readNow;
 
     if (!function_.isFunction)
         return null;
     const index = function_.function_;
+    if (elaboration.functionAt(index).hasObject)
+        demandInherited(elaboration, index);
     const instance = elaboration.functionAt(index).instance;
     if (needsCall(elaboration, instance))
         scope_.notImplemented(
@@ -184,7 +201,8 @@ private const(char)[] mangledFunction(Lookup)(
     if (isInferred(elaboration, index)) {
         if (!readNow(elaboration, index))
             return null;
-    } else if (isInTemplate(elaboration, instance))
+    } else if (isInTemplate(elaboration, instance)
+            && !canBeReplaced(elaboration, instance))
         scope_.notImplemented(
             node,
             "the symbol of a function in an instance of a template",
@@ -278,10 +296,10 @@ private struct Mangler(Lookup) {
         const outer = _elaboration.instance(instance).outer;
         final switch (_elaboration.templateOf(instance).form)
                 with (Template.Form) {
-            case members:
-                return declaredName(
-                    _elaboration.instance(instance).result.type,
-                );
+            case members, classMembers:
+                const type = _elaboration.instance(instance).result.type;
+                aroundDeclared(type);
+                return declaredIdentifier(type);
             case function_, functionTemplate:
                 functionName(instance);
                 return functionType(
@@ -296,7 +314,7 @@ private struct Mangler(Lookup) {
                     /*position*/ 0,
                     "the symbol of something in a mixin of a template",
                 );
-            case block, struct_, union_, constant, alias_:
+            case block, struct_, union_, class_, interface_, constant, alias_:
                 around(outer, scope_);
                 return templateInstance(instance);
             case literal:
@@ -333,9 +351,31 @@ private struct Mangler(Lookup) {
             output.putCounted(_elaboration.spellingOf(number));
     }
 
-    // The name of the enum, the struct or the union `type`, with what is
-    // around it.
+    // The name of the enum or the type with members `type`, with what is
+    // around it, for a use of the type.
     private void declaredName(in Type type) {
+        if (!hasReservedClassName(type))
+            aroundDeclared(type);
+        declaredIdentifier(type);
+    }
+
+    // Whether `type` is a class whose name dmd keeps for itself. A symbol of
+    // something in the class has the module all the same.
+    private bool hasReservedClassName(in Type type) {
+        import snakebite.frontends.rules.typetable: isClassOrInterface;
+
+        if (!_elaboration.kindOf(type).isClassOrInterface)
+            return false;
+        const declared = _elaboration.declaredType(type);
+        const scope_ = _elaboration.scopeOfDeclared(type);
+        const name = scope_.identifierAt(scope_.firstChild(declared.node));
+        const isInObject = declared.instance.isNone
+            && declared.module_ == _elaboration.objectModule;
+        return isReservedName(_elaboration.spellingOf(name), isInObject);
+    }
+
+    // The names of what is around the declaration of `type`.
+    private void aroundDeclared(in Type type) {
         const declared = _elaboration.declaredType(type);
         const scope_ = _elaboration.scopeOfDeclared(type);
         if (!declared.instance.isNone
@@ -345,6 +385,11 @@ private struct Mangler(Lookup) {
                 "the symbol of a type in a function",
             );
         around(declared.instance, scope_);
+    }
+
+    private void declaredIdentifier(in Type type) {
+        const declared = _elaboration.declaredType(type);
+        const scope_ = _elaboration.scopeOfDeclared(type);
         // It is the first child of the declaration.
         identifier(scope_.identifierAt(scope_.firstChild(declared.node)));
     }
@@ -470,9 +515,11 @@ private struct Mangler(Lookup) {
         in DeclaredFunction function_,
         in WithResult withResult,
     ) {
+        import snakebite.frontends.rules.functions: attributesOf;
+
         const template_ = &_elaboration.templateOf(function_.instance);
         const scope_ = _elaboration.scopeOf(function_.instance);
-        const attributes = template_.attributes;
+        const attributes = attributesOf(*_elaboration, function_);
         if (function_.hasThis || isNested(function_.instance))
             output.put('M');
         qualifiers(attributes.qualifiers);
@@ -484,7 +531,8 @@ private struct Mangler(Lookup) {
                 Qualifiers.none,
             )
             : function_.returnType;
-        const returnsRef = function_.returnsPlace || givesThis;
+        const returnsRef = function_.returnsPlace
+            || (givesThis && _elaboration.thisParameterOf(function_).isRef);
         functionAttributes(function_, attributes, result, returnsRef);
 
         // `this` has no node in the text.
@@ -544,9 +592,12 @@ private struct Mangler(Lookup) {
             output.put("Nd");
         if (findings.nogc == Finding.kept)
             output.put("Ni");
-        // `scope` says nothing of a value that refers to nothing.
-        const isScope = attributes.isScope && (!function_.hasThis
-            || hasPointers(_elaboration.thisParameterOf(function_).type));
+        // `scope` says nothing of a value that refers to nothing. A destructor
+        // of a class has it with no word in the source (`DtorDeclaration` in
+        // `dsymbolsem.d` of dmd).
+        const isScope = isClassDestructor(function_)
+            || (attributes.isScope && (!function_.hasThis
+                || hasPointers(_elaboration.thisParameterOf(function_).type)));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
         const isReturn = attributes.isReturn
@@ -566,6 +617,15 @@ private struct Mangler(Lookup) {
             output.put("Ne");
         else if (findings.safe == Finding.kept)
             output.put("Nf");
+    }
+
+    private bool isClassDestructor(in DeclaredFunction function_) {
+        const instance = function_.instance;
+        const name = _elaboration.templateOf(instance).name;
+        const isDestructor = !name.isNone
+            && _elaboration.scopeOf(instance).identifierOf(name)
+                == Identifiers.WellKnown.__dtor_;
+        return function_.hasObject && isDestructor;
     }
 
     private void storageOf(in ParameterStorage storage, in bool isRef) {
@@ -619,7 +679,7 @@ private struct Mangler(Lookup) {
             case struct_, union_:
                 output.put('S');
                 return declaredName(type);
-            case class_:
+            case class_, interface_:
                 output.put('C');
                 return declaredName(type);
             case function_:
@@ -679,6 +739,21 @@ private struct Mangler(Lookup) {
 
         return hasPointers(*_elaboration, type);
     }
+}
+
+
+// Whether the linker symbol of the class or the interface `name` has no name of
+// a module in it: dmd keeps these names for itself (`dmangle`). `isInObject`
+// says whether the module `object` declares it.
+private bool isReservedName(in char[] name, in bool isInObject) @safe pure {
+    import snakebite.language.call.druntimehook:
+        exceptionName, ObjectMember, typeInfoName;
+    import std.algorithm.searching: startsWith;
+    import std.conv: text;
+
+    enum objectName = ObjectMember.Object.text;
+    return name == typeInfoName || name.startsWith(typeInfoName ~ "_")
+        || (isInObject && (name == objectName || name == exceptionName));
 }
 
 

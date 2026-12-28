@@ -1077,7 +1077,8 @@ private Match matchedThis(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.constructors: isConstructor;
-    import snakebite.frontends.rules.functions: declareThis, typeOfThis;
+    import snakebite.frontends.rules.functions:
+        declareThis, isThisRef, typeOfThis;
     import snakebite.frontends.syntax.representation: Qualifiers;
 
     const template_ = &scope_.template_(index);
@@ -1098,7 +1099,15 @@ private Match matchedThis(Lookup)(
         return Match.exact;
     const from = isGiven ? type : receiver;
     const to = isGiven ? receiver : type;
-    const match = matchOf(elaboration, from, to, /*isRef*/ true);
+    // Only the qualifiers of an object count: it can be of a derived class.
+    const match = isThisRef(elaboration, type)
+        ? matchOf(elaboration, from, to, /*isRef*/ true)
+        : matchOf(
+            elaboration,
+            elaboration.qualified(type.unqualified, from.qualifiers),
+            elaboration.qualified(type.unqualified, to.qualifiers),
+            /*isRef*/ false,
+        );
     if (match.isNull)
         scope_.notImplementedAt(
             scope_.positionOf(template_.calledWith),
@@ -1455,14 +1464,14 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     postfixStep, cast_, call, addressOf, dereference, dot,
                     instance, arrayLiteral, typeof_, vector, is_, traits,
                     alias_, enumConstant, enumType, enumMember, aggregate,
-                    field, template_, templateParameter, aliasAssign, staticIf,
-                    staticForeach, staticAssert, assert_, with_, namedArgument,
-                    floating_, variableRecord, breakTo, continueTo, goto_,
-                    gotoDefault, gotoCase, switch_, finalSwitch, case_,
-                    caseRange, default_, label, foreach_, successor,
-                    staticVariable, lateName, mixedPart, expansion,
-                    templateMixin, scopeGuard, tryFinally, typeid_, fileName,
-                    lineNumber, new_:
+                    bases, super_, new_, typeid_, field, template_,
+                    templateParameter, aliasAssign, staticIf, staticForeach,
+                    staticAssert, assert_, with_, namedArgument, floating_,
+                    variableRecord, breakTo, continueTo, goto_, gotoDefault,
+                    gotoCase, switch_, finalSwitch, case_, caseRange, default_,
+                    label, foreach_, successor, staticVariable, lateName,
+                    mixedPart, expansion, templateMixin, fileName, lineNumber,
+                    scopeGuard, tryFinally:
                 return false;
         }
     return true;

@@ -14,6 +14,7 @@ import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 import snakebite.frontends.rules.arrayliterals: HeldNumber;
+import snakebite.frontends.rules.classes: ClassRecord;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
@@ -528,6 +529,34 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.signatureOf(this, scope_, function_);
     }
 
+    // The address of the class information of the class `type`. A program that
+    // has it can call the functions of the class.
+    package Address classInfoOf(in Type type) {
+        import snakebite.frontends.rules.classdata: classInfoOf;
+
+        return classInfoOf(this, type);
+    }
+
+    // Stops at the declaration of the enum or the type with members `type`:
+    // this frontend does not have `construct`.
+    package noreturn notImplementedAt(in Type type, in string construct) {
+        scopeOfDeclared(type)
+            .notImplemented(declaredType(type).node, construct);
+    }
+
+    // The parameter for `this` of `function_`, which has one: it comes before
+    // the ones in the source.
+    package auto thisParameterOf(in DeclaredFunction function_)
+    in (function_.hasThis)
+    {
+        return parametersOf(function_)[0];
+    }
+
+    // A copy of `text` that the program keeps.
+    package Address newText(in char[] text) {
+        return _lookup.newText(text);
+    }
+
     package auto fileNameAddress(in Scope scope_, in NodeIndex node) {
         if (!scope_.source.isMixed(scope_.positionOf(node)))
             return _lookup.fileNameAddress(scope_.module_);
@@ -574,6 +603,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
                 isExact = makeNative(this, scope_, value.type, bytes);
             },
         );
+    }
+
+    // The address of a new constant with the layout `facts`, whose bytes
+    // `write` gets.
+    package Address constantOf(Write)(
+        in imported!"snakebite.native.value".TypeFacts facts,
+        scope Write write,
+    ) {
+        return _lookup.constant(facts, write);
     }
 
     // The address of the text at `text`.
@@ -1532,6 +1570,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _declaredTypes[meanings.declarationOf(type)].aggregate;
     }
 
+    // What the rules know of the class or the interface `type` besides that.
+    package(snakebite.frontends) ref ClassRecord classOf(in Type type) return
+        @safe @nogc nothrow pure
+    {
+        return *_declaredTypes[meanings.declarationOf(type)].class_;
+    }
+
+    // Makes `type` a class or an interface, of which nothing is known.
+    package void makeClass(in Type type) @safe nothrow pure {
+        _declaredTypes[meanings.declarationOf(type)].class_ = new ClassRecord;
+    }
+
     // Whether the rules are reading the fields of `aggregate`.
     package bool isBeingRead(in Type aggregate) const
         @safe @nogc nothrow pure
@@ -1747,15 +1797,16 @@ private struct OpenBlock {
 }
 
 
-// The declaration of an enum, a struct, a union or a class, or a function
-// literal.
+// The declaration of an enum or of a type with members, or a function literal.
 package struct DeclaredType {
     package ModuleIndex module_;
     // The instance that the declaration is in, or none.
     package InstanceIndex instance;
     package NodeIndex node;
-    // Of a struct or a union.
+    // Of a type that has members.
     package Aggregate aggregate;
+    // Of a class or an interface, and null for another type.
+    package ClassRecord* class_;
     // Of an enum.
     package uint firstEnumMember;
     package uint endOfEnumMembers;

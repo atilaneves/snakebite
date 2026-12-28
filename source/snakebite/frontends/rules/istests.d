@@ -10,7 +10,7 @@ import snakebite.frontends.rules.functiontypes: hasFunction;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.mixins: secondDeclaration;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, IsParts, Node, Operator, ParameterUse, Qualifiers,
@@ -63,10 +63,8 @@ package Meaning isMeaning(Lookup)(
             scope_.notImplemented(node, "a test of the base of a class");
         const isYes = isOfKind(elaboration, type, keyword);
         if (isYes && !scope_.isAbsent(parts.name)) {
-            const named = keyword == TypeKeyword.enum_
-                ? elaboration.nextOf(type)
-                : type;
-            declareName(elaboration, scope_, parts.name, Meaning(named));
+            const named = namedMeaning(elaboration, type, keyword);
+            declareName(elaboration, scope_, parts.name, named);
         }
         return Meaning.ofBool(isYes);
     }
@@ -86,6 +84,26 @@ package Meaning isMeaning(Lookup)(
             ? type == target.type
             : conversionOf(elaboration, type, target.type) != Match.none,
     );
+}
+
+
+// What the name in an `is()` means when `type` is of the kind that `keyword`
+// says.
+private Meaning namedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in TypeKeyword keyword,
+) {
+    import snakebite.frontends.rules.classes: baseOf;
+
+    if (keyword == TypeKeyword.enum_)
+        return Meaning(elaboration.nextOf(type));
+    if (keyword != TypeKeyword.super_)
+        return Meaning(type);
+    const base = baseOf(elaboration, type);
+    return base.isNull
+        ? elaboration.ofSequence(/*items*/ null)
+        : elaboration.ofSequence([Meaning(base.get)]);
 }
 
 
@@ -185,8 +203,8 @@ private void checkReadAgain(Lookup)(
             case pointer, dynamicArray, staticArray:
                 part = elaboration.nextOf(part);
                 break;
-            case basic, enum_, struct_, union_, class_, functionLiteral,
-                    function_, parameter, placeholder:
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return;
         }
     }
@@ -425,6 +443,11 @@ private bool isOfKind(Lookup)(
             return kind == TypeTable.Kind.union_;
         case class_:
             return kind == TypeTable.Kind.class_;
+        // The name in the test gets the types that such a type derives from.
+        case super_:
+            return kind.isClassOrInterface;
+        case interface_:
+            return kind == TypeTable.Kind.interface_;
         case enum_:
             return kind == TypeTable.Kind.enum_;
         case const_:
@@ -437,10 +460,9 @@ private bool isOfKind(Lookup)(
             return (type.qualifiers & Qualifiers.inout_) != 0;
         case function_:
             return kind == TypeTable.Kind.function_;
-        // This frontend stops at the type of a delegate, at the declaration
-        // of an interface, and at a type that is a vector. A type is no module.
-        case delegate_, return_, parameters, interface_,
-                super_, module_, package_, vector:
+        // This frontend stops at the type of a delegate and at a type that is a
+        // vector. A type is no module.
+        case delegate_, return_, parameters, module_, package_, vector:
             return false;
     }
 }

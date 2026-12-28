@@ -233,6 +233,13 @@ private void suffixes(
 }
 
 
+// Whether the `!` at the position is a part of `!is` or of `!in`.
+package bool isComparison(ref Parser parser) @safe {
+    const next = parser.peek;
+    return next == Keyword.is_ || next == Keyword.in_;
+}
+
+
 package(snakebite.frontends) enum functionTypeMessage =
     "the type of a function";
 
