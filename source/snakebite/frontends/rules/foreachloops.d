@@ -33,7 +33,6 @@ package Flow foreachStatement(Reading)(
 ) {
     const parts = reading.parts!ForeachParts(node);
     const firstLive = reading.numLives;
-    const visible = reading.visible;
     // `auto`: the end of the scope is after it.
     auto result = reading.isAbsent(parts.end)
         ? overItems(reading, node, parts)
@@ -41,7 +40,6 @@ package Flow foreachStatement(Reading)(
     if (reading.isInvalid)
         return Flow.init;
     result.endScope(reading, firstLive);
-    endBlock(reading, visible);
     return result;
 }
 

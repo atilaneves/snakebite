@@ -68,6 +68,7 @@ package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
     const array = arrayOf(reading, parts.target, parts.value);
     if (reading.isInvalid)
         return Value.init;
+    noteReference(reading, parts.target);
     const old = heldBefore(reading, lengthOf(reading, array), parts.value);
     const operand = lastNumber(reading, parts.value);
     if (reading.isInvalid)
@@ -93,6 +94,7 @@ package Value lengthStep(Reading)(
     const array = arrayOf(reading, target, node);
     if (reading.isInvalid)
         return Value.init;
+    noteReference(reading, target);
     const before = lengthOf(reading, array);
     const old = kept == Kept.oldValue ? reading.owned(before) : before;
     const one = Value.ofConstant(/*constant*/ 1, BasicType.ulong_);
@@ -105,11 +107,22 @@ package Value lengthStep(Reading)(
     const isPostfix = reading.node(node).kind == Node.Kind.postfixStep;
     if (!isPostfix)
         return result;
+    reading.addVariable(/*canCaseSkip*/ true);
     reading.drop(result);
     // Not `auto`, which is `const` here: dmd makes a variable for it.
     Value variable = old;
     variable.unused = Unused.ofTemporary;
     return variable;
+}
+
+
+// dmd gives a reference to an array that is not a variable a variable, for a
+// change that starts with the length at `target`.
+private void noteReference(Reading)(ref Reading reading, in NodeIndex target) {
+    import snakebite.frontends.rules.entities: isNamedVariable;
+
+    if (!isNamedVariable(reading, reading.parts!DotParts(target).base))
+        reading.addVariable(/*canCaseSkip*/ true);
 }
 
 

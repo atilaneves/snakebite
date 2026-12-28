@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.jumps: Visible;
-import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.lifetimes: Arm, Live;
+import snakebite.frontends.rules.lvalues: LastRead;
 import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
@@ -303,6 +304,9 @@ package struct Reading(Lookup, Writer) {
     // The label of the statement that comes next, or none.
     package IdentifierNumber label;
     package Visible visible;
+    // The slot of `OpenGuard.isThrown` for the labelled statement that comes, or
+    // null when it is no `scope(success)`.
+    package Nullable!size_t successFlag;
     // How many variables the function declared up to now.
     private uint _numVariables;
     // How many of `Elaboration.targets` are around the innermost part that no
@@ -322,16 +326,15 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
-    // How many arms of a `?:` are around the position in its full expression.
-    package uint numArms;
-    // The last `?:` whose arms are both places for dmd, and its value there:
-    // dmd reads it after it destroys what the full expression made. The value
-    // has no use when the rules cannot tell which place dmd reads.
-    package NodeIndex choiceOfPlaces;
+    // How many variables `addDestroyedVariable` added.
+    private uint _numDestroyedVariables;
+    // What the rules read last, to tell which expressions are places for dmd.
+    package LastRead lastRead;
+    // The value of the last `?:` whose arms are both places: dmd reads it after
+    // it destroys what the full expression made. It has no use when the rules
+    // cannot tell which place dmd reads.
     package Value placeOfChoice;
-    // The last expression that names a thread-local variable.
-    package NodeIndex threadVariable;
-    // The last such use.
+    // The last field of a struct literal that the rules read.
     package FieldOfLiteral fieldOfLiteral;
     // The last `a.b` that is the operand of `&`.
     package NodeIndex addressedMember;
@@ -420,20 +423,12 @@ package struct Reading(Lookup, Writer) {
         return numConditional.setUntilEnd(numConditional + 1);
     }
 
-    // The position is in an arm of a `?:` until the result goes.
-    package auto startArm() @safe @nogc nothrow pure return {
-        import snakebite.frontends.syntax.restored: setUntilEnd;
-
-        return numArms.setUntilEnd(numArms + 1);
-    }
-
     // Reads, with `read`, the right operand of a `&&` or a `||`: dmd ends what
     // it makes at its end, as for a whole expression.
     package void readRightOperand(Read)(scope Read read) {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         const outerConditional = numConditional.setUntilEnd(0);
-        const outerArms = numArms.setUntilEnd(0);
         const outerTemporary = firstTemporary.setUntilEnd(numLives);
         const outerBranches = numBranches.setUntilEnd(numBranches + 1);
         const throwingBefore = _throwingBefore;
@@ -525,6 +520,15 @@ package struct Reading(Lookup, Writer) {
                 live.firstProtected = numInstructions;
     }
 
+    // The code before a call is complete that gets `value`, a new value of the
+    // full expression.
+    package void passTo(in Value value) {
+        const live = newOne(value);
+        if (live !is null && !live.endProtected.isNull
+                && !live.isPassed.isNull)
+            loadFlag(live.isPassed.get, true);
+    }
+
     // What takes the new value `value` of the full expression destroys it, but
     // an exception in the code up to here ends it. dmd gives it a variable that
     // starts after the values that its own code made.
@@ -532,6 +536,7 @@ package struct Reading(Lookup, Writer) {
         import std.algorithm.mutation: bringToFront;
         import std.algorithm.searching: countUntil;
 
+        addDestroyedVariable;
         static if (hasCode) {
             // `auto`: it changes.
             auto live = newOne(value);
@@ -614,16 +619,27 @@ package struct Reading(Lookup, Writer) {
         return mark._numLives;
     }
 
-    // An arm of a `?:` made `value`, a new value that the full expression has
-    // to destroy.
-    package void noteMade(in Value value) {
-        // `auto`: it gets the slot.
-        auto live = newOne(value);
-        if (live is null)
-            return;
-        const isMade = temporary(BasicType.ulong_);
-        writer.loadWord(isMade, true);
-        live.isMade = isMade;
+    // Writes `flag` to the byte of the frame at `place`.
+    package void loadFlag(in size_t place, in bool flag) {
+        store(Value.ofConstant(flag, BasicType.bool_), place);
+    }
+
+    // Writes, with `write`, code that only jumps get to. `isReached` says
+    // whether control gets to the position: it then goes on after the code.
+    package void writeAside(Write)(in bool isReached, scope Write write) {
+        CodeWriter.PendingJumps over;
+        if (isReached)
+            writer.addPending(over, writer.jump);
+        write();
+        writer.resolveHere(over);
+    }
+
+    // The value to destroy with the number `number` is made in `arm`, which is
+    // around the arms that it is in already.
+    package void putInArm(in uint number, in Arm arm) {
+        // `auto`: it gets the arm.
+        auto live = &elaboration.lives[number];
+        live.arms = arm ~ live.arms;
     }
 
     // Puts the `num` values to destroy from the one with the number `first` on
@@ -672,6 +688,27 @@ package struct Reading(Lookup, Writer) {
         visible.isLastOutside = false;
         if (!canCaseSkip)
             visible.lastForCase = _numVariables;
+    }
+
+    // dmd gives a value that the full expression destroys a variable in the
+    // scope of the statement: D permits no `goto` that skips it, but it permits
+    // a case of a `switch` after it.
+    package void addTemporaryVariable() @safe @nogc nothrow pure {
+        addVariable(/*canCaseSkip*/ true);
+    }
+
+    // As `addTemporaryVariable`, for a variable whose value the full expression
+    // destroys. What takes a value, such as a function that gets it as an
+    // argument, destroys the value itself.
+    package void addDestroyedVariable() @safe @nogc nothrow pure {
+        ++_numDestroyedVariables;
+        addTemporaryVariable;
+    }
+
+    // How many of these variables the rules read, also in parts that dmd drops
+    // later.
+    package uint numDestroyedVariables() const @safe @nogc nothrow pure {
+        return _numDestroyedVariables;
     }
 
     // The function gets a variable or a constant that is not in its frame.

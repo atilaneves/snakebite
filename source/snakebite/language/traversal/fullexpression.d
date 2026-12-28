@@ -223,12 +223,8 @@ public struct FullExpressionScope {
 
 }
 
-// The expression kinds that dmd's glue code turns into a memory reference
-// (`elemIsLvalue`): a variable, a field, a dereference or an element, or a
-// conditional expression whose results are such. A bit field is read
-// through a different element, and a call that returns `ref` through a
-// call. With PIC, `el_picvar` obtains TLS storage through a call, which
-// `elemIsLvalue` excludes. dmd folds `__ctfe` to a constant.
+// Whether dmd's glue code turns `result` into a memory reference: see
+// `FullExpressionEnd.isLvalue`. dmd folds `__ctfe` to a constant.
 private bool isLvalueResult(
     imported!"snakebite.frontend.ast".Expression result,
 ) {
@@ -236,27 +232,42 @@ private bool isLvalueResult(
     if (auto comma = result.isCommaExp)
         return isLvalueResult(comma.e2);
     if (auto conditional = result.isCondExp)
-        return isLvalueResult(conditional.e1)
-            && isLvalueResult(conditional.e2);
+        return FullExpressionEnd.isLvalueOfArms(
+            isLvalueResult(conditional.e1),
+            isLvalueResult(conditional.e2),
+        );
+    return FullExpressionEnd.isLvalue(operandOf(result));
+}
 
+private FullExpressionEnd.Operand operandOf(
+    imported!"snakebite.frontend.ast".Expression result,
+) {
     if (auto variable = result.isVarExp) {
         import snakebite.frontend.dmd.delegates: isCtfeVariable;
 
         auto declaration = variable.var.isVarDeclaration;
-        return declaration !is null && !isCtfeVariable(declaration)
-            && !declaration.isThreadlocal;
+        const isStorage =
+            declaration !is null && !isCtfeVariable(declaration);
+        return FullExpressionEnd.Operand(
+            isStorage: isStorage,
+            isThreadLocal: isStorage && declaration.isThreadlocal,
+        );
     }
 
     if (auto field = result.isDotVarExp) {
         auto variable = field.var.isVarDeclaration;
-        return variable !is null && variable.isBitFieldDeclaration is null;
+        return FullExpressionEnd.Operand(
+            isStorage: variable !is null
+                && variable.isBitFieldDeclaration is null,
+        );
     }
 
     if (auto pointer = result.isPtrExp)
-        return FullExpressionScope.lvalueOf(pointer.e1).isCallExp is null;
+        return FullExpressionEnd.Operand(
+            isStorage: true,
+            isOfCall: FullExpressionScope
+                .lvalueOf(pointer.e1).isCallExp !is null,
+        );
 
-    if (result.isIndexExp !is null)
-        return true;
-
-    return false;
+    return FullExpressionEnd.Operand(isStorage: result.isIndexExp !is null);
 }

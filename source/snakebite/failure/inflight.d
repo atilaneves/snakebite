@@ -48,8 +48,9 @@ public struct InFlight {
         // It left the guest code that unwound it. Host code has it, or the
         // guest code that called that host code gets it next.
         leaving,
-        // Another exception came out of a cleanup that this one ran, so no
-        // code unwinds it any more. Druntime keeps it in the list.
+        // A cleanup that this one ran threw another exception or did not let
+        // this one go on, so no code unwinds it any more. Druntime keeps it in
+        // the list.
         abandoned,
         // Another exception joined it. No `catch` takes it any more, and
         // druntime has its entry back.
@@ -286,9 +287,11 @@ public struct ExceptionsInFlight {
         return thrown;
     }
 
-    // Runs `cleanup`, which is code of `call`, for `flight`. The result is the
-    // exception that goes on in place of `flight`, or null when `flight` goes
-    // on. `flight` is null for an exception that is not in the list.
+    // Runs `cleanup`, which is code of `call`, for `flight`. When it returns a
+    // `bool`, that says whether `flight` goes on after it: see
+    // `snakebite.language.control.protection.goesOnAfterEnd`. The result is the
+    // exception that goes on in place of `flight`, or null. `flight` is null
+    // for an exception that is not in the list.
     public Throwable runCleanup(Cleanup)(
         InFlight* flight,
         in GuestCall call,
@@ -298,14 +301,26 @@ public struct ExceptionsInFlight {
             flight.arrive(call);
             land(flight, call.function_, Taker.init.type);
         }
+        enum decides = !is(typeof(cleanup()) == void);
+        // Not `auto`, which is `const` here: a cleanup can change it.
+        bool goesOn = true;
         try
-            cleanup();
+            static if (decides)
+                goesOn = cleanup();
+            else
+                cleanup();
         catch (Throwable second) {
             if (flight !is null)
                 abandon(flight);
             return second;
         }
-        if (flight is null || flight._state != InFlight.State.lost)
+        if (flight is null)
+            return null;
+        if (!goesOn) {
+            abandon(flight);
+            return null;
+        }
+        if (flight._state != InFlight.State.lost)
             return null;
         heapDelete(flight);
         // Not `new`: a finalizer of the GC can run the cleanup. It is not

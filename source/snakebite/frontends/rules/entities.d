@@ -1002,6 +1002,15 @@ package bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// As above, for a variable of the module too.
+package bool isNamedVariable(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    return isVariable(reading, node) || (reading.node(node).isIdentifier
+        && meaningOf(*reading.elaboration, reading.source, node).isVariable);
+}
+
+
 // Looks at the next instruction for a run while the program compiles. It takes
 // the address, at `node`, of a value with the path `path`.
 private void guardAddressOf(Reading)(
@@ -1896,10 +1905,13 @@ private Value indexOf(Reading)(
     in Value array,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import std.range: only;
 
     const index = reading.parts!IndexParts(node).index;
     const length = lengthBefore(reading, array, only(index));
+    // dmd reads an index in a scope that has the `$` of the array.
+    const visible = reading.visible.setUntilEnd(reading.visible);
     return boundAt(reading, length, index);
 }
 
@@ -2716,6 +2728,7 @@ private SliceOperands sliceOperands(Reading)(
     const dollar = isOfPointer ? reading.dollar : operands.length;
     const turn = reading.turn;
     const firstStart = isAssigned ? reading.mark : Reading.Mark.init;
+    const visible = reading.visible;
     const first = boundAt(reading, dollar, parts.first);
     if (isAssigned) {
         repeated.array = elements;
@@ -2724,6 +2737,9 @@ private SliceOperands sliceOperands(Reading)(
     }
     operands.first = heldBefore(reading, first, parts.end);
     operands.end = boundAt(reading, dollar, parts.end);
+    // dmd reads the bounds in a scope that has the `$` of the array.
+    if (!isOfPointer)
+        reading.visible = visible;
     if (reading.isInvalid)
         return operands;
     if (isLast && isAssigned) {

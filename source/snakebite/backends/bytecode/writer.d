@@ -1827,6 +1827,12 @@ package(snakebite) struct CodeWriter {
         emit(&opRangeEnd, unused, unused, unused);
     }
 
+    // As `endRange`, for the cleanup of a value whose `EndFlag` is in the frame
+    // at `flag`.
+    package(snakebite) void endValue(in size_t flag) {
+        emit(&opValueEnd, flag, unused, size_t.sizeof);
+    }
+
     // An exception that the class `type` or a class under it has, and that
     // passes the instructions in `code`, runs the instructions in `cleanup`,
     // which has the `endRange` after it, and then goes on. The first handler

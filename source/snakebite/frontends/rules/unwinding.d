@@ -31,10 +31,9 @@ import std.sumtype: match, SumType;
 import std.typecons: Flag, Nullable;
 
 
-// A way out of a scope that is not the end of it.
-package struct Way {
+// A control transfer to another statement of the function.
+package struct Jump {
     package enum Kind : ubyte {
-        return_,
         break_,
         continue_,
         // A `goto` whose label comes before it, and one whose label comes after
@@ -52,6 +51,15 @@ package struct Way {
     // for `gotoCase`, and in `switches` for the last two.
     package uint target;
 }
+
+
+// The control transfer to the caller.
+private struct Return {
+}
+
+
+package alias ControlTransfer = SumType!(Return, Jump);
+package enum returning = ControlTransfer(Return.init);
 
 
 // What the names of a `static foreach` meant for the element that has a guard:
@@ -110,30 +118,36 @@ package struct OpenGuard {
     // Of each `static foreach` around the guard that is in the same scope, the
     // innermost first.
     package ElementNames[] names;
-    // The frame slot for the way that control goes after the statement: 0 when
+    // The frame slot for where control goes after the statement: 0 when
     // control got to the end of the scope, or else one more than the position
-    // of the way in `_ways`.
+    // of the control transfer in `_transfers`.
     package size_t selector;
     // The jumps to the statement.
     package CodeWriter.PendingJumps jumps;
-    // The ways out that go through the statement.
-    private Way[] _ways;
+    // The control transfers that go through the statement.
+    private ControlTransfer[] _transfers;
+    // For a `scope(success)` with a label: the frame slot, one byte, that says
+    // whether an exception left the scope. dmd writes `false` to it before the labels
+    // (`scopeCode` in `statementsem.d`), so a `goto` to one of them skips that,
+    // and the value of an earlier run of the scope stays. Null for the other
+    // ones: with no label, each normal end of the scope finds `false`.
+    package Nullable!size_t isThrown;
 
     package enum size_t atEnd = 0;
 
-    package bool hasWays() const @safe @nogc nothrow pure {
-        return _ways.length != 0;
+    package bool hasTransfers() const @safe @nogc nothrow pure {
+        return _transfers.length != 0;
     }
 
-    // Returns the value of the selector for `way`.
-    private size_t add(in Way way) @safe nothrow pure {
+    // Returns the value of the selector for `transfer`.
+    private size_t add(in ControlTransfer transfer) @safe nothrow pure {
         import std.algorithm.searching: countUntil;
 
-        const known = _ways.countUntil(way);
+        const known = _transfers.countUntil(transfer);
         if (known != -1)
             return selectorOf(known);
-        _ways ~= way;
-        return selectorOf(_ways.length - 1);
+        _transfers ~= transfer;
+        return selectorOf(_transfers.length - 1);
     }
 
     private static size_t selectorOf(in size_t position)
@@ -418,10 +432,7 @@ package struct Unwinding {
     private void writeEndsInside(Reading)(ref Reading reading, in uint first) {
         if (first == numHandlers)
             return;
-        CodeWriter.PendingJumps over;
-        reading.addPending(over, reading.jump);
-        writeEnds(reading, first);
-        reading.resolveHere(over);
+        reading.writeAside(/*isReached*/ true, { writeEnds(reading, first); });
     }
 
     private void writeEnds(Reading)(ref Reading reading, in uint first) {
@@ -535,21 +546,25 @@ package bool returnsThroughGuard(Reading)(ref Reading reading) {
 
 
 // Control goes out of each scope whose values to end have the numbers from
-// `first` on, in the way `way`: the code ends them, the last one first. They
+// `first` on, with `transfer`: the code ends them, the last one first. They
 // stay for the code after it. False when a guard takes control: the code after
 // its statement then does the rest, and when the program is not valid. If not,
 // the caller writes the jump or the return, and then calls `endExit`.
 pragma(inline, true)
-package bool leave(Reading)(ref Reading reading, in uint first, in Way way) {
+package bool leave(Reading)(
+    ref Reading reading,
+    in uint first,
+    in ControlTransfer transfer,
+) {
     // Most exits have nothing to end.
-    return reading.numLives == first || endValues(reading, first, way);
+    return reading.numLives == first || endValues(reading, first, transfer);
 }
 
 
 private bool endValues(Reading)(
     ref Reading reading,
     in uint first,
-    in Way way,
+    in ControlTransfer transfer,
 ) {
     foreach_reverse (i; first .. reading.numLives) {
         if (reading.isInvalid)
@@ -569,7 +584,7 @@ private bool endValues(Reading)(
                 if (!reading.isInvalid)
                     reading.unwinding.addEnding(reading, throwing);
         } else if (runsOnExit(reading.guard(live.guard.get).kind)) {
-            goThrough(reading, live.guard.get, way);
+            goThrough(reading, live.guard.get, transfer);
             endExit(reading);
             return false;
         }
@@ -586,31 +601,31 @@ package void endExit(Reading)(ref Reading reading) {
 }
 
 
-// Control goes to the statement of the guard with the number `guard` on its way
-// `way`.
+// Control goes to the statement of the guard with the number `guard` as a part
+// of `transfer`.
 package void goThrough(Reading)(
     ref Reading reading,
     in uint guard,
-    in Way way,
+    in ControlTransfer transfer,
 ) {
     // `auto`: it gets the jump.
     auto open = &reading.guard(guard);
-    reading.loadWord(open.selector, open.add(way));
+    reading.loadWord(open.selector, open.add(transfer));
     reading.addPending(open.jumps, reading.jump);
 }
 
 
-// After the statement of the guard with the number `guard`: control goes on in
-// each way that goes through it. `falls` says whether it can also get here with
-// no way out of the scope.
+// After the statement of the guard with the number `guard`: each control
+// transfer that goes through it goes on. `falls` says whether control can also
+// get here from the end of the scope.
 package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
     import snakebite.backends.bytecode.vm: Comparison, CompareKind;
     import snakebite.frontends.rules.value: Value;
     import snakebite.frontends.syntax.representation: BasicType;
 
     const open = reading.guard(guard);
-    foreach (i, way; open._ways) {
-        const isLast = !falls && i + 1 == open._ways.length;
+    foreach (i, transfer; open._transfers) {
+        const isLast = !falls && i + 1 == open._transfers.length;
         CodeWriter.PendingJumps toNext;
         if (!isLast) {
             const number =
@@ -625,10 +640,10 @@ package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
             );
             reading.addPending(toNext, branch);
         }
-        if (way.kind == Way.Kind.return_)
-            returnResult(reading);
-        else
-            jumpOn(reading, way);
+        transfer.match!(
+            (in Return _) => returnResult(reading),
+            (in Jump jump) => jumpOn(reading, jump),
+        );
         reading.resolveHere(toNext);
     }
 }
@@ -636,7 +651,7 @@ package void goOn(Reading)(ref Reading reading, in uint guard, in bool falls) {
 
 // The function returns the result that waits for the guards.
 private void returnResult(Reading)(ref Reading reading) {
-    if (!leave(reading, reading.firstLive, Way(Way.Kind.return_)))
+    if (!leave(reading, reading.firstLive, returning))
         return;
     const result = reading.unwinding._result;
     if (result.isNull)
@@ -743,6 +758,24 @@ package void protectTemporary(Reading)(
         CodeRange(live.firstProtected.get, end),
         endOf(reading, live.value, end, isEnding),
     );
+}
+
+
+// As above, for a value that is made in an arm of a `?:`. An exception up to
+// the instruction `end` runs the code from the instruction `first` on.
+package void protectInArm(Reading)(
+    ref Reading reading,
+    in Live live,
+    in size_t end,
+    in size_t first,
+) {
+    const cleanup = CodeRange(first, reading.numInstructions);
+    reading.endValue(live.endFlag.get);
+    if (!live.firstProtected.isNull)
+        reading.unwinding.protect(
+            CodeRange(live.firstProtected.get, end),
+            Action(Cleanup(cleanup)),
+        );
 }
 
 

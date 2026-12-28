@@ -10,7 +10,8 @@ import snakebite.frontends.rules.jumps:
 import snakebite.frontends.rules.lifetimes: beginExpression;
 import snakebite.frontends.rules.statements: ending, Flow, flowSince, statement;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.unwinding: endExit, leave, Way;
+import snakebite.frontends.rules.unwinding:
+    ControlTransfer, endExit, Jump, leave;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -161,8 +162,10 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 // The body of a `switch`, which D takes for one of a loop.
 private Flow bodyOf(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.jumps: statementInScope;
+
     scope inLoop = reading.startLoop;
-    return statement(reading, node);
+    return statementInScope(reading, node);
 }
 
 
@@ -207,8 +210,7 @@ private CaseJump[] resolveCaseJumps(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const own = elaboration.switches[index];
-    // `auto`: it gets the jumps.
-    auto result = (CaseJump[]).init;
+    CaseJump[] result;
     foreach (each; own.firstJump .. elaboration.caseJumps.length) {
         // `auto`: it loses its jump.
         auto jump = &elaboration.caseJumps[each];
@@ -242,7 +244,7 @@ private void jumpToOuterCase(Reading)(ref Reading reading, CaseJump jump) {
     reading.resolveHere(jump.jump);
     jump.jump = CodeWriter.PendingJumps.init;
     const number = reading.elaboration.caseJumps.put(jump);
-    jumpOn(reading, Way(Way.Kind.gotoCase, number));
+    jumpOn(reading, Jump(Jump.Kind.gotoCase, number));
 }
 
 
@@ -498,30 +500,31 @@ package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         return Flow.init;
     }
     if (isDefault) {
-        jumpOn(reading, Way(Way.Kind.gotoDefault, index));
+        jumpOn(reading, Jump(Jump.Kind.gotoDefault, index));
         return jumping;
     }
     const valueNode = reading.firstChild(node);
     if (reading.isAbsent(valueNode)) {
         elaboration.switches[index].awaitsNext = true;
-        jumpOn(reading, Way(Way.Kind.gotoNextCase, index));
+        jumpOn(reading, Jump(Jump.Kind.gotoNextCase, index));
         return jumping;
     }
     const value = valueAt(reading, valueNode, elaboration.switches[index]);
     const number = elaboration.caseJumps.put(CaseJump(value, index));
-    jumpOn(reading, Way(Way.Kind.gotoCase, number));
+    jumpOn(reading, Jump(Jump.Kind.gotoCase, number));
     return jumping;
 }
 
 
-// Control goes to a case or to the default of a `switch` in the way `way`.
-package void jumpToCase(Reading)(ref Reading reading, in Way way) {
+// Control goes to a case or to the default of a `switch`, as `to` says.
+package void jumpToCase(Reading)(ref Reading reading, in Jump to) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const isOfValue = way.kind == Way.Kind.gotoCase;
+    const isOfValue = to.kind == Jump.Kind.gotoCase;
     const index =
-        isOfValue ? elaboration.caseJumps[way.target].switch_ : way.target;
-    if (!leave(reading, elaboration.switches[index].firstLive, way))
+        isOfValue ? elaboration.caseJumps[to.target].switch_ : to.target;
+    const firstLive = elaboration.switches[index].firstLive;
+    if (!leave(reading, firstLive, ControlTransfer(to)))
         return;
     const jump = reading.jump;
     endExit(reading);
@@ -530,8 +533,8 @@ package void jumpToCase(Reading)(ref Reading reading, in Way way) {
     if (!reading.isReached(switch_.target))
         return;
     if (isOfValue)
-        reading.addPending(elaboration.caseJumps[way.target].jump, jump);
-    else if (way.kind == Way.Kind.gotoDefault)
+        reading.addPending(elaboration.caseJumps[to.target].jump, jump);
+    else if (to.kind == Jump.Kind.gotoDefault)
         reading.addPending(switch_.toDefault, jump);
     else
         reading.addPending(switch_.toNext, jump);

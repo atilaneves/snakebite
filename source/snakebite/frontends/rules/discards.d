@@ -8,7 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart;
+    Condition, decidingValueOf, isEndOfRight, joined, logicalStart, readRight;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -261,13 +261,11 @@ private Discarded discardedLogical(Reading)(
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Discarded right;
-    if (!isRead)
-        reading.readDropped({ right = discarded(reading, rightNode); });
-    else
-        reading.readRightOperand({
-            right = discarded(reading, rightNode);
+    readRight(reading, left, deciding, {
+        right = discarded(reading, rightNode);
+        if (isEndOfRight(left))
             endExpression(reading, reading.firstTemporary, rightNode);
-        });
+    });
     joinRight(reading, before, isRead);
     checkCondition(reading, right.value);
     if (reading.isInvalid)
@@ -299,52 +297,53 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.conditions: joinFirst;
+    import snakebite.frontends.rules.conditions: isKept, jumpWhenKnown;
     import snakebite.frontends.rules.constructors: joinPaths;
-    import snakebite.frontends.rules.lifetimes: skipMade;
+    import snakebite.frontends.rules.lifetimes: Arms;
 
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
     const start = reading.mark;
+    const startOfCode = reading.position;
     CodeWriter.PendingJumps toSecond;
-    const truth = branchOn(
-        reading,
-        parts.condition,
-        /*jumpWhen*/ false,
-        toSecond,
-    ).truth;
+    const condition =
+        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
+    const hasCondition = isKept(reading, parts, condition);
+    const truth = hasCondition ? Truth.unknown : condition.truth;
     // Reads the arm at `arm`, which D chooses when the condition is `chosen`.
     Discarded readArm(in NodeIndex arm, in Truth chosen) {
         Discarded result;
-        if (truth == Truth.unknown) {
-            scope inArm = reading.startArm;
-            result = discarded(reading, arm);
-        } else if (truth == chosen)
+        if (truth == Truth.unknown || truth == chosen)
             result = discarded(reading, arm);
         else
             reading.readDropped({ result = discarded(reading, arm); });
         return result;
     }
-    if (truth != Truth.unknown) {
+    if (hasCondition)
+        jumpWhenKnown(reading, condition, /*jumpWhen*/ false, toSecond);
+    else {
         // dmd drops the condition, also when it has effects.
         reading.discardSince(start);
         toSecond = CodeWriter.PendingJumps.init;
     }
     const beforeArms = reading.fieldsSet;
-    const firstLive = reading.numLives;
+    // `auto`: the arms change it.
+    auto arms = Arms.at(reading, startOfCode);
     const first = readArm(parts.first, Truth.alwaysTrue);
     CodeWriter.PendingJumps end;
     if (truth == Truth.unknown)
         reading.addPending(end, reading.jump);
     reading.resolveHere(toSecond);
-    const secondLive = reading.numLives;
-    skipMade(reading, firstLive, secondLive);
+    arms.startSecond(reading);
     const setInFirst = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     const second = readArm(parts.second, Truth.alwaysFalse);
     joinPaths(reading, setInFirst);
-    joinFirst(reading, end, secondLive);
+    if (hasCondition)
+        arms.endSecond(reading);
+    reading.resolveHere(end);
+    arms.end(reading);
 
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))
         reading.notImplemented(

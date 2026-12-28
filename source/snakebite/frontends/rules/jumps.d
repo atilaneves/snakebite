@@ -8,9 +8,10 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.statements: Flow, statement;
 import snakebite.frontends.rules.lifetimes: StoredValue;
-import snakebite.frontends.rules.unwinding: endExit, goThrough, leave, Way;
+import snakebite.frontends.rules.unwinding:
+    ControlTransfer, endExit, goThrough, Jump, leave;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
-import snakebite.frontends.syntax.representation: Node;
+import snakebite.frontends.syntax.representation: BasicType, Node, ScopeGuard;
 import snakebite.language.control.protection: Exits = StatementExits;
 import std.typecons: Nullable;
 
@@ -55,6 +56,10 @@ package struct Visible {
     package bool isLastOutside;
     // The last one that no case of a `switch` can skip.
     package uint lastForCase;
+    // Whether each statement has a scope of its own for the jumps, as dmd has
+    // it in the body of a `static foreach`, whose names the code after them can
+    // still use (`ForwardingStatement` in `statementsem.d` of dmd).
+    package bool areStatementsApart;
 
     // The last variable that no `goto` can skip, for a label here.
     private uint lastForLabel() const {
@@ -150,8 +155,8 @@ package Flow leaveTarget(Reading)(ref Reading reading, in NodeIndex node) {
         reading.invalid;
         return Flow.init;
     }
-    const kind = isBreak ? Way.Kind.break_ : Way.Kind.continue_;
-    leaveInWay(reading, Way(kind, target.get));
+    const kind = isBreak ? Jump.Kind.break_ : Jump.Kind.continue_;
+    jumpFromTarget(reading, Jump(kind, target.get));
     if (isBreak && hasLabel)
         leaveLabel(reading, label);
     return Flow(Exits.init, Exits(
@@ -189,39 +194,36 @@ private Nullable!uint targetOf(Reading)(
 }
 
 
-// The jump `way` goes on: from its statement, or from the end of the statement
-// of a guard that it went through.
-package void jumpOn(Reading)(ref Reading reading, in Way way) {
-    import snakebite.failure.report: internalFailure;
+// `to` goes on: from its statement, or from the end of the statement of a guard
+// that it went through.
+package void jumpOn(Reading)(ref Reading reading, in Jump to) {
     import snakebite.frontends.rules.switches: jumpToCase;
 
-    final switch (way.kind) with (Way.Kind) {
+    final switch (to.kind) with (Jump.Kind) {
         case break_, continue_:
-            return leaveInWay(reading, way);
+            return jumpFromTarget(reading, to);
         case backward:
-            return jumpToLabel(reading, way);
+            return jumpToLabel(reading, to);
         case forward:
-            return waitForLabel(reading, way.target);
+            return waitForLabel(reading, to.target);
         case gotoCase, gotoNextCase, gotoDefault:
-            return jumpToCase(reading, way);
-        case return_:
-            internalFailure("a `return` is not a jump");
+            return jumpToCase(reading, to);
     }
 }
 
 
-// Control goes out of a loop or a `switch` in the way `way`.
-private void leaveInWay(Reading)(ref Reading reading, in Way way) {
-    const firstLive = reading.elaboration.targets[way.target].firstLive;
-    if (!leave(reading, firstLive, way))
+// Control goes out of a loop or a `switch`, as `to` says.
+private void jumpFromTarget(Reading)(ref Reading reading, in Jump to) {
+    const firstLive = reading.elaboration.targets[to.target].firstLive;
+    if (!leave(reading, firstLive, ControlTransfer(to)))
         return;
     const jump = reading.jump;
     endExit(reading);
-    if (!reading.isReached(way.target))
+    if (!reading.isReached(to.target))
         return;
     // `auto`: it gets the jump.
-    auto left = &reading.elaboration.targets[way.target];
-    const isBreak = way.kind == Way.Kind.break_;
+    auto left = &reading.elaboration.targets[to.target];
+    const isBreak = to.kind == Jump.Kind.break_;
     reading.addPending(isBreak ? left.breaks : left.continues, jump);
     if (isBreak)
         left.isBroken = true;
@@ -230,9 +232,9 @@ private void leaveInWay(Reading)(ref Reading reading, in Way way) {
 }
 
 
-private void jumpToLabel(Reading)(ref Reading reading, in Way way) {
-    const label = reading.elaboration.labels[way.target];
-    if (!leave(reading, label.firstLive, way))
+private void jumpToLabel(Reading)(ref Reading reading, in Jump to) {
+    const label = reading.elaboration.labels[to.target];
+    if (!leave(reading, label.firstLive, ControlTransfer(to)))
         return;
     reading.jump(label.place);
     endExit(reading);
@@ -297,7 +299,7 @@ package Flow gotoStatement(Reading)(ref Reading reading, in NodeIndex node) {
             stopAtUnwritten(reading, node);
         if (label.firstLive > reading.numLives)
             stopAtScope(reading, node);
-        jumpToLabel(reading, Way(Way.Kind.backward, index));
+        jumpToLabel(reading, Jump(Jump.Kind.backward, index));
         return jumping;
     }
     waitForLabel(reading, numberOfGoto(reading, name, node));
@@ -363,6 +365,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
             reading.invalid;
             return Flow.init;
         }
+    startSuccessFlag(reading, node);
     const place = reading.targetHere;
     const visible = reading.visible.lastForLabel;
     const own = elaboration.labels.length;
@@ -411,13 +414,42 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
+// Writes the flag of the `scope(success)` that has the label at `node`, if it
+// is for one: see `OpenGuard.isThrown`.
+private void startSuccessFlag(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    // An outer label of the same statement wrote it.
+    if (!reading.successFlag.isNull)
+        return;
+    // Not `auto`, which is `const` here: a label can have a label.
+    NodeIndex labelled = node;
+    while (reading.node(labelled).kind == Node.Kind.label) {
+        // `auto`: it is a range.
+        auto statements = reading.source
+            .childrenAfter(labelled, reading.firstChild(labelled));
+        if (statements.empty)
+            return;
+        labelled = statements.front;
+    }
+    const item = reading.node(labelled);
+    if (item.kind != Node.Kind.scopeGuard || item.guard != ScopeGuard.success)
+        return;
+    const flag = reading.temporary(BasicType.bool_);
+    reading.loadFlag(flag, false);
+    reading.successFlag = flag;
+}
+
+
 // Whether one of the values to end from the one with the number `first` on is a
 // guard.
 private bool hasGuardFrom(Reading)(ref Reading reading, in uint first) {
-    foreach (i; first .. reading.numLives)
-        if (!reading.live(i).guard.isNull)
-            return true;
-    return false;
+    import std.algorithm.searching: any;
+    import std.range: iota;
+
+    return iota(first, reading.numLives)
+        .any!(i => !reading.live(i).guard.isNull);
 }
 
 
@@ -441,25 +473,72 @@ package bool hasEntry(Reading)(ref const Reading reading, in NodeIndex node) {
 }
 
 
+// The statement at `node`, which has a scope of its own.
+package Flow statementInScope(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    const visible = reading.visible;
+    const flow = statement(reading, node);
+    endBlock(reading, visible);
+    return flow;
+}
+
+
 // A block of the function ends. After it, one can use the variables `outer`.
 package void endBlock(Reading)(ref Reading reading, in Visible outer) {
+    if (reading.visible.last == outer.last) {
+        reading.visible = outer;
+        return;
+    }
     reading.visible = outer;
+    closeLabels!(label => label.lastVariable > outer.last)(
+        reading,
+        reading.firstLabel,
+    );
+}
+
+
+// The increment of a loop ends, after which one can use the variables `outer`.
+// dmd reads the increment before the body, so a jump into the body skips the
+// variables of its temporaries. `firstLabel` and `firstGoto` are the numbers of
+// the first label and of the first `goto` in the loop.
+package void endIncrement(Reading)(
+    ref Reading reading,
+    in Visible outer,
+    in uint firstLabel,
+    in uint firstGoto,
+) {
+    if (reading.visible.lastForLabel <= outer.last)
+        return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    foreach (index; reading.firstLabel .. elaboration.labels.length)
-        if (elaboration.labels[index].lastVariable > outer.last)
-            elaboration.labels[index].isClosed = true;
+    foreach (ref label; elaboration.labels.items[firstLabel .. $]) {
+        label.isClosed = true;
+        foreach (jump; elaboration.gotos.items[reading.firstGoto .. firstGoto])
+            if (jump.name == label.name)
+                reading.invalid;
+    }
+    reading.visible = outer;
 }
 
 
 // The scope of the guard with the number `live` in `Elaboration.lives` ends: D
 // permits no jump into it.
 package void closeScopeOf(Reading)(ref Reading reading, in uint live) {
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    foreach (index; reading.firstLabel .. elaboration.labels.length)
-        if (elaboration.labels[index].firstLive > live)
-            elaboration.labels[index].isClosed = true;
+    closeLabels!(label => label.firstLive > live)(reading, reading.firstLabel);
+}
+
+
+// D permits no more jump to a label for which `isIn` is true, of those with the
+// numbers from `first` on.
+private void closeLabels(alias isIn, Reading)(
+    ref Reading reading,
+    in uint first,
+) {
+    foreach (ref label; reading.elaboration.labels.items[first .. $])
+        if (isIn(label))
+            label.isClosed = true;
 }
 
 
@@ -481,7 +560,8 @@ package void sendThroughGuard(Reading)(
 ) {
     eachOutOf(reading, live, (in uint number) {
         land(reading, number);
-        goThrough(reading, guard, Way(Way.Kind.forward, number));
+        const to = Jump(Jump.Kind.forward, number);
+        goThrough(reading, guard, ControlTransfer(to));
     });
     leaveValue(reading, live);
 }
@@ -500,16 +580,14 @@ package void sendThroughEnd(Reading)(
 
     if (!hasGotoOutOf(reading, live))
         return;
-    CodeWriter.PendingJumps over;
-    if (falls)
-        reading.addPending(over, reading.jump);
-    eachOutOf(reading, live, (in uint number) {
-        land(reading, number);
-        // The end of the scope counts what it throws.
-        reading.uncounted({ destroy(reading, value); });
-        waitForLabel(reading, number);
+    reading.writeAside(falls, {
+        eachOutOf(reading, live, (in uint number) {
+            land(reading, number);
+            // The end of the scope counts what it throws.
+            reading.uncounted({ destroy(reading, value); });
+            waitForLabel(reading, number);
+        });
     });
-    reading.resolveHere(over);
 }
 
 
@@ -537,10 +615,10 @@ package void leaveValue(Reading)(ref Reading reading, in uint live) {
 
 // Calls `each` with the number of each `goto` in the code that waits for its
 // label and that has the value `live` to end.
-private void eachOutOf(Reading)(
+private void eachOutOf(Reading, Each)(
     ref Reading reading,
     in uint live,
-    scope void delegate(in uint) each,
+    scope Each each,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -555,10 +633,7 @@ private void eachOutOf(Reading)(
 // The statement of a guard ends. `firstLabel` is the number of the first label
 // in it. D permits no jump into it.
 package void closeGuard(Reading)(ref Reading reading, in uint firstLabel) {
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    foreach (index; firstLabel .. elaboration.labels.length)
-        elaboration.labels[index].isClosed = true;
+    closeLabels!(label => true)(reading, firstLabel);
 }
 
 
