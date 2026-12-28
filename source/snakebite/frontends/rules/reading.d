@@ -360,11 +360,11 @@ package struct Reading(Lookup, Writer) {
     package this(
         Elaboration!Lookup* elaboration,
         in Scope source,
-        Writer writer,
     ) {
         _elaboration = elaboration;
         this.source = source;
-        this.writer = writer;
+        static if (hasCode)
+            elaboration.lendWriter(writer);
         firstLive = firstTemporary = numLives;
         firstTarget = elaboration.targets.length;
         firstLabel = elaboration.labels.length;

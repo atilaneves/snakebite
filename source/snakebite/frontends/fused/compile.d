@@ -197,8 +197,10 @@ private struct Compilation {
 
     // What the rules ask: see `Elaboration`.
 
-    package(snakebite.frontends) CodeWriter newWriter() {
-        return _writers.length == 0
+    // It writes to the place of the writer: a writer is large, and each
+    // function needs one.
+    package(snakebite.frontends) void lendWriter(ref CodeWriter writer) {
+        writer = _writers.length == 0
             ? CodeWriter(_program)
             : _writers.takeLast;
     }

@@ -43,12 +43,8 @@ package Meaning evaluated(Lookup)(
     const outerPromises =
         elaboration.promises.setUntilEnd(FunctionAttributes.init);
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
-    // `auto`: the reading moves the writer.
-    auto reading = Reading!(Lookup, CodeWriter)(
-        &elaboration,
-        scope_,
-        elaboration.newWriter,
-    );
+    // `auto`: the rules change it.
+    auto reading = Reading!(Lookup, CodeWriter)(&elaboration, scope_);
     const lent = LentWriter!Lookup(&elaboration, &reading.writer);
     reading.beginFrame(SlotLayout.init);
     // The code has no variables: those of a function are not there yet.

@@ -259,7 +259,7 @@ package auto checkingOf(Lookup)(
     in Scope scope_,
 ) {
     // `auto`: the rules change it.
-    auto reading = Reading!(Lookup, NoCode)(&elaboration, scope_, NoCode.init);
+    auto reading = Reading!(Lookup, NoCode)(&elaboration, scope_);
     if (!elaboration.isInTypeof) {
         reading.promises = elaboration.promises;
         reading.needsAttributes = reading.promises.hasPromise;
