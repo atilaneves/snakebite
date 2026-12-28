@@ -1526,6 +1526,8 @@ private Value invoked(Reading)(
         elaboration.addCallArgument(default_);
     }
 
+    if (function_.hasContext && !canGetContext(reading, node, index))
+        return reading.invalid;
     const owners = passArguments(reading, function_, actual, firstCalled);
     foreach (i; function_.numParameters .. numGiven) {
         if (reading.isInvalid)
@@ -1561,7 +1563,7 @@ private Value invoked(Reading)(
         ? tableSlotFor(reading, node, callee)
         : Nullable!uint.init;
     // `auto`: it gets the owner of what it refers to.
-    auto result = resultOfCall(reading, index, slot, type, given);
+    auto result = resultOfCall(reading, node, index, slot, type, given);
     if (type.isAny(BasicType.void_))
         return Value.init;
     if (isLeaving) {
@@ -1606,6 +1608,31 @@ private Nullable!uint tableSlotFor(Reading)(
             "a direct call of an `abstract` function with no body",
         );
     return Nullable!uint.init;
+}
+
+
+// Whether the function `index`, which gets a context, can get it at the call at
+// `node`.
+private bool canGetContext(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.closures: hasFrame, reachesCallee;
+    import snakebite.frontends.syntax.representation: Template;
+
+    if (hasFrame(reading))
+        return reachesCallee(reading, index, node);
+    // The code that uses the context of a literal stops when it runs.
+    const instance = reading.elaboration.functionAt(index).instance;
+    const isLiteral = reading.elaboration.templateOf(instance).form
+        == Template.Form.literal;
+    if (Reading.hasCode && !isLiteral)
+        reading.notImplemented(
+            node,
+            "a function in a function that runs while the program compiles",
+        );
+    return true;
 }
 
 
@@ -1657,6 +1684,7 @@ private Value invokedThrough(Reading)(
     stopNext(reading, node, StoppedOperation.pointerCall);
     const place = writeCall(
         reading,
+        node,
         index,
         /*slot*/ Nullable!uint.init,
         type,
@@ -1677,6 +1705,7 @@ private Value invokedThrough(Reading)(
 // returns.
 private Value resultOfCall(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in FunctionIndex index,
     in Nullable!uint slot,
     in Type type,
@@ -1689,7 +1718,7 @@ private Value resultOfCall(Reading)(
     static if (Reading.hasCode)
         if (function_.isCompiled && slot.isNull)
             return writeNativeCall(reading, index, type, given);
-    const place = writeCall(reading, index, slot, type, given.first);
+    const place = writeCall(reading, node, index, slot, type, given.first);
     return function_.returnsPlace
         ? Value.ofStorage(place, type)
         : reading.lastResult(type);
@@ -1970,6 +1999,7 @@ private Value inCaller(Reading)(
 // call gives the place of its result.
 private size_t writeCall(Reading)(
     ref Reading reading,
+    in NodeIndex node,
     in FunctionIndex index,
     in Nullable!uint slot,
     in Type type,
@@ -1982,6 +2012,8 @@ private size_t writeCall(Reading)(
         import snakebite.backends.bytecode.vm: Arg, CallSite, discardResult;
         import snakebite.backends.bytecode.writer: inWindow;
         import snakebite.frontends.rules.arrays: ArrayTarget, storeArray;
+        import snakebite.frontends.rules.closures:
+            hasFrame, scopeAround, storeContext;
         import snakebite.frontends.rules.nativecalls: planOfType;
         import snakebite.frontends.rules.types: factsOf;
         import snakebite.native.value: TypeFacts;
@@ -1995,8 +2027,11 @@ private size_t writeCall(Reading)(
         const returnsPlace = function_.returnsPlace && !isVoid;
         const facts = returnsPlace ? TypeFacts.pointer : valueFacts;
         const window = reading.windowOf(function_.frame, facts);
+        // The context is the last one, for a callee that gets its arguments
+        // outside the window: one with a closure.
+        const numArguments = function_.numParameters + function_.hasContext;
         // `auto`: the loop sets them.
-        auto arguments = elaboration.arguments(function_.numParameters);
+        auto arguments = elaboration.arguments(numArguments);
         foreach (i, ref parameter; elaboration.parametersOf(function_)) {
             const value =
                 &elaboration.callArguments.items[firstCalled + i].value;
@@ -2038,6 +2073,20 @@ private size_t writeCall(Reading)(
                 result,
             );
             return result;
+        }
+        if (function_.hasContext) {
+            const operand = inWindow(window, CodeWriter.firstWord);
+            if (hasFrame(reading))
+                storeContext(
+                    reading,
+                    scopeAround(*elaboration, function_.instance),
+                    operand,
+                    node,
+                );
+            else
+                reading.loadWord(operand, /*value*/ 0);
+            arguments[$ - 1] =
+                Arg(operand, CodeWriter.firstWord, size_t.sizeof);
         }
         // `auto`: the code that is written keeps it.
         CallSite site;
@@ -2517,9 +2566,6 @@ private Value callOfLiteral(Reading)(
     auto elaboration = reading.elaboration;
     const firstCalled = elaboration.callArguments.length;
     static if (Reading.hasCode) {
-        // The literal of a function can use the variables of that function.
-        if (!reading.function_.isNone)
-            reading.notImplemented(literal, "a function literal that runs");
         const function_ =
             literalFunction(*elaboration, reading.source, literal);
         if (!function_.isValid)

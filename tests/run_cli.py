@@ -10264,6 +10264,18 @@ EDIT_PAIRS = {
         "@(field.sizeof) int value;\n        static if (true) int field;",
         error="undefined identifier `field.sizeof`",
     ),
+    "escaping_reference_to_an_outer_receiver": EditPair(
+        """module app;
+struct S {
+    int value;
+    ref int get() { return value; }
+}
+int main() { S s; return s.get(); }
+""",
+        "return value;",
+        "ref int nested() { return value; } return nested();",
+        error='escaping reference to outer local variable `this`',
+    ),
     # An edit of a body changes what dmd finds in a later body.
     "types_of_two_functions": EditPair(
         MUTUAL_TYPES + """
@@ -10612,6 +10624,137 @@ class EditedProgram:
 
 
 NOT_IMPLEMENTED = "fused frontend: not implemented"
+
+
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize(
+    "program, status",
+    [
+        pytest.param(
+            """
+            auto save(int first) {
+                struct Saved {
+                    ref int get() { return first; }
+                    int read() { return first; }
+                }
+                return Saved();
+            }
+            int main() {
+                auto saved = save(5);
+                saved.get() = 7;
+                return saved.read();
+            }
+            """, 7, id="first_captured_variable_by_ref",
+        ),
+        pytest.param(
+            """
+            int value = 1;
+            int main() {
+                int read()() { return value; }
+                int value = 2;
+                return read();
+            }
+            """, 2, id="later_name_in_template_declaration_block",
+        ),
+        pytest.param(
+            """
+            struct Point {
+                int x;
+                int y;
+            }
+            int main() {
+                int letter(T)() { return letters[T.sizeof - 1]; }
+                const char[2] letters = "ab";
+                const Point point = Point(3, 4);
+                int read(const(char)* arrayAddress, const(Point)* pointAddress) {
+                    assert(&letters[0] is arrayAddress);
+                    assert(&point is pointAddress);
+                    return letter!short() + point.y;
+                }
+                @(letters[0]) int tagged;
+                static assert(__traits(getAttributes, tagged)[0] == 'a');
+                assert(letter!byte() == 'a');
+                assert(read(letters.ptr, &point) == 'b' + 4);
+                return 0;
+            }
+            """, 0, id="read_const_aggregates_from_an_outer_function",
+        ),
+        pytest.param(
+            """
+            int value = 1;
+            int main() {
+                int read(T)() { return value; }
+                int first = read!int();
+                int value = 2;
+                return 100 * first + 10 * read!long() + read!int();
+            }
+            """, 121, id="name_visibility_at_instantiation",
+        ),
+        pytest.param(
+            """
+            int value = 1;
+            int main() {
+                int result;
+                { int read()() { return value; } result = read(); }
+                { int value = 2; result += value; }
+                return result;
+            }
+            """, 3, id="name_in_disjoint_block",
+        ),
+        pytest.param(
+            """
+            int main() {
+                size_t bytes(T)(size_t length) {
+                    static if (is(T == E[], E))
+                        return bytes!E(length);
+                    else
+                        return length * T.sizeof;
+                }
+                return cast(int) bytes!(int[][])(6);
+            }
+            """, 24, id="recursive_local_function_template",
+        ),
+        pytest.param(
+            """
+            auto save(int value) {
+                struct Saved {
+                    double field = 1.0;
+                    int read() { return value; }
+                }
+                return Saved();
+            }
+            int main() {
+                auto first = save(1);
+                auto second = save(1);
+                auto copy = first;
+                assert(first != second);
+                assert(first !is second);
+                assert(first == copy);
+                assert(first is copy);
+                return 0;
+            }
+            """, 0, id="hidden_context_in_struct_comparison",
+        ),
+        pytest.param(
+            """
+            extern(C) int strcmp(const char*, const char*);
+            int main() {
+                { int inner() { return 1; } }
+                { int inner() { return 2; }
+                    return strcmp(inner.mangleof.ptr,
+                        "_D3app4mainFZ4__S15innerMFNaNbNiNfZi");
+                }
+            }
+            """, 0, id="same_name_in_different_function_blocks",
+        ),
+    ],
+)
+def test_local_functions_as_with_dmd(
+    tmp_path: Path, frontend: str, program: str, status: int,
+) -> None:
+    write(tmp_path / "app" / "app.d", "module app;\n" + program)
+    result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
+    assert result.returncode == status, output(result)
 
 
 @pytest.mark.parametrize("name", EDIT_PAIRS)

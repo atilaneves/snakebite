@@ -441,7 +441,7 @@ private void withoutPassed(ref Parser parser) @safe {
         templateMixin(parser);
         return;
     }
-    if (!isInFunction && startsFunction(parser))
+    if (startsFunction(parser))
         return memberFunction(parser);
     // The mixin can be in a function.
     if (parser.templatePosition.mixinLevel != 0 && !isInFunction
@@ -478,8 +478,8 @@ private void someDeclaration(ref Parser parser) @safe {
 }
 
 
-// A function in the block of a template.
-private void memberFunction(ref Parser parser) @safe {
+// A function in the block of a template or in a function.
+package void memberFunction(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionOrVariables;
 
     const node = parser.nextNode;
@@ -489,8 +489,17 @@ private void memberFunction(ref Parser parser) @safe {
         return;
     const template_ =
         parser.node(parser.parts!TemplateParts(node).record).template_;
-    setSlot(parser, node, parser.template_(template_).name);
-    parser.chainToLast(template_);
+    const record = parser.template_(template_);
+    setSlot(parser, node, record.name, TemplateName.Kind.numbered);
+    if (parser.isInvalid)
+        return;
+    if (!parser.templatePosition.isFunction)
+        return parser.chainToLast(template_);
+    // The function can call itself.
+    parser.showSlot(
+        parser.node(node).memberSlot,
+        parser.positionOf(record.nameNode),
+    );
 }
 
 
@@ -734,7 +743,7 @@ private MemberSlot loopSlot(ref Parser parser, in IdentifierNumber name)
     if (!around.isNull
             && around.get.level == parser.templatePosition.level)
         parser.missing("a second declaration of this name in a function");
-    return newSlot(parser, name);
+    return newSlot(parser, name, TemplateName.Kind.loopVariable);
 }
 
 
@@ -929,7 +938,7 @@ private void templateAfterName(
     declaration.becomeTemplate;
     parser.setNode(node, declaration);
     parser.close(node);
-    setSlot(parser, node, name);
+    setSlot(parser, node, name, TemplateName.Kind.numbered);
     if (!parser.isInTemplate || parser.isInvalid)
         return;
 
@@ -1016,7 +1025,7 @@ private void enumDeclaration(ref Parser parser) @safe {
         return missingInstead(parser, enum_, "a constant with no value");
     parser.expect(Token.Kind.assign);
     parser.wholeAssignment;
-    setSlot(parser, enum_, name);
+    setSlot(parser, enum_, name, TemplateName.Kind.numbered);
     endOfDeclaration(parser);
     parser.close(enum_);
 }
@@ -1038,7 +1047,7 @@ private void enumType(ref Parser parser) @safe {
     } else
         parser.absent;
     if (parser.token == Token.Kind.semicolon) {
-        setSlot(parser, enum_, name);
+        setSlot(parser, enum_, name, TemplateName.Kind.numbered);
         parser.close(enum_);
         return parser.advance;
     }
@@ -1049,7 +1058,7 @@ private void enumType(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
     parser.expect(Token.Kind.braceClose);
-    setSlot(parser, enum_, name);
+    setSlot(parser, enum_, name, TemplateName.Kind.numbered);
     parser.close(enum_);
 }
 
@@ -1330,7 +1339,7 @@ package void aggregate(
         parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
     // The members can use the name.
-    setSlot(parser, aggregate, name);
+    setSlot(parser, aggregate, name, TemplateName.Kind.numbered);
     members(parser, isOfObjects, attributes);
     parser.close(aggregate);
 }

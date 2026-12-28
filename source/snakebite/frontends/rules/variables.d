@@ -435,7 +435,7 @@ package Value variableValue(Reading)(
     const variable = elaboration.variableAt(index);
     const basic = variable.type.basicOfValues;
     // D reads a string for its text only where it needs a constant.
-    const isText = !Reading.hasCode && reading.function_.isNone
+    const isText = !Reading.hasCode && !reading.isOfBody
         && isOfCharacters(elaboration.types, variable.type);
     const isKnown = variable.isFixed && (basic.isNumberOrVoid || isText)
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);
@@ -626,7 +626,7 @@ private void noteUse(Reading)(
     if (variable.record.isGshared)
         reading.findings.safe = Finding.broken;
     const isEmpty = elaboration.kindOf(type).isAggregate
-        && demandFields(*elaboration, type).numFields == 0;
+        && demandFields(*elaboration, type).isEmpty;
     if (!isEmpty)
         reading.findings.pure_ = Finding.broken;
 }
@@ -1024,7 +1024,7 @@ private bool writeStruct(Lookup)(
     if (isUnion && numArguments > 1)
         scope_.notImplemented(node, "a union with a value for two fields");
     // `auto`: the arguments take the first ones.
-    auto fields = aggregate.indices;
+    auto fields = aggregate.declared;
     foreach (argument; arguments) {
         if (scope_.node(argument).kind == Node.Kind.namedArgument)
             scope_.notImplemented(argument, "a named value of a variable");

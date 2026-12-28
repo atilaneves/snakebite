@@ -301,6 +301,8 @@ package struct Reading(Lookup, Writer) {
     // The function whose body this reads, or none for an expression or a
     // function literal.
     package FunctionIndex function_;
+    // Whether this reads the body of a function literal.
+    package bool isInLiteral;
     // The body of that function, or none.
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
@@ -689,15 +691,17 @@ package struct Reading(Lookup, Writer) {
         return local.value >= firstOwn.value;
     }
 
+    // Whether this reads the body of a function or of a function literal, and
+    // not an expression that the program needs to compile.
+    package bool isOfBody() const @safe @nogc nothrow pure {
+        return isInLiteral || !function_.isNone;
+    }
+
     // Whether the source says that the function is `@safe`.
-    package bool isWrittenSafe() {
+    package bool isWrittenSafe() const @safe @nogc nothrow pure {
         import snakebite.frontends.syntax.representation: Safety;
 
-        if (function_.isNone)
-            return false;
-        const instance = elaboration.functionAt(function_).instance;
-        return elaboration.templateOf(instance).attributes.safety
-            == Safety.safe;
+        return isOfBody && promises.safety == Safety.safe;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -1277,7 +1281,7 @@ package struct Reading(Lookup, Writer) {
             && !hasLifetime(this, target.type);
         if (!canBeObject)
             return;
-        const slot = CodeWriter.slotWithAddressOf(target.place);
+        const slot = slotWithAddressOf(target.place);
         if (!slot.isNull)
             writer.guardAddress(Guard.Kind.whole, slot.get);
     }
@@ -1312,7 +1316,7 @@ package struct Reading(Lookup, Writer) {
         const part = value.path.isField
             ? AddressOf.field
             : value.path.isInStruct ? AddressOf.partOfStruct : AddressOf.place;
-        if (CodeWriter.slotWithAddressOf(value.place).isNull)
+        if (slotWithAddressOf(value.place).isNull)
             return part;
         if (value.path.isVariable)
             return AddressOf.reference;
@@ -1323,12 +1327,25 @@ package struct Reading(Lookup, Writer) {
 
     // The frame slot that holds the address of what is at `place`.
     package size_t addressOf(in size_t place) {
-        const slot = CodeWriter.slotWithAddressOf(place);
+        const slot = slotWithAddressOf(place);
         if (!slot.isNull)
             return slot.get;
         const address = writer.reserveTemporary(TypeFacts.pointer);
         writer.loadAddress(address, place);
         return address;
+    }
+
+    // The frame slot that holds the address of `place` already, or null. The
+    // address of the variables of a function around this one is not the one of
+    // its first variable, when a closure has them.
+    private auto slotWithAddressOf(in size_t place) {
+        import snakebite.frontends.rules.closures: isOuterContext;
+
+        // `auto`: it can lose the slot.
+        auto slot = CodeWriter.slotWithAddressOf(place);
+        if (!slot.isNull && isOuterContext(*elaboration, function_, slot.get))
+            slot.nullify;
+        return slot;
     }
 
     // The value that the last instruction makes, which has no destination yet.

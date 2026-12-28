@@ -89,9 +89,9 @@ package struct Aggregate {
     // Whether D permits no assignment to a field, or to a part of one.
     package bool hasFixedField;
     // The function whose frame a value has the address of, its context, or
-    // none. The address is after the fields.
+    // none. The address is a field too, with no name, after those that the
+    // source declares.
     package InstanceIndex contextFunction;
-    package ulong contextOffset;
     // Whether a value has a context, its own or one of a field.
     package bool hasContext;
     // Whether the end of a value runs a function, its own or one of a field.
@@ -99,6 +99,7 @@ package struct Aggregate {
     // Whether a copy of a value does.
     package bool hasPostblit;
     package FieldIndex first;
+    // How many the source declares.
     package uint numFields;
     // The instance of the scope of its members, or none when it has only
     // fields.
@@ -123,11 +124,33 @@ package struct Aggregate {
             && field.value - first.value < numFields;
     }
 
+    // Whether a value has nothing in it.
+    package bool isEmpty() const @safe @nogc nothrow pure {
+        return numFields == 0 && contextFunction.isNone;
+    }
+
+    // All that a value has: the fields that the source declares, and then its
+    // context.
     package auto indices() const @safe @nogc nothrow pure {
+        return firstOnes(numFields + !contextFunction.isNone);
+    }
+
+    // The fields that the source declares: `nonHiddenFields` of dmd.
+    package auto declared() const @safe @nogc nothrow pure {
+        return firstOnes(numFields);
+    }
+
+    package FieldIndex context() const @safe @nogc nothrow pure
+    in (!contextFunction.isNone)
+    {
+        return FieldIndex(first.value + numFields);
+    }
+
+    private auto firstOnes(in uint count) const @safe @nogc nothrow pure {
         import std.algorithm.iteration: map;
         import std.range: iota;
 
-        return iota(first.value, first.value + numFields)
+        return iota(first.value, first.value + count)
             .map!(index => FieldIndex(index));
     }
 }
@@ -314,9 +337,18 @@ private Aggregate.State readTypes(Lookup)(
     auto aggregate = &elaboration.aggregateOf(type);
     aggregate.first = first;
     aggregate.numFields = elaboration.nextField.value - first.value;
-    return missing.isNone
-        ? aggregate.state = Aggregate.State.known
-        : ended(Aggregate.State.missing, missing);
+    if (!missing.isNone)
+        return ended(Aggregate.State.missing, missing);
+    aggregate.state = Aggregate.State.known;
+    if (!aggregate.contextFunction.isNone) {
+        const Field context = {
+            type: elaboration.pointerTo(Type(BasicType.void_)),
+            owner: type.unqualified,
+            node: elaboration.declaredType(type).node,
+        };
+        elaboration.addField(context);
+    }
+    return Aggregate.State.known;
 }
 
 
@@ -681,7 +713,7 @@ package void holdNames(Lookup, NameMeaning)(
     if (!isPlain(elaboration, type))
         scope_.notImplemented(node, "the members that D makes for a struct");
     if (elaboration.aggregateOf(type).members.isNone) {
-        foreach (index; elaboration.aggregateOf(type).indices)
+        foreach (index; elaboration.aggregateOf(type).declared)
             elaboration.hold(nameMeaning(elaboration.field(index).name));
         return;
     }
@@ -742,7 +774,7 @@ package bool hasDefault(Lookup)(
         if (record.numCalledWith == 0 && record.attributes.isDisabled)
             return false;
     }
-    return demandFields(elaboration, inner).indices
+    return demandFields(elaboration, inner).declared
         .all!(index => canBeAbsent(elaboration, inner, index));
 }
 
@@ -937,7 +969,7 @@ private FieldIndex fieldNamed(Lookup)(
     in Type type,
     in IdentifierNumber name,
 ) {
-    foreach (index; elaboration.aggregateOf(type).indices)
+    foreach (index; elaboration.aggregateOf(type).declared)
         if (elaboration.field(index).name == name)
             return index;
     return FieldIndex.init;
@@ -974,7 +1006,7 @@ package Meaning fieldsOf(Lookup)(
         );
     demandComplete(elaboration, scope_, node, type);
     scope held = elaboration.startHolding;
-    foreach (index; demandFields(elaboration, type).indices)
+    foreach (index; demandFields(elaboration, type).declared)
         elaboration.hold(Meaning(index, type.qualifiers));
     return elaboration.ofSequence(elaboration.heldFrom(held.first));
 }
@@ -1104,7 +1136,7 @@ private bool readInitials(Lookup)(
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const outerSequence =
         elaboration.indexedSequence.setUntilEnd(Meaning.unset);
-    foreach (index; elaboration.aggregateOf(type).indices) {
+    foreach (index; elaboration.aggregateOf(type).declared) {
         countSizesIn(elaboration, elaboration.field(index).type);
         if (!initialOf(elaboration, type, index).isValid)
             return false;
@@ -1315,7 +1347,7 @@ private bool hasValidFields(Lookup)(
     const scope_ = elaboration.scopeOfMembers(type);
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
     NumberTable!(IdentifierNumber, FieldIndex) fieldOfName;
-    foreach (index; demandFields(elaboration, type).indices) {
+    foreach (index; demandFields(elaboration, type).declared) {
         const field = elaboration.field(index);
         const name = field.name;
         if (field.type.isAny(BasicType.void_)
