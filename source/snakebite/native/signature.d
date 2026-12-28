@@ -38,7 +38,7 @@ package(snakebite) struct Shape {
 package(snakebite) struct Signature {
     package(snakebite) enum Variadic : ubyte { none, c, d }
 
-    package(snakebite) Shape[] parameters;
+    package(snakebite) const(Shape)[] parameters;
     package(snakebite) Variadic variadic;
 }
 
@@ -52,9 +52,12 @@ public struct SignatureTable {
     package(snakebite) const(Signature)* intern(
         in Shape[] parameters, in Signature.Variadic variadic,
     ) {
-        auto signature = Signature(parameters.dup, variadic);
-        if (auto found = signature in _signatures)
+        // Most functions have the signature of an earlier one, so only a new
+        // signature gets a copy of the parameters.
+        if (const found = Signature(parameters, variadic) in _signatures)
             return found;
+        // `auto`: the table keeps it.
+        auto signature = Signature(parameters.dup, variadic);
         return _signatures.insert(signature, signature);
     }
 }
