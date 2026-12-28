@@ -39,8 +39,8 @@ public struct SavedCheck {
     private string _recordPath;
     private string _settings;
     // Whether dmd checked this same program, in this process or at the time of
-    // the record. If not, a root module changed since the record in a way that
-    // does not decide the check of the modules that the record has.
+    // the record. If not, a root module changed since the record, but nothing
+    // that dmd read before it was done with the modules that the record has.
     private bool _isSameProgram;
     // The files of the modules that dmd checked for the record. Sorted.
     private const(RecordedPath)[] _checkedFiles;
@@ -80,13 +80,13 @@ public struct SavedCheck {
             return check;
         _checkedFiles = record.get.checkedFiles;
         _isSameProgram = record.get.roots.enumerate
-            .all!(root => hasSameStamp(root.expand));
+            .all!(root => isSameText(root.expand));
     }
 
     // As `ensure`, for a module in the file `fileName` that the program turns
     // out to import, or null when no file has it. An edit of a function body
-    // can make dmd load a module that dmd did not check for the record, or
-    // that dmd read only where it reports no error.
+    // can make dmd load a module that it did not load for the record, or use
+    // one that has an error which dmd did not report.
     public void ensureModule(in string fileName) {
         import std.algorithm.iteration: map;
         import std.range: assumeSorted;
@@ -151,7 +151,11 @@ public struct SavedCheck {
 
         static RecordedPath[] recorded(in string[] paths) {
             return paths
-                .map!(path => RecordedPath(path, FileStamp.of(path)))
+                .map!(path => RecordedPath(
+                    path,
+                    FileStamp.of(path),
+                    digestOf(path),
+                ))
                 .array;
         }
         const reachedRoots =
@@ -169,9 +173,10 @@ public struct SavedCheck {
             record.checkedFiles ~ record.otherPaths[0 .. textPaths.length];
         const isTextMissing = textFiles.any!(file => file.stamp.isNull);
         const isChanged = record.checkedFiles
-            .chain(record.otherPaths, recorded(_sources.files))
-            .any!(path => !path.stamp.isNull
-                && path.stamp.get.isChangedSince(_start));
+            .chain(record.otherPaths)
+            .map!(path => path.stamp)
+            .chain(_sources.files.map!(file => FileStamp.of(file)))
+            .any!(stamp => !stamp.isNull && stamp.get.isChangedSince(_start));
         const isOverridden = record.checkedFiles
             .chain(record.otherPaths)
             .any!(path => path.path in _sources.sourceOverrides);
@@ -185,19 +190,23 @@ public struct SavedCheck {
     private Nullable!(RecordedRoot[]) recordedRoots(in LoadedFiles loaded)
         const
     {
-        import snakebite.host.files: FileStamp;
+        import snakebite.host.files: ContentHash, FileStamp;
+        import std.digest: digest;
         import std.typecons: nullable;
 
         RecordedRoot[] roots;
         foreach (index, fileName; _sources.files) {
-            const text = readRoot(index);
+            const source = sourceOf(index);
+            const text = readRoot(index, source);
             if (text.isNull)
                 return typeof(return).init;
-            // `auto`: the stamp and the digest are added.
+            // `auto`: the stamp and the digests are added.
             auto root = decidingPartOf(index, text.get, loaded);
             if (fileName !in _sources.sourceOverrides)
                 root.stamp = FileStamp.of(fileName);
-            root.digest = text.get.digestOf(root.extent, root.bodies);
+            root.text = source.digest!ContentHash;
+            root.digest =
+                text.get.digestOf(root.extent, root.tests, root.bodies);
             roots ~= root;
         }
         return roots.nullable;
@@ -229,34 +238,58 @@ public struct SavedCheck {
         // The position of a function body is in the digest with the body. For
         // any other one, the digest has all of them.
         const areInBodies = located.all!(offset => text.isInBody(offset));
-        const outside = areInBodies
-            ? RootText.Extent.declarations
-            : RootText.Extent.positions;
         const statements = offsetsIn(loaded.decidingStatements);
         return RecordedRoot(
             bodies: text.decidingBodies(statements, located),
-            extent: loaded.dependsOnAllText
-                ? RootText.Extent.everything
-                : outside,
+            extent: areInBodies
+                ? RootText.Extent.declarations
+                : RootText.Extent.positions,
+            tests: decidingTestsOf(index, text, loaded),
         );
     }
 
-    // The text of the root module with the index `index`, or null when it
-    // cannot be read as D (`rootTextOf`).
-    private Nullable!RootText readRoot(in size_t index) const {
+    // The plain unit tests of the root module with the index `index` that dmd
+    // came to before it was done with the last imported module.
+    private static RootText.DecidingTests decidingTestsOf(
+        in size_t index,
+        in RootText text,
+        in LoadedFiles loaded,
+    ) @safe @nogc nothrow pure {
+        const noTests = RootText.DecidingTests.init;
+        if (loaded.dependsOnUnitTests)
+            return text.allTests;
+        if (loaded.lastDeclaration.isNull)
+            return noTests;
+        const last = loaded.lastDeclaration.get;
+        if (index > last.root)
+            return noTests;
+        return index < last.root
+            ? text.allTests
+            : text.testsUntil(last.offset);
+    }
+
+    // The text of the root module with the index `index` and the source
+    // `source`, or null when it cannot be read as D (`rootTextOf`).
+    private Nullable!RootText readRoot(in size_t index, in string source)
+        const
+    {
         import snakebite.frontends.syntax.roottext: rootTextOf;
         import std.algorithm.comparison: among;
         import std.path: extension;
 
         const fileName = _sources.files[index];
         // dmd compiles a C file too, and its imports have another grammar.
-        if (!fileName.extension.among(".d", ".di"))
-            return typeof(return).init;
+        return fileName.extension.among(".d", ".di")
+            ? rootTextOf(fileName, source)
+            : typeof(return).init;
+    }
+
+    private string sourceOf(in size_t index) const {
+        const fileName = _sources.files[index];
         const replacement = fileName in _sources.sourceOverrides;
-        const text = replacement is null
+        return replacement is null
             ? cast(string) contentsOf(fileName)
             : *replacement;
-        return rootTextOf(fileName, text);
     }
 
     // The record on disk, or null when it is not for this program or when
@@ -279,18 +312,30 @@ public struct SavedCheck {
     }
 
     // Whether the text of the root module with the index `index` still decides
-    // the same as at the time of the record. The stamp says it with no read.
+    // the same as at the time of the record.
     private bool hasSameText(in size_t index, in RecordedRoot recorded) const {
-        if (hasSameStamp(index, recorded))
+        if (isSameText(index, recorded))
             return true;
-        const text = readRoot(index);
-        return !text.isNull && recorded.digest
-            == text.get.digestOf(recorded.extent, recorded.bodies);
+        const text = readRoot(index, sourceOf(index));
+        return !text.isNull && recorded.digest == text.get.digestOf(
+            recorded.extent,
+            recorded.tests,
+            recorded.bodies,
+        );
     }
 
-    private bool hasSameStamp(in size_t index, in RecordedRoot recorded) const {
-        const file = RecordedPath(_sources.files[index], recorded.stamp);
-        return !file.stamp.isNull && isUnchanged(file);
+    // Whether the text is the one of the record. The stamp says it with no
+    // read. A file with another stamp can have the same text.
+    private bool isSameText(in size_t index, in RecordedRoot recorded) const {
+        import snakebite.host.files: ContentHash, FileStamp;
+        import std.digest: digest;
+
+        const fileName = _sources.files[index];
+        const hasSameStamp = !recorded.stamp.isNull
+            && fileName !in _sources.sourceOverrides
+            && FileStamp.of(fileName) == recorded.stamp;
+        return hasSameStamp
+            || sourceOf(index).digest!ContentHash == recorded.text;
     }
 
     // Whether dmd finds at the path what the record says. A root module can
@@ -298,14 +343,31 @@ public struct SavedCheck {
     private bool isUnchanged(in RecordedPath path) const {
         import snakebite.host.files: FileStamp;
 
-        return path.path !in _sources.sourceOverrides
-            && FileStamp.of(path.path) == path.stamp;
+        if (path.path in _sources.sourceOverrides)
+            return false;
+        return FileStamp.of(path.path) == path.stamp
+            || !path.digest.isNull && digestOf(path.path) == path.digest;
     }
 }
 
 
+// The digest of the file `fileName`, or null when it cannot be read.
+private imported!"std.typecons".Nullable!(
+    imported!"snakebite.host.files".ContentDigest
+) digestOf(in char[] fileName) {
+    import snakebite.host.files: ContentHash;
+    import std.digest: digest;
+    import std.typecons: nullable;
+
+    const contents = contentsOf(fileName);
+    return contents is null
+        ? typeof(return).init
+        : contents.digest!ContentHash.nullable;
+}
+
+
 // The bytes of the file `fileName`, or null when it cannot be read.
-private const(void)[] contentsOf(in string fileName) {
+private const(void)[] contentsOf(in char[] fileName) {
     import std.file: exists, FileException, read;
 
     if (!fileName.exists)
