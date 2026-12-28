@@ -66,20 +66,22 @@ package enum Division {
 }
 
 
-// The operand `value`, whose value counts, for use after the code of the
-// expression at `later` ran.
-package Value heldBefore(Reading)(
+// Makes the operand `value`, whose value counts, one for use after the code of
+// the expression at `later` ran. Almost each operand is that already, so the
+// change is in its place, with no copy.
+package void hold(Reading)(
     ref Reading reading,
-    in Value value,
+    ref Value value,
     in NodeIndex later,
     in Division division = Division.inOrder,
 ) {
     if (!value.isShared)
-        return reading.settled(value);
+        return reading.settle(value);
     const canFail = value.access != Access.direct;
     const isLoaded = canAssign(reading, later)
         || (canFail && canStop(reading, later, division));
-    return isLoaded ? reading.owned(value) : value;
+    if (isLoaded)
+        value = reading.owned(value);
 }
 
 

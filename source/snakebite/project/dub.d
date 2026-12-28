@@ -586,8 +586,7 @@ public SourceSet dubSources(
 ) {
     import snakebite.frontend.compiler: FrontendFlags;
     import std.algorithm.iteration: filter, map;
-    import std.algorithm.searching: startsWith;
-    import std.array: array, replace;
+    import std.array: array;
     import std.conv: text;
     import dub.compilers.buildsettings: BuildOption, BuildSettings;
     import dub.description: SourceFileRole;
@@ -611,8 +610,6 @@ public SourceSet dubSources(
                 settings.dflags = package_.dflags.dup;
                 settings.lflags = package_.lflags.dup;
                 settings.libs = package_.libs.dup;
-                settings.targetPath =
-                    buildPath(package_.path, package_.targetPath);
                 settings.versions = package_.versions.dup;
                 settings.debugVersions = package_.debugVersions.dup;
                 options = package_.options.map!(option => text(option)).array;
@@ -664,21 +661,11 @@ public SourceSet dubSources(
 
     import snakebite.frontend.checks: expandedCompilerArguments;
 
-    // The dynamic loader reads `$ORIGIN` as the directory of the file that
-    // names it. For the project that is its executable, which dub puts in the
-    // target path, and an image is in another directory.
-    const linkerFlags = settings.lflags
-        .map!(flag => "-L" ~ flag
-            .replace("$ORIGIN", settings.targetPath)
-            .replace("${ORIGIN}", settings.targetPath))
-        .array;
-
     auto sources = SourceSet(
         files.dup,
         importPaths.dup,
         stringImportPaths.dup,
-        settings.dflags.filter!(flag => flag.startsWith("-L")).array
-            ~ linkerFlags
+        settings.lflags.map!(flag => "-L" ~ flag).array
             ~ settings.libs.map!(library => "-L-l" ~ library).array,
         FrontendFlags(expandedCompilerArguments(compilerArguments)),
         null,

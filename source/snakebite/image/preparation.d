@@ -32,7 +32,7 @@ public DependencyImage prepareImage(
     import std.conv: text;
     import std.digest.sha: sha256Of;
     import std.digest: toHexString;
-    import std.file: exists, mkdirRecurse, rmdirRecurse, write;
+    import std.file: mkdirRecurse, rmdirRecurse, write;
     import std.path: absolutePath, buildPath;
     import std.uuid: randomUUID;
 
@@ -45,29 +45,41 @@ public DependencyImage prepareImage(
     // compiler executable.
     const directory = cacheDirectory.absolutePath;
     const stampKey = identity.stampKey;
-    auto stamps = ProjectImageCache(
-        directory.buildPath(sourceDigest(stampKey) ~ ".json"), stampKey, null,
+    const stamps = ProjectImageCache(
+        directory.buildPath(sourceDigest(stampKey) ~ ".json"), stampKey,
         identity.executable);
-    // Every record written here names the image it was saved with.
-    const sourceText = source.text;
-    const recorded = stamps.restore(() => sourceText);
+    const recorded = stamps.restore(source);
     if (!recorded.isNull)
         return loadImage(recorded.get);
 
     directory.mkdirRecurse;
     const destination = directory.buildPath(
         identity.fingerprint.sha256Of.toHexString ~ ".so");
-    if (!destination.exists) {
+    if (!destination.isWritten) {
         const staging = directory.buildPath(text("build-", randomUUID));
         staging.mkdirRecurse;
         scope(exit) staging.rmdirRecurse;
         const sourcePath = staging.buildPath(ImageBuild.sourceFileName);
-        sourcePath.write(sourceText);
+        sourcePath.write(source.text);
         build.make([sourcePath], staging, destination);
     }
     auto image = loadImage(destination); // Returned as mutable: its handle is.
-    stamps.save(destination, sourceText, identity.files);
+    stamps.save(destination, source, identity.files);
     return image;
+}
+
+
+// Whether the file `path` holds the data that its writer gave it. The rename
+// that makes a file visible can reach the disk before the data of the file, so
+// a computer that stops leaves a file with no data, or one of zeros.
+private bool isWritten(in string path) {
+    import std.file: exists, read;
+
+    if (!path.exists)
+        return false;
+    enum size_t numBytes = 1;
+    const start = cast(const(ubyte)[]) path.read(numBytes);
+    return start.length != 0 && start[0] != 0;
 }
 
 
@@ -88,6 +100,12 @@ public struct ImageSource {
     // The module name of the only image source of an image that the cache
     // builds, so that the root modules of a project do not change its identity.
     public enum soleModuleName = "snakebite_image_source";
+
+    // The image source of a program with no instance that the image must hold.
+    public static ImageSource withNoInstance(in bool defersStartup) {
+        enum noDeclarations = "";
+        return ImageSource(soleModuleName, defersStartup, noDeclarations);
+    }
 
     // The module declaration of the text of the file is `keyword`, the module
     // name and `end`.
@@ -214,10 +232,10 @@ public struct ImageBuild {
         // outside the whole-archive pair. Guest calls do not create undefined
         // symbols in image.o, so ordinary archive extraction loses their code.
         import std.algorithm: endsWith;
-        const named = namedLibraries(linkerArguments);
-        _linkerFiles = linkerFiles.map!(file => file.absolutePath).array;
         bool[string] linked;
-        foreach (path; _linkerFiles ~ named.archives) {
+        foreach (file; linkerFiles) {
+            const path = file.absolutePath;
+            _linkerFiles ~= path;
             if (path in linked)
                 continue;
             linked[path] = true;
@@ -227,9 +245,7 @@ public struct ImageBuild {
             else
                 _dependencyFlags ~= path;
         }
-        // The files that the arguments name are inputs of the build too.
-        _linkerFiles ~= named.archives;
-        _linkerArguments = named.linkerArguments;
+        _linkerArguments = linkerArguments.dup;
     }
 
     // Writes the image module of the image sources at `sourcePaths` to
@@ -302,8 +318,8 @@ public struct ImageBuild {
         in string staging,
         in string makeDependencies = null,
     ) const {
-        import std.algorithm.iteration: map;
-        import std.algorithm.searching: any;
+        import std.algorithm.iteration: filter, map;
+        import std.algorithm.searching: any, startsWith;
         import std.array: array, join;
         import std.path: buildPath;
         import std.string: replace;
@@ -328,133 +344,24 @@ public struct ImageBuild {
         result.compile = [_executable] ~ _compileFlags ~ _importFlags
             ~ dependencyFlag ~ [modulePath(staging)] ~ sourcePaths
             ~ ["-of=" ~ objectPath];
-        const linkerArguments = _dependencyFlags ~ _linkerArguments;
-        result.linkerResponse = linkerArguments.map!(argument =>
+        result.linkerResponse = _dependencyFlags.map!(argument =>
             "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"")
             ~ "\"").join("\n");
+        // A linker that resolves symbols in order, such as GNU ld with
+        // `--as-needed`, drops a library named before the objects that
+        // need it. Libraries therefore follow every object; the other
+        // linker arguments keep their place before them.
+        bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
+        const otherArguments = _linkerArguments
+            .filter!(argument => !isLibrary(argument)).array;
+        const libraryArguments = _linkerArguments.filter!isLibrary.array;
         result.link = [_executable] ~ _linkFlags ~ startupFlags
+            ~ otherArguments
             ~ ["-Xcc=-Wl,@" ~ linkerResponseName]
-            ~ [objectPath]
+            ~ [objectPath] ~ libraryArguments
             ~ ["-of=" ~ staging.buildPath(imageName)];
         return result;
     }
-}
-
-
-// Whether `linkerArguments`, the arguments of a project for the linker, name a
-// library.
-public bool nameLibrary(in string[] linkerArguments) {
-    const named = namedLibraries(linkerArguments);
-    return named.archives.length != 0 || named.hasOthers;
-}
-
-
-// The libraries that a project names for the linker, and how the linker finds
-// them. This is all that the link of an image takes from the arguments of a
-// project: the others, such as `-static`, `-pie` or a version script, say what
-// the executable is, and the image is not the executable.
-private struct NamedLibraries {
-    // `-L` and `-rpath` with their directories.
-    string[] searchPaths;
-    // The paths of static libraries.
-    string[] archives;
-    // The other libraries, by name or by path, with the options that say which
-    // file a name after them means.
-    string[] others;
-
-    enum kindOptions = ["-Bstatic", "-Bdynamic", "-dn", "-dy"];
-
-    bool hasOthers() @safe @nogc nothrow pure const {
-        import std.algorithm.searching: any, canFind;
-
-        static immutable options = kindOptions;
-        return others.any!(argument => !options.canFind(argument));
-    }
-
-    string[] linkerArguments() @safe pure const {
-        // The program that the backends run is not in the link. So a library
-        // that only the program needs looks unused here, and the linker must
-        // take it, and each member of a static one, all the same. The linker
-        // then takes them in any order.
-        return hasOthers
-            ? searchPaths
-                ~ ["--push-state", "--no-as-needed", "--whole-archive"]
-                ~ others ~ "--pop-state"
-            : searchPaths.dup;
-    }
-}
-
-
-// The libraries that `linkerArguments` name. Each argument is for the compiler,
-// which gives the linker what comes after `-L` or `-L=`. A relative path is
-// relative to the working directory: the link of an image runs in another one.
-private NamedLibraries namedLibraries(in string[] linkerArguments) {
-    import std.algorithm.iteration: map, splitter;
-    import std.algorithm.searching: canFind, findSplit, startsWith;
-    import std.array: join;
-    import std.path: absolutePath, baseName, extension;
-    import std.string: chompPrefix;
-
-    // The linker takes a long option with one or two dashes.
-    enum searchPathOptions = ["-library-path", "-rpath", "-rpath-link"];
-    // Each has a value that can look like the path of a library.
-    enum otherOptionsWithValue = [
-        "-soname", "-h", "-dynamic-linker", "-I", "-filter", "-F",
-        "-auxiliary", "-f", "-o", "-Map",
-    ];
-
-    // The linker reads a directory that starts with `=` itself.
-    static string absolute(in string directories) {
-        return directories
-            .splitter(':')
-            .map!(path => path.startsWith("=") ? path : path.absolutePath)
-            .join(":");
-    }
-
-    static string forLinker(in string argument) {
-        return argument.chompPrefix("-L").chompPrefix("=");
-    }
-
-    NamedLibraries result;
-    void addLibrary(in string argument) {
-        // A static library that is there two times defines its symbols two
-        // times.
-        if (!result.others.canFind(argument))
-            result.others ~= argument;
-    }
-    for (size_t i; i < linkerArguments.length; ++i) {
-        const argument = forLinker(linkerArguments[i]);
-        // The value of an option is after `=` or is the next argument.
-        string next() {
-            return ++i < linkerArguments.length
-                ? forLinker(linkerArguments[i])
-                : null;
-        }
-        const parts = argument.findSplit("=");
-        const option = parts[0].startsWith("--") ? parts[0][1 .. $] : parts[0];
-        if (searchPathOptions.canFind(option)) {
-            const directories = parts[1].length ? parts[2] : next;
-            result.searchPaths ~= ["-" ~ option, absolute(directories)];
-        } else if (argument.startsWith("-L"))
-            result.searchPaths ~= "-L" ~ absolute(argument.chompPrefix("-L"));
-        else if (option == "-library")
-            addLibrary("-l" ~ (parts[1].length ? parts[2] : next));
-        else if (argument.startsWith("-l"))
-            addLibrary(argument);
-        else if (result.kindOptions.canFind(argument))
-            result.others ~= argument;
-        else if (otherOptionsWithValue.canFind(option)) {
-            if (parts[1].length == 0)
-                next;
-        } else if (!argument.startsWith("-")) {
-            if (argument.extension == ".a")
-                result.archives ~= argument.absolutePath;
-            else if (argument.extension == ".so"
-                    || argument.baseName.canFind(".so."))
-                addLibrary(argument.absolutePath);
-        }
-    }
-    return result;
 }
 
 
@@ -464,8 +371,8 @@ private NamedLibraries namedLibraries(in string[] linkerArguments) {
 private struct Commands {
     string[] compile;
     string[] link;
-    // The dependency flags and the linker arguments, which the link reads from
-    // a file in the staging directory.
+    // The dependency flags, which the link reads from a file in the staging
+    // directory.
     string linkerResponse;
     string imageModule;
 }
@@ -592,26 +499,40 @@ private void require(in bool condition, in string message) {
 }
 
 
+// The files whose contents decided an image source. Without `imported`, the
+// program that gave the source did not say which files it imports.
+public struct SourceFiles {
+    // The files of the root modules.
+    public string[] roots;
+    // The files of the other modules of the program, and the text files that a
+    // module imports.
+    public string[] imported;
+}
+
+
+// The record of the image of a project: which image belongs to an image source,
+// the build settings and the files that the build of the image reads. Nothing
+// else decides the image, so each frontend uses the one record, and an edit of
+// the root code that keeps the image source keeps the image. A project that
+// needs no image is recorded the same way, so the answer "no image" is as cheap
+// to give again as an image is.
+//
 // An image is a function of the generator that built it (this running
-// executable) and its inputs. The generator's file stamp is part of the
-// record's name: a different or rebuilt generator reads and writes its
-// own record and never accepts another's, and generators that take turns
-// on one project each keep a record. An unchanged image needs only
-// metadata checks and a loader reference: file stamps for the compiler
-// and every input stand in for their contents. A root edit
-// can reuse the same image if it requests the same templates. A project
-// that needs no image is recorded the same way, so the answer "no image"
-// is as cheap to give again as an image is.
+// executable) too. The generator's file stamp is part of the record's name: a
+// different or rebuilt generator reads and writes its own record and never
+// accepts another's, and generators that take turns on one project each keep a
+// record. An unchanged image needs only metadata checks and a loader reference:
+// file stamps for the compiler and every input stand in for their contents.
 public struct ProjectImageCache {
+    import std.typecons: Nullable;
+
     private string _path;
     private string _settings;
-    private string[] _roots;
     private string _compiler;
 
     public this(
         in string recordPath,
         in string settings,
-        in string[] roots,
         in string compiler = defaultCompiler,
         in string generator = runningExecutable,
     ) {
@@ -621,7 +542,6 @@ public struct ProjectImageCache {
         _path = text(recordPath.stripExtension, "-", generatorKey(generator),
             recordPath.extension);
         _settings = sourceDigest(text("snakebite-project-image-v2", __VERSION__, settings));
-        _roots = roots.dup;
         _compiler = compilerPath(compiler);
     }
 
@@ -630,80 +550,202 @@ public struct ProjectImageCache {
         public string[] inputs;
     }
 
-    // Source is requested only to check a changed root or save a cold
-    // record. Cold preparation owns its build order and returns host data.
+    // The image of the program with the source files `files` in `image`, and
+    // whether the project needs one. While the recorded files are the ones of
+    // the program, none of them changed, and `defersStartup` (`ImageSource`) is
+    // the same, the recorded image source is the one of the program. Else
+    // `source` finds it, which can be a walk of the program. Cold preparation
+    // comes after that. It owns its build order and returns host data.
     public bool prepare(
         ref DependencyImage image,
-        scope string delegate() source,
+        in SourceFiles files,
+        in bool defersStartup,
+        scope ImageSource delegate() source,
         scope Prepared delegate() coldPreparation,
-    ) {
-        string generated;
-        bool generatedOnce;
-        string generateSource() {
-            if (!generatedOnce) {
-                generated = source();
-                generatedOnce = true;
+    ) const {
+        // `auto`: the record keeps the new stamps.
+        auto record = validRecord;
+        auto roots = fileStamps(files.roots);
+        auto imported = fileStamps(files.imported);
+        if (!record.isNull
+                && record.get.isDecidedBy(roots, imported, defersStartup))
+            return load(record.get.image, image);
+
+        const known = source();
+        if (!record.isNull && record.get.isOf(known)) {
+            if (imported.length) {
+                record.get.rootFiles = roots;
+                record.get.importedFiles = imported;
+                record.get.write(_path);
             }
-            return generated;
-        }
-        const recorded = restore(&generateSource);
-        if (!recorded.isNull) {
-            if (recorded.get.length)
-                image = loadImage(recorded.get);
-            return recorded.get.length != 0;
+            return load(record.get.image, image);
         }
 
         // The image contains mutable loader addresses.
         auto prepared = coldPreparation();
         image = prepared.image;
-        save(image.path, generateSource(), prepared.inputs);
+        save(image.path, known, prepared.inputs, roots, imported);
         return image.path.length != 0;
     }
 
-    // The recorded image's path while the record holds for the current
-    // inputs: empty when the project needs no image, null when the record
-    // does not hold.
-    private imported!"std.typecons".Nullable!string restore(
-        scope string delegate() source,
-    ) {
-        import std.file: exists, readText;
-        import std.json: parseJSON;
-        import std.typecons: Nullable;
+    // As `prepare`, for a caller that has not analysed the project with the
+    // root files `roots`, so that the record says which files these import. The
+    // caller starts no program with a C entry point. Null when the record does
+    // not say the image source.
+    public Nullable!bool restoreUnanalysed(
+        ref DependencyImage image,
+        in string[] roots,
+    ) const {
+        const defersStartup = false;
+        // `auto`: D compares no associative array that is `const` with a
+        // mutable one.
+        auto record = validRecord;
+        if (record.isNull)
+            return Nullable!bool.init;
+        auto imported = fileStamps(record.get.importedFiles.keys);
+        return record.get.isDecidedBy(
+                fileStamps(roots), imported, defersStartup)
+            ? Nullable!bool(load(record.get.image, image))
+            : Nullable!bool.init;
+    }
 
-        if (!_path.exists)
-            return Nullable!string.init;
-        auto record = parseJSON(_path.readText);
-        if (record["settings"].str != _settings
-                || record["compiler"].str != _compiler)
-            return Nullable!string.init;
-        foreach (path, stamp; record["inputs"].object)
-            if (fileStamp(path) != stamp.str)
-                return Nullable!string.init;
-        const roots = fileStamps(_roots);
-        const rootChanged = roots != record["roots"];
-        if (rootChanged && sourceDigest(source()) != record["source"].str)
-            return Nullable!string.init;
-        if (rootChanged) {
-            record["roots"] = roots;
-            replaceFile(_path, record.toString);
-        }
-        return Nullable!string(record["image"].str);
+    // Loads the image `path` to `image`. An empty path says that the project
+    // needs no image.
+    private static bool load(in string path, ref DependencyImage image) {
+        if (path.length)
+            image = loadImage(path);
+        return path.length != 0;
+    }
+
+    // The path of the recorded image of `source`: empty when the project needs
+    // no image, null when the record is of another image.
+    private Nullable!string restore(in ImageSource source) const {
+        const record = validRecord;
+        return !record.isNull && record.get.isOf(source)
+            ? Nullable!string(record.get.image)
+            : Nullable!string.init;
+    }
+
+    // The record, or null when the settings or a file that the build of the
+    // image reads changed.
+    private Nullable!ImageRecord validRecord() const {
+        // `auto`: `prepare` changes it.
+        auto record = ImageRecord.read(_path);
+        const isValid = !record.isNull
+            && record.get.settings == _settings
+            && record.get.compiler == _compiler
+            && record.get.inputs.areUnchanged;
+        return isValid ? record : Nullable!ImageRecord.init;
     }
 
     // `path` is empty for a project that needs no image.
-    private void save(in string path, in string source, in string[] inputs) const {
-        import std.json: JSONValue;
-
+    private void save(
+        in string path,
+        in ImageSource source,
+        in string[] inputs,
+        string[string] rootFiles = null,
+        string[string] importedFiles = null,
+    ) const {
         const image = path.length ? [path] : null;
-        JSONValue record;
-        record["settings"] = _settings;
-        record["compiler"] = _compiler;
-        record["roots"] = fileStamps(_roots);
-        record["inputs"] = fileStamps(inputs ~ [_compiler] ~ image);
-        record["source"] = sourceDigest(source);
-        record["image"] = path;
-        replaceFile(_path, record.toString);
+        ImageRecord(
+            _settings,
+            _compiler,
+            sourceDigest(source.text),
+            source.defersStartup,
+            path,
+            fileStamps(inputs ~ [_compiler] ~ image),
+            rootFiles,
+            importedFiles,
+        ).write(_path);
     }
+}
+
+
+// The contents of the file of a `ProjectImageCache`.
+private struct ImageRecord {
+    import std.json: JSONValue;
+    import std.typecons: Nullable;
+
+    string settings;
+    string compiler;
+    // The digest of the text of the image source.
+    string source;
+    // As in `ImageSource`.
+    bool defersStartup;
+    // The path of the image, or empty for a project that needs none.
+    string image;
+    // The stamp of each file that the build reads, and of the image.
+    string[string] inputs;
+    // The stamps of the `SourceFiles` of the image source. They do not decide
+    // if the image is valid: they say what the image source is, so that no
+    // walk of the program has to find it.
+    string[string] rootFiles;
+    string[string] importedFiles;
+
+    bool isOf(in ImageSource source) const {
+        return this.source == sourceDigest(source.text);
+    }
+
+    // Whether the source files with the stamps `roots` and `imported` decided
+    // the image source, for a program with this `defersStartup`.
+    bool isDecidedBy(
+        string[string] roots,
+        string[string] imported,
+        in bool defersStartup,
+    ) {
+        return imported.length != 0
+            && this.defersStartup == defersStartup
+            && rootFiles == roots
+            && importedFiles == imported;
+    }
+
+    // The record in the file `path`, or null when there is none. A file that
+    // does not hold a record is none, as one that a computer that stopped did
+    // not finish: the project is prepared again and that writes the file.
+    static Nullable!ImageRecord read(in string path) {
+        import std.file: exists, readText;
+        import std.json: parseJSON;
+
+        if (!path.exists)
+            return typeof(return).init;
+        // The parser and the readers of its values have no other answer for
+        // a text that is not a record than an exception.
+        try {
+            const json = path.readText.parseJSON;
+            ImageRecord result;
+            foreach (i, ref field; result.tupleof) {
+                enum name = __traits(identifier, result.tupleof[i]);
+                field = valueOf!(typeof(field))(json[name]);
+            }
+            return Nullable!ImageRecord(result);
+        } catch (Exception)
+            return typeof(return).init;
+    }
+
+    private static T valueOf(T)(in JSONValue json) {
+        static if (is(T == string[string])) {
+            string[string] result;
+            foreach (key, value; json.object)
+                result[key] = value.str;
+            return result;
+        } else
+            return json.get!T;
+    }
+
+    void write(in string path) const {
+        JSONValue json;
+        foreach (i, ref field; this.tupleof)
+            json[__traits(identifier, this.tupleof[i])] = JSONValue(field);
+        replaceFile(path, json.toString);
+    }
+}
+
+
+private bool areUnchanged(in string[string] stamps) {
+    foreach (path, stamp; stamps)
+        if (fileStamp(path) != stamp)
+            return false;
+    return true;
 }
 
 
@@ -750,13 +792,10 @@ private string sourceDigest(in string source) @safe pure nothrow {
 }
 
 
-private imported!"std.json".JSONValue fileStamps(in string[] paths) {
-    import std.json: JSONValue;
+private string[string] fileStamps(in string[] paths) {
     import std.path: absolutePath;
 
-    // An empty set must remain an object so a reader can iterate its keys.
-    string[string] empty;
-    auto result = JSONValue(empty);
+    string[string] result;
     foreach (path; paths) {
         const absolute = path.absolutePath;
         result[absolute] = fileStamp(absolute);

@@ -1980,6 +1980,18 @@ package(snakebite) struct CodeWriter {
         return result;
     }
 
+    // What the code is. `completeInto` and the run with checks
+    // (`GuardedFunction`) have to agree on it.
+    package(snakebite) enum Kind {
+        // A function of the program. It can run often, so it gets the handlers
+        // of `chooseHandlers`, and it counts its events for the JIT.
+        function_,
+        // An expression that runs one time while the program compiles. To
+        // choose its handlers takes longer than that run, so it keeps the
+        // general ones. The JIT does not compile it, so it counts no events.
+        expression,
+    }
+
     // Completes a function that no other function copies and that has no
     // closure and no context, and makes it ready to run on `runner`. The rules
     // wrote each instruction with its final operands, so no pass moves or
@@ -1987,6 +1999,7 @@ package(snakebite) struct CodeWriter {
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
     // guards of the function, for a run while the program compiles.
     package(snakebite) Guard[] completeInto(
+        in Kind kind,
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
@@ -1999,7 +2012,8 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
-        code.chooseHandlers;
+        if (kind == Kind.function_)
+            code.chooseHandlers;
         guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
@@ -2024,13 +2038,21 @@ package(snakebite) struct CodeWriter {
         code.assertSites.data = arrays.assertSites.keep(code.assertSites);
         // `auto`: it gets its records.
         auto result = withFacts(shape, resultPlace);
-        recordLocalReferences(
-            result.instructions,
-            _targetWords,
-            _countingSites,
-        );
+        final switch (kind) with (Kind) {
+            case function_:
+                recordLocalReferences(
+                    result.instructions,
+                    _targetWords,
+                    _countingSites,
+                );
+                result.countingSites =
+                    arrays.countingSites.keep(_countingSites);
+                break;
+            case expression:
+                recordTargets(result.instructions, _targetWords);
+                break;
+        }
         result.targetWords = arrays.targetWords.keep(_targetWords);
-        result.countingSites = arrays.countingSites.keep(_countingSites);
         writeHostCodeDistances(result);
         *function_ = result;
         if (const reason = Program.complete(

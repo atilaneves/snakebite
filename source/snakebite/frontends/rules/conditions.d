@@ -22,7 +22,7 @@ import snakebite.frontends.rules.floating:
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
     Operands, operandsOf, unified, wordsOf;
-import snakebite.frontends.rules.pointers: asCondition;
+import snakebite.frontends.rules.pointers: makeCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf;
@@ -54,8 +54,11 @@ package struct Condition {
 // The value of the condition at `node` as an integer, whose place stays when
 // more code is written.
 package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
-    const value = anyOperand(reading, node);
-    return reading.settled(asCondition(reading, value, node));
+    // `auto`: it can get another value and another place.
+    auto value = anyOperand(reading, node);
+    makeCondition(reading, value, node);
+    reading.settle(value);
+    return value;
 }
 
 
@@ -100,7 +103,7 @@ package void checkWritten(Reading)(ref Reading reading, in NodeIndex node) {
 // Checks that D takes `value` as a condition.
 package void checkCondition(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in ConditionOf place = ConditionOf.other,
 ) {
     final switch (value.assignment) with (Assignment) {
@@ -537,14 +540,15 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const left = branchOnLeft(reading, node, end);
     // Reads the right operand, and converts it.
     Value rightValue() {
-        const read = expression(reading, rightNode);
+        // `auto`: it becomes a condition.
+        auto value = expression(reading, rightNode);
         // One that gives nothing makes the whole expression give nothing.
-        if (!reading.isInvalid && !read.isUsable)
+        if (!reading.isInvalid && !value.isUsable)
             reading.notImplemented(
                 rightNode,
                 "an operand of `&&` or `||` that has no value",
             );
-        const value = asCondition(reading, read, rightNode);
+        makeCondition(reading, value, rightNode);
         checkCondition(reading, value);
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
@@ -818,8 +822,8 @@ private Wanted wantedOfArm(in Wanted wanted) @safe @nogc nothrow pure {
 // Whether D sees `?:` with the arms `first` and `second` and the type `type` as
 // an assignment.
 package Assignment assignmentOf(
-    in Value first,
-    in Value second,
+    in ref Value first,
+    in ref Value second,
     in BasicType type,
 ) @safe @nogc nothrow pure {
     import std.algorithm.comparison: max;
@@ -830,8 +834,8 @@ package Assignment assignmentOf(
 
 // As above, when D always chooses the arm `chosen`.
 package Assignment assignmentOfChosen(
-    in Value chosen,
-    in Value other,
+    in ref Value chosen,
+    in ref Value other,
     in BasicType type,
 ) @safe @nogc nothrow pure {
     const result = assignmentOfArm(chosen, type);
@@ -843,7 +847,7 @@ package Assignment assignmentOfChosen(
 
 
 // A cast to another type hides the assignment.
-private Assignment assignmentOfArm(in Value arm, in BasicType type)
+private Assignment assignmentOfArm(in ref Value arm, in BasicType type)
     @safe @nogc nothrow pure
 {
     return arm.basic == type ? arm.assignment : Assignment.none;
@@ -872,7 +876,9 @@ private Value chosenArm(Reading)(
     const isReturned = wanted.taker == Wanted.Taker.caller;
     reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
     const chosenNode = takesFirst ? parts.first : parts.second;
-    const chosen = reading.settled(expression(reading, chosenNode));
+    // `auto`: it can get a place that stays.
+    auto chosen = expression(reading, chosenNode);
+    reading.settle(chosen);
     const setInChosen = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     Value other;
@@ -929,9 +935,9 @@ private Value chosenArm(Reading)(
 // The enum that D converts the `?:` with the value `result` to, when it always
 // chooses the arm `chosen`.
 private EnumTarget enumOfChosen(
-    in Value chosen,
-    in Value other,
-    in Value result,
+    in ref Value chosen,
+    in ref Value other,
+    in ref Value result,
 ) @safe @nogc nothrow pure {
     const folded = chosen.foldedType;
     if (folded == result.type)
@@ -951,16 +957,18 @@ private EnumTarget enumOfChosen(
 
 // The enum that D converts the arm `arm` of a `?:` of the type `type` to, when
 // `other` is the other arm.
-private EnumTarget enumOfArm(in Value arm, in Value other, in BasicType type)
-    @safe @nogc nothrow pure
-{
+private EnumTarget enumOfArm(
+    in ref Value arm,
+    in ref Value other,
+    in BasicType type,
+) @safe @nogc nothrow pure {
     return enumTargetOfOperand(arm, type, isArmKept(arm, other, type));
 }
 
 
 // Whether dmd leaves the arm `arm` of a `?:` of the type `type` as it is, when
 // `other` is the other arm. It promotes no arm when both have one basic type.
-private bool isArmKept(in Value arm, in Value other, in BasicType type)
+private bool isArmKept(in ref Value arm, in ref Value other, in BasicType type)
     @safe @nogc nothrow pure
 {
     if (arm.basic != type)
@@ -986,9 +994,9 @@ private Addressable addressableOfBoth(in Value first, in Value second)
 // which at least one is not an integer.
 private Value asChoice(Reading)(
     ref Reading reading,
-    in Value value,
-    in Value first,
-    in Value second,
+    auto ref in Value value,
+    auto ref in Value first,
+    auto ref in Value second,
     in NodeIndex node,
 ) {
     if (first.type != second.type)
@@ -1037,7 +1045,7 @@ private Value choiceOfTwoTypes(Reading)(
 
 
 // What D converts `arm` to when the `?:` has the type `type`.
-private Conversions armConversions(in Value arm, in BasicType type)
+private Conversions armConversions(in ref Value arm, in BasicType type)
     @safe @nogc nothrow pure
 {
     if (arm.basic == type)

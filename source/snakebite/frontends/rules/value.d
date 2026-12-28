@@ -12,33 +12,6 @@ import snakebite.frontends.syntax.representation:
 import std.bitmanip: bitfields;
 
 
-private struct TypeSet {
-    // A bit for each type of the rules for functions. The rules copy the sets
-    // of a value for each operand, so they are small.
-    private ushort _bits;
-
-    private bool has(in BasicType type) const @safe @nogc nothrow pure {
-        return (_bits & 1U << type) != 0;
-    }
-
-    private void add(in BasicType type) @safe @nogc nothrow pure
-    in (type.isIntegerOrVoid)
-    {
-        _bits |= cast(ushort) (1U << type);
-    }
-
-    // `&` gives the types that both sets have, and `|` the types that one of
-    // them has.
-    private TypeSet opBinary(string op)(in TypeSet other) const
-        @safe @nogc nothrow pure
-    if (op == "&" || op == "|")
-    {
-        const bits = mixin("_bits " ~ op ~ " other._bits");
-        return TypeSet(cast(ushort) bits);
-    }
-}
-
-
 // The types that D converts an expression to with no cast.
 package struct Targets {
     package enum Answer {
@@ -49,36 +22,49 @@ package struct Targets {
         undecided,
     }
 
-    private TypeSet _permitted;
-    // It can also have types that are permitted.
-    private TypeSet _undecided;
+    // Two sets with a bit for each type of the rules for functions: the types
+    // that are permitted, and above them the types that are not refused. The
+    // rules join the targets of a value for each operand, so one operation on
+    // one small number does it for both sets.
+    private uint _bits;
+
+    // The number of bits of one set.
+    private enum bitsOfSet = 16;
+    private enum uint permittedTypes = (1U << bitsOfSet) - 1;
 
     package Answer answerFor(in BasicType type) const
         @safe @nogc nothrow pure
     {
-        if (_permitted.has(type))
+        // A type that is no integer type has no bit in either set, also when its
+        // number is more than the number of the bits.
+        const permitted = _bits & permittedTypes;
+        const possible = _bits >> bitsOfSet;
+        if (permitted >> type & 1)
             return Answer.permitted;
-        return _undecided.has(type) ? Answer.undecided : Answer.refused;
+        return possible >> type & 1 ? Answer.undecided : Answer.refused;
     }
 
     package void add(in BasicType type, in Answer answer)
         @safe @nogc nothrow pure
+    in (type.isIntegerOrVoid)
     {
+        const permittedBit = 1U << type;
+        const possibleBit = permittedBit << bitsOfSet;
         final switch (answer) with (Answer) {
             case refused:
                 break;
             case permitted:
-                _permitted.add(type);
+                _bits |= permittedBit | possibleBit;
                 break;
             case undecided:
-                _undecided.add(type);
+                _bits |= possibleBit;
                 break;
         }
     }
 
     // The same types, but none of them is certain.
     package Targets doubted() const @safe @nogc nothrow pure {
-        return Targets(TypeSet.init, _permitted | _undecided);
+        return Targets(_bits & ~permittedTypes);
     }
 
     // The targets of both, or of one of them.
@@ -86,12 +72,7 @@ package struct Targets {
         @safe @nogc nothrow pure
     if (op == "&" || op == "|")
     {
-        const permitted = mixin("_permitted " ~ op ~ " other._permitted");
-        const possible = mixin(
-            "(_permitted | _undecided) " ~ op
-                ~ " (other._permitted | other._undecided)",
-        );
-        return Targets(permitted, possible);
+        return Targets(mixin("_bits " ~ op ~ " other._bits"));
     }
 }
 
@@ -502,7 +483,9 @@ package(snakebite.frontends) struct Value {
     private Truth _truth;
 
     // The rules copy a value often, and a copy of this size is a few
-    // instructions and no call.
+    // instructions and no call. An `in` parameter is such a copy too, so the
+    // rules that run for most operands take a value with `in ref`, or with
+    // `auto ref in` when they also get a new one.
     private enum maxSize = 64;
     static assert(Value.sizeof <= maxSize);
 
