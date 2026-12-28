@@ -21,7 +21,7 @@ public void writeBuildFile(
     import std.datetime: Clock;
 
     auto description = dubDescribeProject(directory);
-    const sources = dubSources(directory, description);
+    const sources = dubSources(directory, description, resolvesLibraries: true);
     const files = buildFiles(directory, build);
     const compiles = compilesOf(files, directory, build, sources);
     const text = buildFileText(

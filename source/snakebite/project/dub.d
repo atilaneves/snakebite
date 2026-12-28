@@ -86,7 +86,11 @@ public struct SourceSet {
 public SourceSet dubSources(
     in string directory, in string[] versions = null,
 ) {
-    return dubSources(directory, dubDescribeProject(directory, versions));
+    return dubSources(
+        directory,
+        dubDescribeProject(directory, versions),
+        resolvesLibraries: true,
+    );
 }
 
 
@@ -587,6 +591,7 @@ private string fileFingerprint(in string[] files) {
 public SourceSet dubSources(
     in string directory,
     imported!"snakebite.project.dubcache".DubDescription description,
+    in bool resolvesLibraries = false,
 ) {
     import snakebite.frontend.compiler: FrontendFlags;
     import std.algorithm.iteration: filter, map;
@@ -682,13 +687,15 @@ public SourceSet dubSources(
 
     import snakebite.frontend.checks: expandedCompilerArguments;
 
-    // As `dub.compilers` does for the link of an executable: `resolveLibs` asks
-    // pkg-config for the flags of each library in `libs`, and does nothing for
-    // a target that is a library.
-    settings.targetType = TargetType.executable;
-    // It asks only if the platform is Windows.
-    const BuildPlatform platform;
-    settings.resolveLibs(platform);
+    if (resolvesLibraries) {
+        // DUB uses pkg-config for an executable. Its resolver sorts the array
+        // of library names in place, so keep the description's order.
+        settings.targetType = TargetType.executable;
+        settings.libs = settings.libs.dup;
+        // The resolver reads the platform only for a library target.
+        const BuildPlatform platform;
+        settings.resolveLibs(platform);
+    }
     const flags = settings.lflags.filter!(flag => flag.length > 0).array
         ~ settings.libs.map!(library => "-l" ~ library).array;
     // The dynamic loader reads `$ORIGIN` as the directory of the file that
