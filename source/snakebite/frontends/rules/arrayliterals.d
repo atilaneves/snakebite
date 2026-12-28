@@ -16,7 +16,7 @@ import snakebite.frontends.rules.arrayconstants: arrayMeaning, arrayMeaningAs;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.reading: Wanted;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isArray, Type, TypeTable;
 import snakebite.frontends.rules.value: Access, Owner, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node;
@@ -30,7 +30,7 @@ package Nullable!Value literalOf(Reading)(
     in NodeIndex node,
     in Type type,
 ) {
-    if (!isArray(*reading.elaboration, type))
+    if (!reading.elaboration.kindOf(type).isArray)
         return Nullable!Value.init;
     if (isForCompile(reading))
         return knownLiteral!arrayMeaningAs(reading, node, type).nullable;
@@ -42,7 +42,7 @@ package Nullable!Value literalOf(Reading)(
     auto literal = typedLiteral(reading, node, choice, level, type, wanted);
     if (reading.isInvalid && canBeEach(reading, node, type))
         reading.notImplemented(node, "an array literal for each element");
-    return literal._value.nullable;
+    return literal.value.nullable;
 }
 
 
@@ -75,12 +75,7 @@ package Value literalValue(Reading)(ref Reading reading, in NodeIndex node) {
 // Whether the program needs the expression that the rules read to compile, and
 // no function has it.
 private bool isForCompile(Reading)(ref Reading reading) {
-    if (reading.elaboration.isInTypeof)
-        return false;
-    static if (Reading.hasCode)
-        return reading.function_.isNone;
-    else
-        return true;
+    return !reading.elaboration.isInTypeof && !reading.isOfBody;
 }
 
 
@@ -92,13 +87,22 @@ private Value knownLiteral(alias rule, Reading, Arguments...)(
     in Arguments arguments,
 ) {
     import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.images: hasOwnForm;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const meaning = rule(*elaboration, reading.source, node, arguments);
-    return meaning.isValid
-        ? knownValue(*elaboration, reading.source, meaning, node)
-        : reading.invalid;
+    if (!meaning.isValid)
+        return reading.invalid;
+    const value = knownValue(*elaboration, reading.source, meaning, node);
+    // The text has the image of each element, and not what a program has.
+    if (Reading.hasCode && value.isText && hasOwnForm(
+        *elaboration,
+        reading.source,
+        elaboration.nextOf(value.type),
+    ))
+        reading.notImplemented(node, "an array constant that a program uses");
+    return value;
 }
 
 
@@ -112,16 +116,31 @@ package Value literalAsOneOf(Reading)(
 )
 in (candidates.length <= maxCandidates)
 {
-    if (isForCompile(reading))
-        return knownAsOneOf(reading, node, candidates);
+    return literalAndType(reading, node, candidates).value;
+}
+
+
+// As above, with the type that the elements alone give the literal.
+package Literal literalAndType(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type[] candidates,
+)
+in (candidates.length <= maxCandidates)
+{
+    if (isForCompile(reading)) {
+        const value = knownAsOneOf(reading, node, candidates);
+        return reading.isInvalid
+            ? Literal.init
+            : Literal(value, knownLiteral!arrayMeaning(reading, node).type);
+    }
     // `auto`: the elements choose the type.
     auto choice = choiceFor(reading, node, candidates);
     const level = 0;
     if (choice._type.isNull)
-        return outerLiteral(reading, node, choice, level)._value;
+        return outerLiteral(reading, node, choice, level);
     const type = choice._type.get;
-    return typedLiteral(reading, node, choice, level, type, Wanted.init)
-        ._value;
+    return typedLiteral(reading, node, choice, level, type, Wanted.init);
 }
 
 
@@ -136,7 +155,7 @@ private Value knownAsOneOf(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (candidate; candidates) {
-        if (!isArray(*elaboration, candidate))
+        if (!elaboration.kindOf(candidate).isArray)
             continue;
         const meaning =
             arrayMeaningAs(*elaboration, reading.source, node, candidate);
@@ -148,20 +167,10 @@ private Value knownAsOneOf(Reading)(
 
 
 // An array literal that the rules read.
-private struct Literal {
-    private Value _value;
+package struct Literal {
+    package Value value;
     // The type that the elements give it, whatever its use needs.
-    private Type _own;
-}
-
-
-private bool isArray(Lookup)(
-    ref const Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    const kind = elaboration.kindOf(type);
-    return kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.staticArray;
+    package Type own;
 }
 
 
@@ -452,8 +461,8 @@ private Literal innermostLiteral(Reading)(
             Nullable!Literal(Literal(value, own)),
         );
     return Literal(
-        implicitlyConverted(reading, literal._value, type, node),
-        literal._own,
+        implicitlyConverted(reading, literal.value, type, node),
+        literal.own,
     );
 }
 
@@ -636,16 +645,16 @@ private Literal writeElements(Reading)(
                 );
             else {
                 reading.wanted = wanted;
-                part._value =
+                part.value =
                     reading.readFolded(child, () => anyOperand(reading, child));
-                part._own = part._value.type;
+                part.own = part.value.type;
             }
         }
         if (reading.isInvalid)
             return Literal.init;
-        if (part._value.isNumber && !hasEmpty && common.isNull) {
+        if (part.value.isNumber && !hasEmpty && common.isNull) {
             scope truncated = elaboration.heldNumbers.truncatedAtEnd;
-            const held = holdNumbers(reading, node, child, part._value);
+            const held = holdNumbers(reading, node, child, part.value);
             // The literal beside this one gave the type.
             if (choice._isOwn && held._common != element)
                 stopAtTwoTypes(reading, child);
@@ -656,12 +665,12 @@ private Literal writeElements(Reading)(
         // `[]` takes the type of the other elements.
         hasEmpty = hasEmpty || isEmpty;
         if (!isEmpty) {
-            if (part._value.isNumber
-                    || (!common.isNull && common.get != part._own))
+            if (part.value.isNumber
+                    || (!common.isNull && common.get != part.own))
                 stopAtTwoTypes(reading, child);
-            common = part._own;
+            common = part.own;
         }
-        const value = implicitlyConverted(reading, part._value, element, child);
+        const value = implicitlyConverted(reading, part.value, element, child);
         if (reading.isInvalid)
             return Literal.init;
         constructPart(reading, value, place, child);
@@ -724,7 +733,7 @@ private Literal innerLiteral(Reading)(
     in Type element,
     in Wanted wanted,
 ) {
-    if (isArray(*reading.elaboration, element))
+    if (reading.elaboration.kindOf(element).isArray)
         return typedLiteral(reading, node, choice, level, element, wanted);
     const own = literalValue(reading, node);
     return Literal(own, own.type);

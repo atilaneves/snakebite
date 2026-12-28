@@ -63,6 +63,8 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
+        // A runtime slice whose conversion uses its type, as for a variable.
+        runtimeSlice,
         // Something that only has members with names: an instance of a
         // template that has no member with its own name.
         container,
@@ -204,6 +206,12 @@ package(snakebite.frontends) struct Meaning {
         return Meaning(Kind.runtime, withFlag(type.number, hasAddress));
     }
 
+    package static Meaning ofRuntimeSlice(in Type type, in bool hasAddress)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(Kind.runtimeSlice, withFlag(type.number, hasAddress));
+    }
+
     package bool isFunction() const @safe @nogc nothrow pure {
         return kind == Kind.function_;
     }
@@ -213,7 +221,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package bool isRuntime() const @safe @nogc nothrow pure {
-        return kind == Kind.runtime;
+        return kind == Kind.runtime || kind == Kind.runtimeSlice;
     }
 
     package this(in InstanceIndex instance) @safe @nogc nothrow pure {
@@ -370,6 +378,9 @@ package struct Meanings {
     // For the place of each text, up to the last one with `true`: see
     // `canKeepType`.
     private bool[] _isKept;
+    // Whether a constant with the text at an index can be an array literal of
+    // characters: see `canBeLiteral`.
+    private bool[] _isLiteral;
     private Table!RealBits _reals;
 
     // Such an object would not have the two values of `bool`.
@@ -471,22 +482,38 @@ package struct Meanings {
         const both = ofText(textAt(left) ~ textAt(right));
         if (canKeepType(left) || canKeepType(right))
             addKept(both);
+        if (canBeLiteral(left) || canBeLiteral(right))
+            addLiteral(both);
         return both;
     }
 
     // A constant that keeps its type (`keptTypeBit`) and has the text at
-    // `index` is the argument of a template.
+    // `index` is the argument of a template, or it is a `~` that D folds only
+    // after a conversion of it, or a run while the program compiles gave it.
     package void addKept(in TextIndex index) {
         if (_isKept.length <= index.value)
             _isKept.length = index.value + 1;
         _isKept[index.value] = true;
     }
 
-    // Whether an argument of a template with the text at `index` can be a
-    // constant that keeps its type. Equal arguments have one instance, so it
-    // can also be another.
+    // Whether a constant with the text at `index` can be one for `addKept`.
+    // Equal texts have one index, so it can also be another.
     package bool canKeepType(in TextIndex index) const @nogc {
         return index.value < _isKept.length && _isKept[index.value];
+    }
+
+    // An array literal has the characters of the text at `index`.
+    package void addLiteral(in TextIndex index) {
+        if (_isLiteral.length <= index.value)
+            _isLiteral.length = index.value + 1;
+        _isLiteral[index.value] = true;
+    }
+
+    // Whether a constant with the text at `index` can be an array literal of
+    // characters, which is no string for dmd. Equal texts have one index, so
+    // the constant can also be a string.
+    package bool canBeLiteral(in TextIndex index) const @nogc {
+        return index.value < _isLiteral.length && _isLiteral[index.value];
     }
 
     // The sequence of `items`, none of which is a sequence.

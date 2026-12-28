@@ -264,15 +264,18 @@ private struct Compilation {
         return Address(Target.Kind.callbackEntry, callbacks.entryOf(code));
     }
 
+    // The parameters of `function_` as a call finds them. That of an object is
+    // no part of it.
     package(snakebite.frontends) auto signatureOf(
         ref Elaboration!Compilation elaboration,
         in Scope scope_,
-        in DeclaredFunction function_,
+        in ref DeclaredFunction function_,
     ) {
         import snakebite.frontends.rules.nativecalls: shapeOf;
 
         _shapes.truncate(0);
-        foreach (parameter; elaboration.parametersOf(function_))
+        const parameters = elaboration.parametersOf(function_);
+        foreach (parameter; parameters[function_.hasObject .. $])
             _shapes.put(shapeOf(elaboration, scope_, parameter));
         return _program.signatureOf(_shapes.items);
     }
@@ -283,15 +286,41 @@ private struct Compilation {
         ref DeclaredFunction function_,
         ref CodeWriter writer,
     ) {
+        const guards =
+            completeInto(elaboration, function_, writer, function_.code);
+        if (guards.length != 0)
+            _guards[function_.code] = guards;
+        putBack(writer);
+    }
+
+    // Gives `code` the code of `writer`, which is that of `function_`. Returns
+    // its guards. The other use of it is rare, and must not make this one a
+    // call.
+    pragma(inline, true)
+    private const(Guard)[] completeInto(
+        ref Elaboration!Compilation elaboration,
+        in ref DeclaredFunction function_,
+        ref CodeWriter writer,
+        Function* code,
+    ) {
         import snakebite.frontends.rules.layouts: factsOf;
         import snakebite.frontends.rules.types: factsOfBasic = factsOf;
         import snakebite.frontends.syntax.representation: BasicType;
 
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
-        layout.parameters = _hostArguments.take(function_.numParameters);
         const scope_ = elaboration.scopeOf(function_.instance);
-        foreach (i, parameter; elaboration.parametersOf(function_))
+        const parameters = elaboration.parametersOf(function_);
+        if (function_.hasObject) {
+            layout.hasHiddenThis = true;
+            layout.hiddenThis = HostCallLayout.Argument.of(
+                parameters[0].offset,
+                TypeFacts.pointer,
+            );
+        }
+        layout.parameters = _hostArguments
+            .take(function_.numParameters - function_.hasObject);
+        foreach (i, parameter; parameters[function_.hasObject .. $])
             layout.parameters[i] = HostCallLayout.Argument.of(
                 parameter.offset,
                 factsOf(elaboration, scope_, parameter),
@@ -302,18 +331,15 @@ private struct Compilation {
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, scope_, type));
-        const guards = writer.completeInto(
+        return writer.completeInto(
             CodeWriter.Kind.function_,
-            function_.code,
+            code,
             returnFacts,
             signatureOf(elaboration, scope_, function_),
             layout,
             *_runner,
             _functionArrays,
         );
-        if (guards.length != 0)
-            _guards[function_.code] = guards;
-        putBack(writer);
     }
 
     package(snakebite.frontends) void putBack(ref CodeWriter writer) {
@@ -327,6 +353,8 @@ private struct Compilation {
         ref Elaboration!Compilation elaboration,
         in FunctionIndex index,
     ) {
+        import snakebite.frontends.rules.closures: openCodeOf;
+
         while (_guardedFunctions.length <= index.value)
             _guardedFunctions.put(null);
         // `auto`: the run changes it.
@@ -334,14 +362,25 @@ private struct Compilation {
         if (known !is null)
             return known;
         const function_ = elaboration.functionAt(index);
+        // Not `auto`: another function can have the code.
+        const(Function)* code = function_.code;
+        // Not `const`: as above.
+        const(Guard)[] guards = _guards.get(function_.code, null);
+        if (auto open = openCodeOf(elaboration, index)) {
+            // `auto`: it gets the code.
+            auto early = new Function;
+            auto writer = open.copy;
+            guards = completeInto(elaboration, function_, writer, early);
+            code = early;
+        }
         const facts = factsForRun(
             elaboration,
             index,
-            _guards.get(function_.code, null),
+            guards,
             function_.returnsPlace ? Type.init : function_.returnType,
         );
         // `auto`: as above.
-        auto made = GuardedFunction.copyOf(function_.code, facts, &_host);
+        auto made = GuardedFunction.copyOf(code, facts, &_host);
         _guardedFunctions[index] = made;
         return made;
     }
@@ -493,7 +532,7 @@ private struct Compilation {
     // can change, and the program keeps the name.
     private string nameOf(
         ref Elaboration!Compilation elaboration,
-        in DeclaredFunction function_,
+        in ref DeclaredFunction function_,
     ) {
         import std.exception: assumeUnique;
 
@@ -791,9 +830,14 @@ private struct Compilation {
                     /*position*/ 0,
                     "this parameter of `main`",
                 );
-        if (function_.numParameters > 1 || function_.returnsPlace
+        if (function_.numParameters > 1
                 || (!isVoid && !type.isAny(BasicType.int_)))
             return Validity.invalid;
+        // dmd accepts it, and the status of the program is a part of the
+        // address.
+        if (function_.returnsPlace)
+            modules.syntaxOf(root)
+                .notImplementedAt(/*position*/ 0, "a `main` that returns `ref`");
         if (function_.isCompiled)
             modules.syntaxOf(root)
                 .notImplementedAt(/*position*/ 0, "a `main` with no body");

@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.concatenations: concatenated;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
     anyOperand, castInPlace, castRange, castTo, lastNumber, valueOperand;
@@ -19,8 +20,36 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Node, OperandParts, Operator;
+    BasicType, LeftChain, Node, OperandParts, Operator;
 import std.typecons: nullable, Nullable;
+
+
+// The text that D passes to the template of an overloaded operator.
+package string spelling(in Operator operator) @safe @nogc nothrow pure {
+    final switch (operator) with (Operator) {
+        case none: return "=";
+        case add, plus: return "+";
+        case subtract, negate: return "-";
+        case multiply: return "*";
+        case divide: return "/";
+        case modulo: return "%";
+        case bitAnd: return "&";
+        case bitOr: return "|";
+        case bitXor: return "^";
+        case shiftLeft: return "<<";
+        case shiftRight: return ">>";
+        case unsignedShiftRight: return ">>>";
+        case lessThan: return "<";
+        case lessOrEqual: return "<=";
+        case greaterThan: return ">";
+        case greaterOrEqual: return ">=";
+        case equal: return "==";
+        case notEqual: return "!=";
+        case identical: return "is";
+        case notIdentical: return "!is";
+        case concatenate, complement: return "~";
+    }
+}
 
 
 // The two operands of an operator.
@@ -82,8 +111,7 @@ private Value operandOf(Reading)(
     in NodeIndex node,
 ) {
     const refusesTypes = operator == Operator.equal
-        || operator == Operator.notEqual || operator.isShift
-        || operator == Operator.concatenate;
+        || operator == Operator.notEqual || operator.isShift;
     // Two results, and no `?:`, which makes one more copy of the value.
     if (refusesTypes)
         return valueOperand(reading, node);
@@ -225,15 +253,58 @@ private void convert(Reading)(
 package Value binaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: a loop goes over it.
     auto chain = reading.leftChain(node);
-    // `auto`: each operator is the left operand of the next one.
-    auto operands = operandsOf(reading, chain.front);
+    return isConcatenation(reading, chain.front)
+        ? valueFromConcatenation(reading, chain, Nullable!Value.init)
+        : valueOfChain(reading, chain, operandsOf(reading, chain.front));
+}
+
+
+// The value of the operators of `chain`. The first one is no `~` and has the
+// operands `operands`.
+pragma(inline, true)
+private Value valueOfChain(Reading)(
+    ref Reading reading,
+    ref LeftChain chain,
+    Operands operands,
+) {
     while (true) {
         operands.left = resultOfAll(reading, chain.front, operands);
         chain.popFront;
         if (reading.isInvalid || chain.empty)
             return operands.left;
+        if (isConcatenation(reading, chain.front))
+            return valueFromConcatenation(
+                reading,
+                chain,
+                Nullable!Value(operands.left),
+            );
         readRight(reading, operands, chain.front);
     }
+}
+
+
+// As above, where the first operator is a `~`. `left` is as for `concatenated`.
+// Few chains have one.
+pragma(inline, false)
+private Value valueFromConcatenation(Reading)(
+    ref Reading reading,
+    ref LeftChain chain,
+    in Nullable!Value left,
+) {
+    Operands operands;
+    operands.left = concatenated(reading, chain, left);
+    if (reading.isInvalid || chain.empty)
+        return operands.left;
+    readRight(reading, operands, chain.front);
+    return valueOfChain(reading, chain, operands);
+}
+
+
+private bool isConcatenation(Reading)(
+    ref const Reading reading,
+    in NodeIndex node,
+) {
+    return reading.node(node).operator == Operator.concatenate;
 }
 
 
@@ -344,11 +415,8 @@ package Value resultOf(Reading)(
                 operator,
                 unified(reading, operands, BoolOperands.kept),
             );
-        case Family.concatenation:
-            // Neither operand of a function is an array.
-            return reading.invalid;
-        case other:
-            internalFailure("this operator does not have two operands");
+        case Family.concatenation, other:
+            internalFailure("this operator has rules of its own");
     }
 }
 
@@ -421,27 +489,16 @@ private Value resultOfOthers(Reading)(
             return pointerArithmetic(reading, node, operands);
         case Family.comparison: {
             const words = wordsOf(reading, node, operands);
+            if (reading.isInvalid)
+                return Value.init;
             return words.isNull
                 ? comparisonOfOthers(reading, node, operands)
                 : .comparison(reading, operator, words.get);
         }
-        case Family.concatenation:
-            if (operands.left.isText && operands.right.isText
-                    && operands.left.type == operands.right.type) {
-                const text = Value.ofText(
-                    reading.elaboration
-                        .joined(operands.left.text, operands.right.text),
-                    operands.left.type,
-                );
-                return operands.left.keepsType || operands.right.keepsType
-                    ? text.withKeptType
-                    : text;
-            }
-            reading.notImplemented(node, "a `~` of arrays");
         case Family.bitwise, Family.shift:
             reading.notImplemented(node, operatorOnOther);
-        case other:
-            internalFailure("this operator does not have two operands");
+        case Family.concatenation, other:
+            internalFailure("this operator has rules of its own");
             return Value.init;
     }
 }
@@ -461,7 +518,7 @@ private bool hasEnum(Reading)(ref Reading reading, in Operands operands) {
 
 
 // The addresses that `operands` are, as integers, for the comparison at `node`,
-// or null when they are no pointers.
+// or null when they are no addresses or when D refuses the comparison.
 package Nullable!Operands wordsOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -469,26 +526,45 @@ package Nullable!Operands wordsOf(Reading)(
 ) {
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.pointers:
-        asWord, canPointToText, isPointerOrNull;
+        asWord, canPointToText, isAddress, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (!isPointerOrNull(reading, operands.left)
-            || !isPointerOrNull(reading, operands.right))
-        return Nullable!Operands.init;
+    const operator = reading.node(node).operator;
+    const arePointers = isPointerOrNull(reading, operands.left)
+        && isPointerOrNull(reading, operands.right);
+    if (!arePointers) {
+        const areAddresses = isAddress(reading, operands.left)
+            && isAddress(reading, operands.right);
+        if (!areAddresses)
+            return Nullable!Operands.init;
+        const areEqual = operator == Operator.equal
+            || operator == Operator.notEqual;
+        const hasNull = operands.left.type.isAny(BasicType.null_)
+            || operands.right.type.isAny(BasicType.null_);
+        // Such a comparison of two objects calls a function of theirs.
+        if (!operator.isIdentity) {
+            if (areEqual && hasNull)
+                reading.invalid;
+            else
+                reading.notImplemented(node, "a comparison of two objects");
+            return Nullable!Operands.init;
+        }
+    }
     const left = operands.left.type;
     const right = operands.right.type;
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
+    if (!arePointers)
+        return objectWords(reading, node, operands).nullable;
     if (!operands.left.isConstant && !operands.right.isConstant)
         reading.addComparison(
             node,
             canPointToText(*elaboration, left)
                 || canPointToText(*elaboration, right),
         );
-    const operator = reading.node(node).operator;
     // Two addresses have an order at compile time only in one array.
     if (operator.isOrder)
         stopNext(reading, node, StoppedOperation.pointerOrder);
@@ -508,6 +584,36 @@ package Nullable!Operands wordsOf(Reading)(
     const second = reading.settled(operands.right);
     guardPointers(reading, first, second);
     return Operands(first.asWord, second.asWord).nullable;
+}
+
+
+// As `wordsOf`, for two operands of which one is an object. D converts the one
+// of a derived class to the class of the other one.
+private Operands objectWords(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
+    import snakebite.frontends.rules.downcasts: asObjectOf;
+    import snakebite.frontends.rules.pointers: asWord;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    Value wordOf(in Value value, in Type other) {
+        const isOfDerived = elaboration.kindOf(value.type).isClassOrInterface
+            && elaboration.kindOf(other).isClassOrInterface
+            && isSameOrBase(*elaboration, other, value.type);
+        const object = isOfDerived
+            ? asObjectOf(reading, value, other, node)
+            : value;
+        return reading.settled(object).asWord;
+    }
+    return Operands(
+        wordOf(operands.left, operands.right.type),
+        wordOf(operands.right, operands.left.type),
+    );
 }
 
 

@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart;
+    Condition, decidingValueOf, joined, logicalStart,
+    stopAtAssignmentOfTwoTypes;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -107,8 +108,12 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.invalid;
                 return Discarded.init;
             }
+            const start = reading.mark;
             const operand = discarded(reading, parts.operand);
             if (type.get.isAny(BasicType.void_)) {
+                // With no code, a null pointer does not end the program.
+                if (!reading.isInvalid && !reading.assignsOrCallsSince(start))
+                    reading.discardSince(start);
                 stopAtTemplate(reading, parts.operand);
                 return Discarded(Value.init, Use.accepted);
             }
@@ -126,12 +131,14 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const type = operand.value.basic.promoted;
             return discardedCast(reading, operand, type);
         }
+        case index, slice:
+            return discardedBracket(reading, node);
         case integer, boolean, binary, not:
         case null_, floating_, string_, dollar, functionLiteral, missing,
-                addressOf, dereference, index, slice, arrayLiteral, is_, traits,
-                typeid_, fileName, lineNumber, namedArgument, basicType,
-                obsoleteType, qualified, pointer, functionType, parameterType,
-                typeof_, vector:
+                addressOf, dereference, arrayLiteral, is_, traits,
+                namedArgument, basicType, obsoleteType, qualified, pointer,
+                functionType, parameterType, typeof_, vector, super_, typeid_,
+                fileName, lineNumber:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
@@ -139,13 +146,32 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin, scopeGuard, tryFinally:
+                successor, aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message,
+                expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// When `a` is a sequence of parameters, `a[b]` is a variable that dmd made.
+private Discarded discardedBracket(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.lifetimes: kept;
+
+    const start = reading.mark;
+    const value = expression(reading, node);
+    if (value.unused == Unused.ofCall)
+        return discardedCallResult(reading, node, value, start);
+    const isVariable = value.unused == Unused.ofTemporary;
+    reading.drop(kept(reading, value, node));
+    const use = isVariable ? Use.accepted : Use.useless;
+    return Discarded(value.withNoUse, use);
 }
 
 
@@ -155,10 +181,22 @@ private Discarded discardedValue(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.lifetimes: isDestroyed, kept;
-
     const start = reading.mark;
     const value = expression(reading, node);
+    return discardedCallResult(reading, node, value, start);
+}
+
+
+// What D permits when nothing uses `value`, which is or can be from a call.
+private Discarded discardedCallResult(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Reading.Mark start,
+) {
+    import snakebite.frontends.rules.attributes: checkAttributesOfType;
+    import snakebite.frontends.rules.lifetimes: isDestroyed, kept;
+
     if (reading.isInvalid)
         return Discarded.init;
     const unused = value.withNoUse;
@@ -166,6 +204,13 @@ private Discarded discardedValue(Reading)(
     // dmd gives a new value with a destructor a variable, and that has an
     // effect.
     const isVariable = isNew && isDestroyed(reading, value.type);
+    // Such as `@mustuse`.
+    checkAttributesOfType(
+        *reading.elaboration,
+        reading.source,
+        node,
+        value.type,
+    );
     reading.drop(kept(reading, value, node));
     if (isVariable)
         return Discarded(unused, Use.effect);
@@ -179,7 +224,7 @@ private Discarded discardedValue(Reading)(
             return Discarded(unused, Use.accepted);
         case ofComma:
             return Discarded(unused, Use.acceptedInCast);
-        case refused:
+        case refused, ofCall:
             break;
     }
     if (isPart || value.isLiteral)
@@ -265,7 +310,7 @@ private Discarded discardedLogical(Reading)(
     else
         right = discarded(reading, rightNode);
     joinRight(reading, before, isRead);
-    checkCondition(reading, right.value);
+    checkCondition(reading, right.value, rightNode);
     if (reading.isInvalid)
         return Discarded.init;
     const use = right.use == Use.useless ? Use.useless : Use.accepted;
@@ -339,6 +384,7 @@ private Discarded discardedConditional(Reading)(
             node,
             "a `?:` with an arm that is not an integer",
         );
+    stopAtAssignmentOfTwoTypes(reading, first.value, second.value, node);
     const firstType = first.value.basic;
     const secondType = second.value.basic;
     // D casts both arms to `void` when one of them is.

@@ -505,9 +505,8 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
         "-lowmem", "-O", "-unittest", "-v", "-vcolumns", "-verrors=0", "-w",
         "-wi",
     ];
-    // The options for rules of D that are on already or that this frontend
-    // stops at whatever the options are: it has no bit fields, no `throw`, no
-    // contracts, and no `alias this`.
+    // The options for rules of D that are on already or for constructs that
+    // this frontend stops at when the option changes their meaning.
     enum withKnownRules = [
         "-preview=bitfields", "-preview=dip1008", "-preview=dip25",
         "-preview=dtorfields", "-preview=fixAliasThis",

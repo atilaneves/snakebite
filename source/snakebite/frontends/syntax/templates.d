@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     AggregateParts, FunctionAttributes, Node, ParameterUse, Qualifiers, SlotUse,
-    Template, TemplateName;
+    Template, aggregateAs, TemplateName, TypeKeyword;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
@@ -36,8 +36,15 @@ package(snakebite.frontends) Validity parseTemplateBody(
         literalBody(parser);
     else {
         parser.startBlock(record.block);
-        const body_ = parser.open(Node.Kind.compound);
-        if (record.isFunction)
+        const hasPreconditions =
+            record.isFunction && parser.token == Keyword.in_;
+        const node = hasPreconditions
+            ? Node.ofBodyWithPreconditions
+            : Node.ofKind(Node.Kind.compound);
+        const body_ = parser.open(node);
+        if (hasPreconditions)
+            parser.readFunctionWithPreconditions;
+        else if (record.isFunction)
             parser.statementsUntilClose;
         else if (record.isAggregate)
             aggregateOfTemplate(parser, record);
@@ -46,6 +53,8 @@ package(snakebite.frontends) Validity parseTemplateBody(
         parser.close(body_);
         if (!record.isFunction)
             bindInBlock(parser, body_);
+        else if (record.form == Template.Form.functionTemplate)
+            delayLocalNames(parser, template_, body_);
     }
 
     finish(parser);
@@ -56,6 +65,28 @@ package(snakebite.frontends) Validity parseTemplateBody(
         );
     parser.moveIntoTemplate(TemplateIndex.init, /*start*/ 0);
     return parser.validity;
+}
+
+
+// A local template can see names that its declaration block gains before
+// instantiation. Keep these uses open until the rules have the instance.
+private void delayLocalNames(
+    ref Parser parser,
+    in TemplateIndex index,
+    in NodeIndex body_,
+) @safe {
+    if (parser.isInvalid)
+        return;
+    if (parser.syntax.localFunctionTemplate(index).isNull)
+        return;
+    bool hasLaterName(ref Parser parser, in Node node) @safe {
+        return parser.syntax.hasLaterLocalName(
+            index,
+            parser.identifierOf(node.name),
+        );
+    }
+
+    delayNames!hasLaterName(parser, body_, parser.nextNode, /*depth*/ 0);
 }
 
 
@@ -107,9 +138,18 @@ private void bindLaterNames(
             || node.kind == Node.Kind.aggregate
             || node.kind == Node.Kind.enumType;
         if (isInner) {
+            const inside = insideScope(parser, index);
+            // The bases of a class are not in the scope of its members.
             bindLaterNames(
                 parser,
                 parser.firstChild(index),
+                inside,
+                depth,
+                canRepeat,
+            );
+            bindLaterNames(
+                parser,
+                inside,
                 node.end,
                 depth + isScope(parser, index),
                 /*canRepeat*/ true,
@@ -134,6 +174,15 @@ private bool isScope(ref Parser parser, in NodeIndex index) @safe {
 }
 
 
+// The first node of the declaration at `index` that is in the scope of what it
+// declares.
+private NodeIndex insideScope(ref Parser parser, in NodeIndex index) @safe {
+    return parser.node(index).kind == Node.Kind.aggregate
+        ? parser.parts!AggregateParts(index).record
+        : parser.firstChild(index);
+}
+
+
 // The use at `node` of a name in the block that the text is in, or in one of
 // the `depth` templates inside it, at the end of the block. `canRepeat` says if
 // the rules can read the use again after they gave it a meaning, as a default
@@ -154,15 +203,16 @@ private Node boundUse(
     const slot = parser.ownSlotOf(identifier);
     if (slot.isNone)
         return use;
-    if (use.kind == Node.Kind.name && !canRepeat)
-        return useOf(SlotUse(depth, slot), use.name);
     // D may not have the declaration in a `static if` yet when it reads the
     // use, and only the rules know.
     const name = parser.templateNameOf(identifier).get;
+    const isAfter = name.isDeclaredAfter(parser.syntax.positionOf(node));
+    // The rules know the fields before they read anything else.
+    const canBeField = name.isAhead && isAfter;
+    if (use.kind == Node.Kind.name && !canRepeat && !canBeField)
+        return useOf(SlotUse(depth, slot), use.name);
     const isAhead = name.kind == TemplateName.Kind.conditional
-        && !parser.templatePosition.isFunction
-        && (name.isAhead
-            || name.isDeclaredAfter(parser.syntax.positionOf(node)));
+        && !parser.templatePosition.isFunction && (name.isAhead || isAfter);
     return isAhead
         ? Node.ofLateName(use.name)
         : useOf(SlotUse(depth, slot), use.name);
@@ -183,7 +233,7 @@ private Node useOf(in SlotUse use, in NameIndex name)
 // Makes each name from `index` to `end` one that the rules look for later when
 // the template that the text is in, whose block has a mixin, does not declare
 // it itself. `depth` is as for `bindLaterNames`.
-private void delayNames(
+private void delayNames(alias accepts = null)(
     ref Parser parser,
     NodeIndex index,
     in NodeIndex end,
@@ -192,9 +242,11 @@ private void delayNames(
     while (index != end) {
         const node = parser.node(index);
         if (isScope(parser, index)) {
-            delayNames(
+            const inside = insideScope(parser, index);
+            delayNames!accepts(parser, parser.firstChild(index), inside, depth);
+            delayNames!accepts(
                 parser,
-                parser.firstChild(index),
+                inside,
                 node.end,
                 depth + 1,
             );
@@ -204,8 +256,12 @@ private void delayNames(
         const isOutside = node.kind == Node.Kind.slot
             && (node.slotUse.depth > depth || (node.slotUse.depth == depth
                 && isParameter(parser, node.slotUse.slot)));
-        if (isOutside || node.kind == Node.Kind.name)
-            parser.setNode(index, Node.ofLateName(node.name));
+        if (isOutside || node.kind == Node.Kind.name) {
+            static if (is(typeof(accepts) == typeof(null)))
+                parser.setNode(index, Node.ofLateName(node.name));
+            else if (accepts(parser, node))
+                parser.setNode(index, Node.ofLateName(node.name));
+        }
         index = NodeIndex(index.value + 1);
     }
 }
@@ -260,20 +316,15 @@ private void addUse(
 
 
 // Adds the node of the `this` at the position, a parameter that the text does
-// not declare. A function literal and a mixin of statements use the one of the
-// function around them.
+// not declare. A function in a function uses the one of the function around it.
 package void addThis(ref Parser parser) @safe {
-    bool isPart(in TemplateIndex template_) {
-        const form = parser.template_(template_).form;
-        return form == Template.Form.literal
-            || form == Template.Form.mixedStatements;
-    }
-
+    const name = parser.templateNameOf(thisIdentifier);
     // `auto`: it goes out to the function.
     auto template_ = parser.templatePosition.template_;
-    while (!template_.isNone && isPart(template_))
+    while (!template_.isNone && !name.isNull
+            && parser.template_(template_).isFunction
+            && parser.template_(template_).level != name.get.level)
         template_ = parser.template_(template_).outer;
-    const name = parser.templateNameOf(thisIdentifier);
     const isInFunction = !template_.isNone && !name.isNull
         && parser.template_(template_).level == name.get.level;
     if (!isInFunction)
@@ -420,8 +471,8 @@ package MemberSlot matchedSlot(
 
 // The block that the text is in declares `identifier` in `slot`. The uses of
 // the name before that got the slot of a template around the block, with the
-// level `outerLevel`. They get `slot`: when an instance does not have the
-// declaration, the rules look for the name in the templates around it.
+// level `outerLevel`. They get `slot` when D can see the declaration before
+// its use. Otherwise the rules decide which declaration is visible.
 private void hideInBlock(
     ref Parser parser,
     in IdentifierNumber identifier,
@@ -431,11 +482,14 @@ private void hideInBlock(
     const position = parser.templatePosition;
     const first = parser.bodyOf(position.template_);
     const numHidden = position.level - outerLevel;
+    const isAhead = parser.templateNameOf(identifier).get.isAhead;
     parser.replaceUses(first, identifier, (in Node node) {
         const isHidden = node.kind == Node.Kind.slot
             && node.slotUse.depth >= numHidden;
         if (!isHidden)
             return node;
+        if (isAhead)
+            return Node.ofLateName(node.name);
         const depth = node.slotUse.depth - numHidden;
         return useOf(SlotUse(depth, slot), node.name);
     });
@@ -469,6 +523,8 @@ package TemplateIndex templateDeclaration(
     in NameIndex name,
     in imported!"std.typecons".Nullable!uint typeStart,
 ) @safe {
+    import snakebite.frontends.syntax.declarations: bases;
+
     const template_ = addTemplate(parser, form, name);
     parser.add(Node.ofRecord(template_), parser.token.start);
     const outer = parser.enterTemplate(template_);
@@ -491,14 +547,18 @@ package TemplateIndex templateDeclaration(
         parser.absent;
     }
     record.type = parser.nextNode;
-    if (typeStart.isNull)
+    if (record.isClassOrInterface) {
+        bases(parser, form.aggregateAs!TypeKeyword);
+        if (parser.token == Keyword.if_)
+            parser.missing("a constraint after the bases of a class");
+    } else if (typeStart.isNull)
         parser.absent;
     else
         parser.typeAt(typeStart.get);
 
     if (hasBlock) {
         if (record.isAggregate && parser.token == Token.Kind.semicolon)
-            parser.missing("a struct with no body");
+            parser.missing("a type with no body");
         record.block = templateBlock(parser);
     } else {
         // `enum f(T)(T a) {}` is a function.
