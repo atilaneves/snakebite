@@ -587,11 +587,8 @@ static foreach (backend; Matrix!()) {
                 "module live_preparation;\n" ~ code);
             auto project = prepareProject(sandbox.inSandboxPath("app"),
                 nativeDependencies: false).project;
-            Program liveProgram() {
-                return project.program;
-            }
             const cold = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no);
+                project.sources, project.program, Optimise.no);
             (cold is null).should == true;
             executeBackend(
                 backendIdentity!backend,
@@ -603,7 +600,7 @@ static foreach (backend; Matrix!()) {
             ).status.should == 42;
 
             const warm = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no);
+                project.sources, project.program, Optimise.no);
             (warm is null).should == true;
             executeBackend(
                 backendIdentity!backend,
@@ -617,10 +614,10 @@ static foreach (backend; Matrix!()) {
             // The settings of an entry differ from those of a live session,
             // which must preserve this program too.
             const live = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no, projectEntry: false);
+                project.sources, project.program, Optimise.no, projectEntry: false);
             (live is null).should == true;
             const liveHit = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no, projectEntry: false);
+                project.sources, project.program, Optimise.no, projectEntry: false);
             (liveHit is null).should == true;
             executeBackend(
                 backendIdentity!backend,
@@ -774,6 +771,45 @@ unittest {
     const defersStartup = true;
     prepare(ImageSource("image", defersStartup, ""), files);
     isRestored([root]).should == false;
+}
+
+
+// A program whose files are the recorded ones gets the recorded image with no
+// image source. A program that imports another set of files, or that defers the
+// start of the modules, does not.
+@("image.projectCacheRestoresBySourceFiles")
+unittest {
+    const sandbox = Sandbox();
+    foreach (name; ["root.d", "imported.d", "text.txt"])
+        sandbox.writeFile(name, name);
+    const root = sandbox.inSandboxPath("root.d");
+    const imported = sandbox.inSandboxPath("imported.d");
+    const text = sandbox.inSandboxPath("text.txt");
+    const cache = ProjectImageCache(
+        buildPath(sandbox.sandboxPath, "project.json"), "settings");
+    DependencyImage image;
+    void prepare(in ImageSource source, in SourceFiles files) {
+        cache.prepare(image, source, files,
+            () => ProjectImageCache.Prepared(loadImage(symbolsLibrary)));
+    }
+    bool isRestored(in SourceFiles files, in bool defersStartup) {
+        return !cache.restoreBySourceFiles(image, files, defersStartup).isNull;
+    }
+    const files = SourceFiles([root], [imported, text]);
+    const defers = true;
+    const starts = false;
+
+    prepare(emptyImageSource, files);
+    isRestored(files, starts).should == true;
+    isRestored(files, defers).should == false;
+    isRestored(SourceFiles([root], [imported]), starts).should == false;
+    isRestored(SourceFiles([root]), starts).should == false;
+
+    sandbox.writeFile("text.txt", "changed");
+    isRestored(files, starts).should == false;
+    prepare(ImageSource("image", defers, ""), files);
+    isRestored(files, starts).should == false;
+    isRestored(files, defers).should == true;
 }
 
 

@@ -4,6 +4,9 @@ module snakebite.project.imagesource;
 private:
 
 
+import std.typecons: Flag, No, Yes;
+
+
 // The declarations of the image source of `program` (`ImageSource`), or
 // empty when the program needs no native template instance. The part of the
 // registry of the image source is one of them
@@ -26,26 +29,51 @@ public string imageDeclarations(imported!"snakebite.program".Program program) {
 }
 
 
-// Takes the frontend lock for the same reason as `imageDeclarations`.
+// The files that a compile of the image source of `program` can read: the
+// imported source files and the text files that their `import(...)` reads. A
+// change of one can change the code of a template instance while its name stays
+// the same. The files that exist, in one order.
 //
-// Cache inputs include imported source files: changing a dependency must
-// invalidate its compiled template bodies even when their names stay the same.
+// Takes the frontend lock for the same reason as `imageDeclarations`.
 public string[] imageInputs(imported!"snakebite.program".Program program) {
+    return importedFilesOf(program, No.withTextsOfRoots);
+}
+
+
+// The files that, with the root files, decide the image source of `program`:
+// `imageInputs`, and the text files that a root module reads.
+public string[] importedFiles(imported!"snakebite.program".Program program) {
+    return importedFilesOf(program, Yes.withTextsOfRoots);
+}
+
+
+private string[] importedFilesOf(
+    imported!"snakebite.program".Program program,
+    in Flag!"withTextsOfRoots" withTextsOfRoots,
+) {
     import snakebite.frontend.ast: Module;
     import snakebite.frontend.compiler: withCompilerLock;
     import std.algorithm: sort;
     import std.array: array;
     import std.file: exists;
+    import std.string: fromStringz;
 
     bool[Module] visited;
     bool[string] paths;
+    void add(in char[] path) {
+        if (path !in paths && path.exists)
+            paths[path.idup] = true;
+    }
     void collect(Module module_) {
         if (module_ in visited)
             return;
         visited[module_] = true;
-        const path = module_.srcfile.toString.idup;
-        if (!program.isRootOwned(module_) && path.exists)
-            paths[path] = true;
+        const isRoot = program.isRootOwned(module_);
+        if (!isRoot)
+            add(module_.srcfile.toString);
+        if (!isRoot || withTextsOfRoots)
+            foreach (path; module_.contentImportedFiles)
+                add(path.fromStringz);
         foreach (dependency; module_.aimports)
             collect(dependency);
     }

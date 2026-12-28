@@ -133,8 +133,7 @@ public PreparationReport prepareSources(
     stopWatch.reset;
     if (nativeDependencies)
         project.program.dependencyImage = prepareDependencies(
-            project.directory, project.sources, () => project.program,
-            optimise,
+            project.directory, project.sources, project.program, optimise,
         );
     return PreparationReport(project, discovery, frontendDuration, stopWatch.peek);
 }
@@ -441,15 +440,15 @@ public struct CheckedProgram {
 
     // Gives the compiled program `made` its dependency image.
     private void addImage(ref LoadedProgram made, in Optimise optimise) {
-        import snakebite.project.dependencies: ImageFacts, prepareDependencies;
+        import snakebite.image.preparation: ImageSource;
+        import snakebite.project.dependencies: prepareDependencies;
 
         // The compile stops at each function that no backend can execute, so
         // the program calls no instance that only the image can hold.
-        // `auto`: the preparation changes its copy.
-        auto facts = ImageFacts.withNoInstance(
+        const source = ImageSource.withNoInstance(
             defersStartup: made.program.startData.hasCEntryPoint,
         );
-        made.image = prepareDependencies(_directory, _sources, facts, optimise);
+        made.image = prepareDependencies(_directory, _sources, source, optimise);
         made.program.useImage(made.image);
     }
 }

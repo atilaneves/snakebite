@@ -41,10 +41,10 @@ program is compiled first and gets its image then.
 
 A project has one image, which each frontend uses. The dependencies, the
 instances that no backend can execute and the kind of `main` decide it, and
-nothing else does. The frontend of a run says which instances these are on
-each run, so no record of the root sources says if the image is valid. A REPL
-session is the one that starts with no analysis: for it, the record of the
-image also says which source files decided those instances.
+nothing else does. To find those instances in an analysed program costs time,
+so the record of the image also says which files decided them. While these
+files are the same, the recorded instances are the ones of the program. This
+only saves the time to find them: it does not say if the image is valid.
 
 The image links against the same shared druntime as the host
 (ADR-0008). Image build time gets its own row in the bench table. It

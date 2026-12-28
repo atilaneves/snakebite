@@ -176,12 +176,20 @@ or read and hash input contents. File identity, size, modification time, and
 change time detect replaced files and same-size edits with restored
 modification times.
 
-Each frontend uses this one record. It finds the image source of the program on
-each run, so an edit of the root sources that keeps the image source keeps the
-image. The REPL starts with no analysis of the project. For it, the record also
-has the metadata of the source files that decided the image source: while the
-root files are the same ones and no file changed, the recorded image source is the one of the project. A run with
-the fused frontend does not know these files.
+Each frontend uses this one record. The fused frontend finds the image source
+while it compiles. For the dmd frontend a walk of the program finds it, which
+costs time, so the record also has the metadata of the files that decided it:
+the root files, the imported source files, and the text files that `import(...)`
+reads. While the program has the same files, none of them changed, and the kind
+of `main` is the same, the recorded image source is the one of the program and
+there is no walk. After a change, the walk finds the image source again, and an
+image source that is the same keeps the image. A run with the fused frontend
+does not say these files.
+
+The REPL is another executable (`bin/sb-repl`), so it has its own record: a run
+of `bin/sb` does not change the next start of the REPL. A start of the REPL
+reads its record before an analysis of the project, and does no analysis while
+the files are unchanged.
 
 A record that cannot be read is no record, and an image file with no data is no
 image: preparation makes them again.

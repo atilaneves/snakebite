@@ -101,6 +101,12 @@ public struct ImageSource {
     // builds, so that the root modules of a project do not change its identity.
     public enum soleModuleName = "snakebite_image_source";
 
+    // The image source of a program with no instance that the image must hold.
+    public static ImageSource withNoInstance(in bool defersStartup) {
+        enum noDeclarations = "";
+        return ImageSource(soleModuleName, defersStartup, noDeclarations);
+    }
+
     // The module declaration of the text of the file is `keyword`, the module
     // name and `end`.
     private enum keyword = "module ", end = ";";
@@ -498,7 +504,8 @@ private void require(in bool condition, in string message) {
 public struct SourceFiles {
     // The files of the root modules.
     public string[] roots;
-    // The files of the other modules of the program.
+    // The files of the other modules of the program, and the text files that a
+    // module imports.
     public string[] imported;
 }
 
@@ -544,7 +551,7 @@ public struct ProjectImageCache {
     }
 
     // The image of `source` in `image`, and whether the project needs one.
-    // `files` decided `source` (`restoreUnanalysed`). Cold preparation owns
+    // `files` decided `source` (`restoreBySourceFiles`). Cold preparation owns
     // its build order and returns host data.
     public bool prepare(
         ref DependencyImage image,
@@ -563,25 +570,41 @@ public struct ProjectImageCache {
         return image.path.length != 0;
     }
 
-    // As `prepare`, for a caller that has not analysed the project, so that it
-    // does not know the image source. The recorded one is that of the project
-    // with the root files `roots` while these are the files that decided it and
-    // none of the files changed. Null when the record does not say it. The
-    // caller starts no program with a C entry point, so an image that defers
-    // the start of its modules is not for it.
-    public Nullable!bool restoreUnanalysed(
+    // As `prepare`, for a caller that knows the files of its program and not
+    // the image source, which only a walk of the program finds. The recorded
+    // source is the one of the program while the same files decide it, none of
+    // them changed, and `defersStartup` (`ImageSource`) is the same. Null when
+    // the record does not say it.
+    public Nullable!bool restoreBySourceFiles(
         ref DependencyImage image,
-        in string[] roots,
+        in SourceFiles files,
+        in bool defersStartup,
     ) const {
         // `auto`: D compares no associative array that is `const` with a
         // mutable one.
         auto record = validRecord;
-        if (record.isNull || record.get.defersStartup
-                || record.get.importedFiles.length == 0
-                || record.get.rootFiles != fileStamps(roots)
-                || !record.get.importedFiles.areUnchanged)
+        if (record.isNull || files.imported.length == 0
+                || record.get.defersStartup != defersStartup
+                || record.get.rootFiles != fileStamps(files.roots)
+                || record.get.importedFiles != fileStamps(files.imported))
             return Nullable!bool.init;
         return Nullable!bool(load(record.get.image, image));
+    }
+
+    // As `restoreBySourceFiles`, for a caller that has not analysed the project
+    // with the root files `roots`, so that the record says which files these
+    // import. The caller starts no program with a C entry point.
+    public Nullable!bool restoreUnanalysed(
+        ref DependencyImage image,
+        in string[] roots,
+    ) const {
+        // `auto`: `SourceFiles` holds mutable arrays.
+        auto record = ImageRecord.read(_path);
+        if (record.isNull)
+            return Nullable!bool.init;
+        const files = SourceFiles(roots.dup, record.get.importedFiles.keys);
+        const defersStartup = false;
+        return restoreBySourceFiles(image, files, defersStartup);
     }
 
     // Loads the image `path` to `image`. An empty path says that the project
@@ -665,8 +688,8 @@ private struct ImageRecord {
     // The stamp of each file that the build reads, and of the image.
     string[string] inputs;
     // The stamps of the `SourceFiles` of the image source. They do not decide
-    // if the image is valid: they say what the image source is, to a caller
-    // that did not analyse the project.
+    // if the image is valid: they say what the image source is, so that no
+    // walk of the program has to find it.
     string[string] rootFiles;
     string[string] importedFiles;
 

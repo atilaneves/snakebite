@@ -9813,6 +9813,34 @@ def test_edit_of_an_imported_file_gives_another_image(tmp_path: Path) -> None:
     project.assert_prints(["dependency starts", "test 44"])
 
 
+# The text that `import(...)` reads decides the code of an instance, and also
+# which instances the image holds. No D source changes here.
+def test_edit_of_an_imported_text_gives_another_image(tmp_path: Path) -> None:
+    project = ProjectWithDependency(tmp_path, "dmd")
+    texts = tmp_path / "texts"
+    write(texts / "number.txt", "3")
+    write(texts / "code.txt", "answer")
+    recipe = project.app / "dub.sdl"
+    recipe.write_text('stringImportPaths "../texts"\n' + recipe.read_text())
+    dependency_recipe = tmp_path / "dep" / "dub.sdl"
+    dependency_recipe.write_text(
+        dependency_recipe.read_text() + 'stringImportPaths "../texts"\n')
+    project.dependency.write_text(project.dependency.read_text() + """
+        T number(T)() { asm { nop; } return mixin(import("number.txt")); }
+        T plusOne(T)(T value) { asm { nop; } return value + 1; }
+        """)
+    project.replace(project.root, 'printf("test %d\\n", answer);',
+                    'printf("%d %d\\n", number!int, '
+                    'mixin(import("code.txt")));')
+    project.assert_prints(["dependency starts", "3 42"])
+
+    write(texts / "number.txt", "5")
+    project.assert_prints(["dependency starts", "5 42"])
+
+    write(texts / "code.txt", "plusOne(answer)")
+    project.assert_prints(["dependency starts", "5 43"])
+
+
 # A dependency can define a symbol that a library of the process defines too.
 # The code of the program then uses the one of the dependency, as with a linker:
 # in a call, for a variable, and through a pointer to each.
