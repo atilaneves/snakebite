@@ -236,6 +236,7 @@ package(snakebite.frontends) struct Node {
         label,           // plainName, statement...
         foreach_,        // `ForeachParts`
         return_,         // expression or absent
+        throw_,          // expression
         assert_,         // `AssertParts`
         comma,           // `OperandParts`
         assign,          // `AssignParts`; `operator`
@@ -724,7 +725,8 @@ package(snakebite.frontends) struct Node {
             case parameter, variable, uninitialized, compound, expression, if_,
                     while_, with_, do_, for_, switch_, finalSwitch, case_,
                     caseRange, default_, gotoCase, label, foreach_, return_,
-                    assert_, comma, assign, conditional, andAnd, orOr, binary,
+                    throw_, assert_, comma, assign, conditional, andAnd, orOr,
+                    binary,
                     unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, moduleScope, dot, instance, index, slice,
                     arrayLiteral, namedArgument, qualified, pointer,
@@ -925,7 +927,7 @@ package(snakebite.frontends) struct Node {
                     foreachForm, variableRecord, namedArgument, with_, missing,
                     variable, uninitialized, compound, expression, if_, while_,
                     do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, return_, comma, assign,
+                    gotoCase, label, foreach_, return_, throw_, comma, assign,
                     prefixStep, postfixStep, call, addressOf, dereference,
                     moduleScope, dot, instance, index, slice, arrayLiteral,
                     qualified, pointer, functionType, parameterType, typeof_,
@@ -959,7 +961,8 @@ package(snakebite.frontends) struct Node {
                     templateRecord, importedName, functionLiteral, attribute,
                     fullImport, message, foreachForm, missing, variable,
                     uninitialized, compound, expression, if_, while_, do_, for_,
-                    return_, comma, assign, conditional, andAnd, orOr, binary,
+                    return_, throw_, comma, assign, conditional, andAnd, orOr,
+                    binary,
                     unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, arrayLiteral, is_, traits, alias_,
                     enumConstant, enumType, enumMember, aggregate, bases,
@@ -1010,7 +1013,8 @@ package(snakebite.frontends) struct Node {
                     foreachForm, variableRecord, namedArgument, with_, missing,
                     variable, uninitialized, compound, expression, if_, while_,
                     do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, return_, comma, assign, binary,
+                    gotoCase, label, foreach_, return_, throw_, comma, assign,
+                    binary,
                     unary, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, moduleScope, dot, instance, index, slice,
                     arrayLiteral, qualified, pointer, functionType,
@@ -1092,7 +1096,8 @@ package(snakebite.frontends) struct Node {
                     variableRecord, missing, variable, uninitialized, compound,
                     expression, if_, while_, do_, for_, switch_, finalSwitch,
                     case_, caseRange, default_, gotoCase, label, foreach_,
-                    return_, comma, assign, conditional, andAnd, orOr, binary,
+                    return_, throw_, comma, assign, conditional, andAnd, orOr,
+                    binary,
                     unary, not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, moduleScope, dot, instance, index, slice,
                     arrayLiteral, qualified, pointer, functionType,
@@ -1755,6 +1760,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     // Whether the source declares the function only to refuse its use.
     package(snakebite.frontends) bool isDisabled;
     package(snakebite.frontends) bool isLive;
+    // Whether an implicit override introduces its own virtual method.
+    package(snakebite.frontends) bool isFuture;
     // Whether the text has `__gshared`, which has an effect on a variable
     // only: see `VariableRecord`.
     package(snakebite.frontends) bool isGshared;
@@ -1826,6 +1833,7 @@ package(snakebite.frontends) struct FunctionAttributes {
         result.isProperty = isProperty || outer.isProperty;
         result.isDisabled = isDisabled || outer.isDisabled;
         result.isLive = isLive || outer.isLive;
+        result.isFuture = isFuture || outer.isFuture;
         result.isExtern = isExtern || outer.isExtern;
         result.isOverride = isOverride || outer.isOverride;
         result.isFinal = isFinal || outer.isFinal;

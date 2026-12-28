@@ -1134,7 +1134,7 @@ package struct Reading(Lookup, Writer) {
     // `-preview=dip1000`, only rules for such references that this frontend
     // does not have can tell whether the body stays `@safe`.
     package void refersTo(in Owner owner) @safe @nogc nothrow pure {
-        if (_elaboration.hasDip1000 && owner != Owner.other)
+        if (_elaboration.previews.dip1000 && owner != Owner.other)
             findings.loseCertainSafety;
     }
 

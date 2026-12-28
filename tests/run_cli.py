@@ -11437,6 +11437,203 @@ def test_failed_block_precondition_stops_function_body(
     assert "function body ran" not in result.stdout
 
 
+# DMD's CTFE interpreter reports ambiguous virtual methods in this case.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_future_method_keeps_its_virtual_slot(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        class Base {
+            @__future int value() { return 1; }
+        }
+
+        class Derived : Base {
+            int value() { return 2; }
+        }
+
+        class Final : Derived {
+            override int value() { return 3; }
+        }
+
+        static assert(__traits(isFuture, Base.value));
+        static assert(!__traits(isFuture, Derived.value));
+
+        void main() {
+            auto last = new Final;
+            Base first = last;
+            Derived middle = last;
+            assert(first.value() == 1);
+            assert(middle.value() == 3);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+def test_throw_statement_runs_finally(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "main.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+
+        int main() {
+            try {
+                throw new Exception("throw probe");
+            } finally {
+                puts("finally");
+            }
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    for result in (native, fused):
+        assert result.returncode == 1, output(result)
+        assert "throw probe" in result.stderr
+        assert guest_lines(result) == ["finally"]
+
+
+def test_throw_statement_can_reach_a_return_on_another_path(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        int recoverable(bool fails, Exception exception) {
+            if (fails)
+                throw exception;
+            return 42;
+        }
+
+        void fatal(bool fails, const(Error) exception) nothrow {
+            if (fails)
+                throw exception;
+        }
+
+        void main() {
+            fatal(false, null);
+            assert(recoverable(false, null) == 42);
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
+def test_debug_throw_in_nothrow_function(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        debug = Active;
+
+        void call() nothrow {
+            debug (Active) throw new Exception("debug only");
+        }
+
+        void main() { call(); }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    for result in (native, fused):
+        assert result.returncode == 1, output(result)
+        assert "debug only" in result.stderr
+
+
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_throw_in_nothrow_function_reports_diagnostic(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        void call() nothrow {
+            throw new Exception("ordinary");
+        }
+
+        void main() { call(); }
+        """,
+    )
+
+    result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
+
+    assert result.returncode == 1, output(result)
+    assert "may throw but is marked as `nothrow`" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "is_direct", [True, False], ids=["direct-allocation", "existing-object"],
+)
+def test_fused_dip1008_throw_checks_the_allocation(
+    tmp_path: Path, is_direct: bool,
+) -> None:
+    write(
+        tmp_path / "app" / "dub.sdl",
+        """
+        name "throw-preview"
+        targetType "executable"
+        dflags "-preview=dip1008"
+        configuration "unittest" {
+            targetType "executable"
+            mainSourceFile "source/app.d"
+        }
+        """,
+    )
+    throwing = (
+        'throw new Exception("preview raised");' if is_direct
+        else 'auto exception = new Exception("preview raised"); throw exception;'
+    )
+    write(
+        tmp_path / "app" / "source" / "app.d",
+        f"""
+        module app;
+        import core.stdc.stdio: puts;
+
+        void main() {{
+            try {{
+                {throwing}
+            }} finally {{
+                puts("ran finally");
+            }}
+        }}
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert result.returncode == 1, output(result)
+    if is_direct:
+        assert "a throw that allocates with `-preview=dip1008`" in result.stderr
+        assert guest_lines(result) == []
+    else:
+        assert "preview raised" in result.stderr
+        assert guest_lines(result) == ["ran finally"]
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

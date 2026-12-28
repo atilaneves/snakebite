@@ -812,7 +812,7 @@ private bool isLive(in Token name) @safe @nogc nothrow pure {
 private bool isNamedAttribute(in Token name) @safe @nogc nothrow pure {
     with (Identifiers.WellKnown) switch (name.identifier.value) {
         case safe_.value, trusted_.value, system_.value, nogc_.value,
-                property_.value, disable_.value:
+                property_.value, disable_.value, __future_.value:
             return name.isName;
         default:
             return false;
@@ -1225,6 +1225,9 @@ private Attribute readAttributeWithAt(
         case live_.value:
             addAttribute(parser, attributes.isLive);
             break;
+        case __future_.value:
+            addAttribute(parser, attributes.isFuture);
+            break;
         default:
             passUserAttribute(parser, attributes);
             return Attribute.storageClass;
@@ -1474,7 +1477,7 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
         return parser.fail;
     const all = own.within(outer);
     const isOther = all.isAuto || all.isProperty || all.isLive
-        || all.isScope || all.isReturn || all.isDisabled;
+        || all.isScope || all.isReturn || all.isDisabled || all.isFuture;
     if (isOther || !hasKnownCall(all.linkage))
         parser.missing("a type of a function with this attribute");
     const FunctionTypeUse use = {

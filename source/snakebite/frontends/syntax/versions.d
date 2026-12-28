@@ -6,6 +6,16 @@ private:
 
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.numbertable: NumberTable;
+import std.typecons: BitFlags;
+
+
+// Compiler previews that change how the frontend reads a construct.
+package(snakebite) enum Preview : ubyte {
+    dip1000 = 1 << 0,
+    dip1008 = 1 << 1,
+}
+
+package(snakebite) alias Previews = BitFlags!Preview;
 
 
 // The identifiers of the conditions `version(...)` and `debug(...)` that are

@@ -387,7 +387,8 @@ private void functionOrFields(
             };
             const all = head.attributes.within(parser.outerAttributes);
             if (head.attributes.withoutUserAttributes != onlyQualified
-                    || parser.outerAttributes.qualifiers != Qualifiers.none)
+                    || parser.outerAttributes.qualifiers != Qualifiers.none
+                    || all.isFuture)
                 return missingInstead(
                     parser,
                     node,

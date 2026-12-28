@@ -209,7 +209,7 @@ private void readReturns(Reading)(
             returns._canHaveMixin = true;
             break;
         // Nothing of these is a statement with another one in it.
-        case missing, absent, break_, continue_, variable, uninitialized,
+        case missing, absent, throw_, break_, continue_, variable, uninitialized,
                 assert_, alias_, enumConstant, enumType, importedName,
                 template_, aggregate, staticAssert, foreachForm, variableRecord,
                 breakTo, continueTo, goto_, gotoDefault, gotoCase,
