@@ -14,7 +14,7 @@ import snakebite.image.preparation: Optimise;
 import snakebite.program: Program;
 import snakebite.frontend.compiler: parseSnippet;
 import snakebite.frontend.dmd.functions: findFunction;
-import snakebite.project.imagesource: imageInputs, imageDeclarations;
+import snakebite.project.imagesource: imageInputs, imageNeeds;
 import ut.backends;
 import std.file: setTimes, timeLastModified, write;
 import std.path: buildPath;
@@ -24,6 +24,12 @@ import std.path: buildPath;
 // no test here starts a compiler. The tests of what a built image holds are
 // in tests/run_cli.py, which runs the real `bin/sb`.
 private enum emptyImageSource = imageSourceOf("enum empty = 0;\n");
+
+private string imageDeclarations(Program program) {
+    import std.typecons: No;
+
+    return imageNeeds(program, No.withLinkedSymbols).declarations;
+}
 
 private ImageSource imageSourceOf(in string declarations) {
     const defersStartup = false;

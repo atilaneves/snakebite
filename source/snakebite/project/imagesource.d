@@ -209,6 +209,7 @@ private extern(C++) class Collector
     // the linker when the build compiles that code and another object defines
     // the declaration.
     private extern(D) void refer(Declaration declaration) {
+        import snakebite.frontend.ast: isAbstract;
         import snakebite.frontend.dmd.mangle: mangledNameOf, nativeSymbolName;
         import snakebite.frontend.typefacts: isThreadLocalStorage;
 
@@ -222,15 +223,29 @@ private extern(C++) class Collector
         if (isDefinedByProgram(declaration))
             return;
         if (auto function_ = declaration.isFuncDeclaration) {
-            if (_program.linkedFunctionOf(function_) is function_
+            // The place of an abstract function in a vtable is null.
+            const isOnlyDeclared =
+                function_.isAbstract && function_.fbody is null;
+            if (!isOnlyDeclared
+                    && _program.linkedFunctionOf(function_) is function_
                     && !function_.isIntrinsic && _selection
-                        .decisionOf(function_).route == CallSelection.Route.native)
+                        .decisionOf(function_).route == CallSelection.Route.native
+                    && !isMain(function_))
                 addSymbol(mangledNameOf(function_).idup);
         } else if (auto variable = declaration.isVarDeclaration)
             if (variable.isDataseg
                     && _program.linkedVariableOf(variable) is variable)
                 addSymbol(
                     nativeSymbolName(variable), variable.isThreadLocalStorage);
+    }
+
+    // The C `main` that the compiler adds declares the `main` of the program
+    // under its symbol.
+    private extern(D) bool isMain(FuncDeclaration function_) {
+        import snakebite.frontend.dmd.mangle: mangledNameOf;
+
+        auto main = _program.main.func; // DMD declarations are mutable.
+        return main !is null && mangledNameOf(main) == mangledNameOf(function_);
     }
 
     private extern(D) void referToClass(ClassDeclaration declaration) {
@@ -775,7 +790,11 @@ private extern(C++) class Collector
     }
 
     override void visit(DelegateExp expression) {
-        refer(expression.func);
+        import snakebite.frontend.dmd.dispatch: usesVtable;
+
+        const isDirect = expression.e1.isSuperExp !is null;
+        if (!usesVtable(expression.func, isDirect))
+            refer(expression.func);
         expression.func.accept(this);
         super.visit(expression);
     }

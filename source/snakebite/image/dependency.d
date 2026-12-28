@@ -97,7 +97,7 @@ public struct DependencyImage {
     // up.
     public enum registrySymbol = "snakebite_dependency_image_symbols_v1";
     // The name of the function that is the part of the registry of an image
-    // source, in the module of the image source (`imageDeclarations`). The
+    // source, in the module of the image source (`imageNeeds`). The
     // registry asks each part in turn.
     public enum registryPartName = "symbols";
     public enum entryStartupSettings = deferredRegistrySource;
