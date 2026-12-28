@@ -513,6 +513,7 @@ package Value storedVariable(Reading)(
         if (variable.isThreadLocal) {
             reading.loadThreadAddress(place, address);
             reading.addThreadAddress;
+            reading.lastRead.threadVariable = node;
         } else
             reading.loadFixedAddress(place, address);
     }

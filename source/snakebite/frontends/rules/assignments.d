@@ -131,7 +131,7 @@ package Value targetOf(Reading)(
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message,
-                expansion, templateMixin, scopeGuard, tryFinally:
+                expansion, templateMixin, scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

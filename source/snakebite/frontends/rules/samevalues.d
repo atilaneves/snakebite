@@ -115,7 +115,7 @@ package Nullable!NamedConstant namedConstantAt(Lookup)(
                 super_, field, template_, templateParameter, aliasAssign,
                 staticVariable, staticIf, staticForeach, staticAssert, assert_,
                 lateName, mixedPart, expansion, templateMixin, scopeGuard,
-                tryFinally:
+                tryFinally, synchronized_:
             return Nullable!NamedConstant.init;
     }
 }

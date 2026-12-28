@@ -63,7 +63,7 @@ package bool isMerged(
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message, lateName, mixedPart, expansion, templateMixin,
-                fileName, lineNumber, scopeGuard, tryFinally:
+                fileName, lineNumber, scopeGuard, tryFinally, synchronized_:
             return false;
     }
 }
@@ -147,7 +147,7 @@ private bool isMergedKey(in Scope scope_, in NodeIndex node) @safe {
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message, lateName, mixedPart, expansion, templateMixin,
-                fileName, lineNumber, scopeGuard, tryFinally:
+                fileName, lineNumber, scopeGuard, tryFinally, synchronized_:
             return false;
     }
 }
@@ -200,7 +200,7 @@ package void checkTables(in Scope scope_, NodeIndex part) @safe {
                     templateParameter, aliasAssign, staticVariable, staticIf,
                     staticForeach, staticAssert, assert_, attribute, fullImport,
                     message, lateName, mixedPart, expansion, templateMixin,
-                    fileName, lineNumber, scopeGuard, tryFinally:
+                    fileName, lineNumber, scopeGuard, tryFinally, synchronized_:
                 return;
         }
         part = scope_.firstChild(part);

@@ -148,7 +148,7 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 aggregate, field, template_, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_, expansion,
                 templateMixin, bases,
-                scopeGuard, tryFinally:
+                scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             return false;
     }

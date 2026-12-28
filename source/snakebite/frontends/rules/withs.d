@@ -31,6 +31,7 @@ package Flow withStatement(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: the body changes it.
     auto flow = flowSince(reading, start);
     const inWith = elaboration.startWith(subject);
+    // The temporaries of the subject are in the scope of the statement.
     const visible = reading.visible;
     // dmd makes a variable of the subject.
     if (!subject.value.isNull)

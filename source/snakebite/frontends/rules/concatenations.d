@@ -456,7 +456,7 @@ private bool isRunTime(Reading)(ref Reading reading, in NodeIndex written) {
                 enumMember, successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, expansion, templateMixin,
-                scopeGuard, tryFinally, attribute:
+                scopeGuard, tryFinally, synchronized_, attribute:
         case Node.Kind.expression:
             return false;
     }

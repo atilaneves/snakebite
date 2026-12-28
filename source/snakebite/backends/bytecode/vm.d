@@ -1587,6 +1587,9 @@ package struct DispatchState {
     size_t nextHandler;
     Vm* vm;
     DispatchState* parent;
+    // Whether the cleanup of `current` that ran last does not let the exception
+    // go on: see `opValueEnd`.
+    bool isExceptionDropped;
     // The register arguments between two handlers when `dispatchLoop` runs
     // each of them.
     ulong r0;
@@ -1816,8 +1819,9 @@ private struct Passing {
             : _inFlight.arrive(_flight, active.call);
     }
 
-    // Runs `cleanup`, code of the function of `active`. An exception out of it
-    // is the one that ends the code from then on.
+    // Runs `cleanup`, code of the function of `active`, as
+    // `ExceptionsInFlight.runCleanup`. An exception out of it is the one that
+    // ends the code from then on.
     private void run(Cleanup)(
         Activation* active,
         DispatchState* state,
@@ -1936,6 +1940,7 @@ private Activation* handleException(
         const instructions = active.function_.instructions.ptr;
         if (!handler.isCatch) {
             state.nextHandler = handler - active.exceptionHandlers.ptr + 1;
+            state.isExceptionDropped = false;
             passing.run(active, state, () {
                 state.current = active;
                 dispatch(
@@ -1947,9 +1952,14 @@ private Activation* handleException(
                     state.vm,
                     instructions + handler.cleanupEndIndex,
                 );
+                return !state.isExceptionDropped;
             });
             firstHandler = state.nextHandler;
             state.nextHandler = 0;
+            if (state.isExceptionDropped) {
+                active.pc = instructions + handler.cleanupEndIndex + 1;
+                return active;
+            }
             continue;
         }
 
@@ -3308,6 +3318,29 @@ package const(Instruction)* opRangeEnd(
     if (pc is activation.end)
         return null;
     return opRangeEndPass(pc, activation, state, frame, r0, fp0);
+}
+
+// Ends, as `opRangeEnd`, the cleanup of a value that a full expression can
+// destroy with no exception. The destination has the `EndFlag` of the value:
+// the exception goes on, or the function goes on with the next instruction.
+package const(Instruction)* opValueEnd(
+    const(Instruction)* pc,
+    Activation* activation,
+    DispatchState* state,
+    ubyte* frame,
+    ulong r0,
+    double fp0,
+) {
+    import snakebite.language.control.protection: EndFlag, goesOnAfterEnd;
+
+    if (pc !is activation.end)
+        return opRangeEndPass(pc, activation, state, frame, r0, fp0);
+    // `auto`: a `const` one gives no storage.
+    auto execution = Execution!(OperandKind.storage, OperandKind.immediate)(
+        pc, activation, state, frame);
+    const flag = loadUnsigned(execution.destination, EndFlag.sizeof);
+    state.parent.isExceptionDropped = !goesOnAfterEnd(cast(ubyte) flag);
+    return null;
 }
 
 private alias opRangeEndPass =
@@ -5636,6 +5669,9 @@ private template factsOfFunction(alias handler) {
         enum factsOfFunction = Facts(Known.exposure);
     else static if (__traits(isSame, handler, opRangeEnd))
         enum factsOfFunction = Facts.init;
+    else static if (__traits(isSame, handler, opValueEnd))
+        enum factsOfFunction = Facts(Known.operands, S, N,
+            leavesDestination: true);
     else
         static assert(false, "no facts for " ~ __traits(identifier, handler));
 }

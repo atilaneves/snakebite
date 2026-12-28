@@ -19,6 +19,7 @@ import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.floating:
     areFloating, checkZeroComparison, computedIn, floatingComparison,
     hasExcessAs, roundedArms, unifiedNumbers;
+import snakebite.frontends.rules.lvalues: isLvalue;
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
     Operands, operandsOf, unified, wordsOf;
@@ -36,6 +37,7 @@ import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, isFloating, Node, OperandParts;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import snakebite.native.value: TypeFacts;
+import std.typecons: Nullable;
 
 
 // What D knows of a condition after it folded the constants.
@@ -148,8 +150,9 @@ package Condition branchOn(Reading)(
     import snakebite.frontends.rules.mixins: readPart;
 
     const item = reading.node(node);
-    if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
-        scope conditional = reading.startConditional;
+    const isLogical = item.kind == Node.Kind.andAnd
+        || item.kind == Node.Kind.orOr;
+    if (isLogical && reading.isConditional) {
         const result = branchOnLogical(reading, node, jumpWhen, jumps);
         stopAtTemplateIn(reading, node);
         return result;
@@ -233,8 +236,8 @@ private Condition branchOnNegation(Reading)(
 
 
 // Adds the jump that the code of `condition` left out because D knows its
-// truth. The caller tells no one that it is known.
-private void jumpWhenKnown(Reading)(
+// truth, for a caller that does not use that truth.
+package void jumpWhenKnown(Reading)(
     ref Reading reading,
     in Condition condition,
     in bool jumpWhen,
@@ -385,30 +388,49 @@ private Condition branchOnRight(Reading)(
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Condition right;
-    if (!isRead)
-        reading.readDropped({
-            CodeWriter.PendingJumps unused;
-            branchOn(
-                reading,
-                rightNode,
-                jumpWhen,
-                unused,
-                ConditionOf.right,
-            );
-        });
-    else
-        right = branchOn(
+    readRight(reading, left, deciding, {
+        CodeWriter.PendingJumps unused;
+        const read = branchOn(
             reading,
             rightNode,
             jumpWhen,
-            jumps,
+            isRead ? jumps : unused,
             ConditionOf.right,
         );
+        if (isRead)
+            right = read;
+    });
     joinRight(reading, before, isRead);
     const result = joined(reading, start, left, right, deciding, leftJumps);
     if (result.truth == Truth.unknown)
         jumpWhenKnown(reading, right, jumpWhen, jumps);
     return result;
+}
+
+
+// Whether dmd ends what the right operand of a `&&` or a `||` makes at the end
+// of the operand. `left` is the left one. When that is a constant that does not
+// decide, the right one takes the place of the whole expression.
+package bool isEndOfRight(in Condition left) @safe @nogc nothrow pure {
+    return !left.isConstant;
+}
+
+
+// Reads, with `read`, the right operand of a `&&` or a `||` whose left operand
+// is `left`. An operand that is `deciding` decides the value: the right one is
+// then dropped.
+package void readRight(Reading, Read)(
+    ref Reading reading,
+    in Condition left,
+    in bool deciding,
+    scope Read read,
+) {
+    if (left.truth == truthOf(deciding))
+        reading.readDropped({ reading.readRightOperand(read); });
+    else if (isEndOfRight(left))
+        reading.readRightOperand(read);
+    else
+        read();
 }
 
 
@@ -547,23 +569,60 @@ private Condition branchOnOthers(Reading)(
 
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: joinRight;
-
     if (reading.source.reads == Reads.whatDecides)
         return decided(reading, node);
     scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
+    const start = logicalStart(reading);
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    // `auto`: each operand can change it.
+    auto left = conditionAt(reading, chain.operand);
+    checkCondition(reading, left, chain.operand);
+    // `auto`: the next left operand can be the preceding logical expression.
+    auto leftNode = chain.operand;
+    foreach (each; chain) {
+        if (reading.isInvalid)
+            return Value.init;
+        left = logicalWithLeft(reading, each, leftNode, left, deciding, start);
+        leftNode = each;
+    }
+    return left;
+}
+
+
+private Value logicalWithLeft(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex leftNode,
+    in ref Value leftValue,
+    in bool deciding,
+    in LogicalStart!Reading start,
+) {
+    import snakebite.frontends.rules.constructors: joinRight;
+    import snakebite.frontends.rules.mixins: unmixed;
+
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
-    const start = logicalStart(reading);
+    const left = Condition.of(leftValue);
+    const leftIsThreadLocal =
+        reading.lastRead.threadVariable == unmixed(reading, leftNode);
+    const beforeBranch = reading.mark;
 
     // Its place has the value that the left operand decides, until the right
     // operand gives another one.
-    const place = reading.temporary(BasicType.bool_);
-    reading.store(decided, place);
-
     CodeWriter.PendingJumps end;
-    const left = branchOnLeft(reading, node, end);
+    size_t place;
+    if (!left.isConstant) {
+        place = reading.temporary(BasicType.bool_);
+        reading.store(decided, place);
+        if (left.truth == Truth.unknown)
+            reading.addPending(end, reading.branch(
+                deciding,
+                leftValue.place,
+                leftValue.basic.factsOf.size,
+            ));
+    }
     // Reads the right operand, and converts it.
     Value rightValue() {
         // `auto`: it becomes a condition.
@@ -575,6 +634,13 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
                 "an operand of `&&` or `||` that has no value",
             );
         makeCondition(reading, value, rightNode);
+        if (isEndOfRight(left))
+            value = resultAtEnd(
+                reading,
+                value,
+                FullExpressionEnd.Position.logicalOperand,
+                rightNode,
+            );
         checkCondition(reading, value, rightNode, ConditionOf.right);
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
@@ -584,17 +650,35 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Value right;
-    if (!isRead)
-        reading.readDropped({ rightValue; });
-    else
-        right = rightValue;
+    readRight(reading, left, deciding, {
+        const read = rightValue;
+        if (isRead)
+            right = read;
+    });
     joinRight(reading, before, isRead);
     if (reading.isInvalid)
         return Value.init;
-    if (left.isConstant)
-        return left.truth == truthOf(deciding) ? decided : right;
+    if (left.isConstant) {
+        if (left.truth == truthOf(deciding))
+            return decided;
+        if (reading.lastRead.threadVariable == unmixed(reading, rightNode))
+            reading.lastRead.threadVariable = node;
+        return right;
+    }
+    if (right.isConstant && right.truth != truthOf(deciding)) {
+        // A constant right operand which cannot decide leaves the left
+        // operand as the whole expression. It has no code after the branch.
+        reading.discardSince(beforeBranch);
+        if (leftIsThreadLocal)
+            reading.lastRead.threadVariable = node;
+        // `auto`: D gives the result no qualifiers.
+        auto result = castTo(reading, leftValue, BasicType.bool_);
+        result.type = Type(BasicType.bool_);
+        return result;
+    }
 
-    reading.store(right, place);
+    if (isRead)
+        reading.store(right, place);
     const condition = joined(
         reading,
         start,
@@ -626,28 +710,87 @@ package Value conditionalValue(Reading)(
     in NodeIndex node,
     in Wanted wanted,
 ) {
+    import snakebite.frontends.rules.lifetimes: Arms;
+
+    scope conditional = reading.startConditional;
+    const parts = reading.parts!ConditionalParts(node);
+
+    const startOfCode = reading.position;
+    CodeWriter.PendingJumps toSecond;
+    const truth = branchOnChoice(reading, parts, toSecond);
+    if (truth != Truth.unknown)
+        return chosenArm(reading, node, truth, parts, wanted);
+
+    // `auto`: the arms change it.
+    auto arms = Arms.at(reading, startOfCode);
+    const value = valueOfArms(reading, node, parts, wanted, toSecond, arms);
+    arms.end(reading);
+    return value;
+}
+
+
+// Returns the arm that dmd chooses if it drops the condition. Otherwise the
+// condition branches to the second arm when false, and both arms are read.
+package Truth branchOnChoice(Reading)(
+    ref Reading reading,
+    in ConditionalParts parts,
+    ref CodeWriter.PendingJumps toSecond,
+) {
+    const start = reading.mark;
+    const condition =
+        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
+    if (isKept(reading, parts, condition)) {
+        jumpWhenKnown(reading, condition, /*jumpWhen*/ false, toSecond);
+        return Truth.unknown;
+    }
+    // dmd drops the condition, also when it has effects.
+    reading.discardSince(start);
+    toSecond = CodeWriter.PendingJumps.init;
+    return condition.truth;
+}
+
+
+// Whether the `?:` with the parts `parts`, whose condition is `condition`, asks
+// for the condition when the program runs.
+private bool isKept(Reading)(
+    ref Reading reading,
+    in ConditionalParts parts,
+    in Condition condition,
+) {
+    import snakebite.frontends.rules.lifetimes: isValueInArm;
+    import snakebite.language.control.protection:
+        ConditionFacts, isConditionKept;
+
+    if (condition.truth == Truth.unknown)
+        return true;
+    return isConditionKept(ConditionFacts(
+        isConstant: condition.isConstant,
+        hasValueToEnd: !condition.isConstant && isValueInArm(reading, parts),
+    ));
+}
+
+
+// The value of the `?:` at `node`, with the parts `parts`, whose condition is
+// read. `toSecond` has the jumps to the second arm. `wanted` is as for
+// `conditionalValue`.
+private Value valueOfArms(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ConditionalParts parts,
+    in Wanted wanted,
+    ref CodeWriter.PendingJumps toSecond,
+    ref imported!"snakebite.frontends.rules.lifetimes".Arms arms,
+) {
     import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.downcasts: IsDowncast;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
-    scope conditional = reading.startConditional;
-    const parts = reading.parts!ConditionalParts(node);
-
-    const start = reading.mark;
-    CodeWriter.PendingJumps toSecond;
-    const condition =
-        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
-    if (condition.truth != Truth.unknown) {
-        // dmd drops the condition, also when it has effects.
-        reading.discardSince(start);
-        return chosenArm(reading, node, condition.truth, parts, wanted);
-    }
-
     reading.addStackStore;
     const beforeArms = reading.fieldsSet;
     reading.wanted = wantedOfArm(wanted);
     const first = expression(reading, parts.first);
+    const firstIsLvalue = isLvalue(reading, first, parts.first);
     const isNull = first.type.isAny(BasicType.null_);
     // An arm with no value has no place. Nor has `null`, whose type here
     // depends on the other arm.
@@ -666,21 +809,25 @@ package Value conditionalValue(Reading)(
     } else if (isInMemory) {
         place = reading.reserveTemporary(TypeFacts.pointer);
         reading.storeAddress(first, place);
-    } else if (first.isUsable && !isNull) {
+    } else if (first.isUsable && !isNull && !firstIsLvalue) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
     CodeWriter.PendingJumps afterFirst;
     reading.addPending(afterFirst, reading.jump);
     reading.resolveHere(toSecond);
+    arms.startSecond(reading);
     const setInFirst = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     if (isInPlace)
         reading.wanted = Wanted(Wanted.Taker.field, place);
-    const second = expression(reading, parts.second);
+    // `auto`: a result can get a place.
+    auto second = expression(reading, parts.second);
     joinPaths(reading, setInFirst);
     if (reading.isInvalid)
         return Value.init;
+    reading.settle(second);
+    arms.endSecond(reading);
     if (!first.isUsable || !second.isUsable) {
         reading.drop(second);
         reading.resolveHere(afterFirst);
@@ -688,6 +835,18 @@ package Value conditionalValue(Reading)(
     }
 
     stopAtAssignmentOfTwoTypes(reading, first, second, node);
+    const bothAreLvalues = !isInPlace && first.type == second.type
+        && FullExpressionEnd.isLvalueOfArms(
+            firstIsLvalue,
+            isLvalue(reading, second, parts.second),
+        );
+    const selectsPlace = bothAreLvalues && !isInMemory;
+    if (bothAreLvalues)
+        reading.lastRead.choiceOfPlaces = node;
+    if (firstIsLvalue && !isInMemory && !isInPlace && !selectsPlace) {
+        place = reading.temporary(first.type);
+        storeFirst(reading, first, place, afterFirst);
+    }
     if (first.type != second.type && Operands(first, second).areFloating) {
         const common = commonType(first.basic, second.basic);
         const both = storedArms(
@@ -711,7 +870,9 @@ package Value conditionalValue(Reading)(
         if (Reading.hasCode && isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
         // `auto`: each kind of place has its own value.
-        auto arm = Value.ofPlace(place, first.type);
+        auto arm = selectsPlace
+            ? placeOfArms(reading, first, second, afterFirst)
+            : Value.ofPlace(place, first.type);
         if (isInPlace)
             arm = Value.ofNew(place, first.type);
         else if (isInMemory) {
@@ -737,7 +898,7 @@ package Value conditionalValue(Reading)(
             storeBuilt(reading, second, place);
         else if (isInMemory)
             reading.storeAddress(second, place);
-        else
+        else if (!selectsPlace)
             reading.store(second, place);
         reading.resolveHere(afterFirst);
         return value;
@@ -747,10 +908,15 @@ package Value conditionalValue(Reading)(
     if (resultType.isNull)
         return reading.invalid;
     const type = resultType.get.basicOfValues;
-    const resultPlace =
-        storedArms(reading, first, second, type, place, afterFirst);
     // `auto`: it gets what D knows of the arms.
-    auto result = Value.ofPlace(resultPlace, type);
+    auto result = selectsPlace
+        ? placeOfArms(reading, first, second, afterFirst)
+        : Value.ofPlace(
+            storedArms(reading, first, second, type, place, afterFirst),
+            type,
+        );
+    if (selectsPlace)
+        reading.resolveHere(afterFirst);
     result.isChoice = true;
     result.type = resultType.get;
     // Two arms of two types give a new value.
@@ -776,6 +942,42 @@ package Value conditionalValue(Reading)(
             ),
     );
     return result;
+}
+
+
+// Writes the first arm once its use is known. Only the first path runs it.
+private void storeFirst(Reading)(
+    ref Reading reading,
+    in Value first,
+    in size_t place,
+    ref CodeWriter.PendingJumps afterFirst,
+) {
+    reading.writeAside(/*isReached*/ true, {
+        reading.resolveHere(afterFirst);
+        reading.store(first, place);
+        reading.addPending(afterFirst, reading.jump);
+    });
+}
+
+
+// The place of the arm of a `?:` that the program takes. The arms `first` and
+// `second` have one type, the code of the second one is the last one, and the
+// jumps `afterFirst` come from the first one.
+private Value placeOfArms(Reading)(
+    ref Reading reading,
+    in Value first,
+    in Value second,
+    ref CodeWriter.PendingJumps afterFirst,
+) {
+    const address = reading.reserveTemporary(TypeFacts.pointer);
+    reading.storeAddress(second, address);
+    reading.writeAside(/*isReached*/ true, {
+        reading.resolveHere(afterFirst);
+        reading.storeAddress(first, address);
+        reading.addPending(afterFirst, reading.jump);
+    });
+    const place = CodeWriter.placeBehind(address);
+    return Value.ofStorage(place, first.type).withFixedAddress(place);
 }
 
 
@@ -932,6 +1134,7 @@ private Value chosenArm(Reading)(
     // `auto`: it can get a place that stays.
     auto chosen = expression(reading, chosenNode);
     reading.settle(chosen);
+    const chosenIsLvalue = isLvalue(reading, chosen, chosenNode);
     const setInChosen = reading.fieldsSet;
     // `auto`: the expression can be the same slice.
     auto slice = reading.fixedSlice;
@@ -947,6 +1150,8 @@ private Value chosenArm(Reading)(
     }
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
+    if (chosenIsLvalue && chosen.type == other.type)
+        reading.lastRead.choiceOfPlaces = node;
     stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
     const isUnified =
         chosen.type != other.type && Operands(chosen, other).areFloating;

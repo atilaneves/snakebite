@@ -235,7 +235,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message,
-                expansion, templateMixin, scopeGuard, tryFinally:
+                expansion, templateMixin, scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             const meaning =
                 meaningOf(*reading.elaboration, reading.source, node);
@@ -1140,7 +1140,7 @@ package bool isOfVariable(Reading)(
                 enumConstant, enumType, enumMember, successor, aggregate, field,
                 template_, templateParameter, aliasAssign, staticVariable,
                 staticIf, staticForeach, staticAssert, assert_, expansion,
-                templateMixin, bases, scopeGuard, tryFinally:
+                templateMixin, bases, scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             return false;
     }
@@ -1156,6 +1156,15 @@ package bool isVariable(Reading)(ref Reading reading, in NodeIndex node) {
     return reading.node(node).isIdentifier
         && !isThis(reading, node)
         && meaningOf(*reading.elaboration, reading.source, node).isLocal;
+}
+
+
+// As above, for a variable of the module too.
+package bool isNamedVariable(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+
+    return isVariable(reading, node) || (reading.node(node).isIdentifier
+        && meaningOf(*reading.elaboration, reading.source, node).isVariable);
 }
 
 
@@ -2413,7 +2422,11 @@ private Value indexOf(Reading)(
 
     const index = reading.parts!IndexParts(node).index;
     const length = lengthBefore(reading, array, only(index));
-    return boundAt(reading, length, index);
+    // dmd reads an index in a scope that has the `$` of the array.
+    const visible = reading.visible;
+    const bound = boundAt(reading, length, index);
+    reading.visible = visible;
+    return bound;
 }
 
 
@@ -3245,6 +3258,7 @@ private SliceOperands sliceOperands(Reading)(
     const dollar = isOfPointer ? reading.dollar : operands.length;
     const turn = reading.turn;
     const firstStart = isAssigned ? reading.mark : Reading.Mark.init;
+    const visible = reading.visible;
     const first = boundAt(reading, dollar, parts.first);
     if (isAssigned) {
         repeated.array = elements;
@@ -3254,6 +3268,9 @@ private SliceOperands sliceOperands(Reading)(
     operands.first = first;
     hold(reading, operands.first, parts.end);
     operands.end = boundAt(reading, dollar, parts.end);
+    // dmd reads the bounds in a scope that has the `$` of the array.
+    if (!isOfPointer)
+        reading.visible = visible;
     if (reading.isInvalid)
         return operands;
     if (isLast && isAssigned) {

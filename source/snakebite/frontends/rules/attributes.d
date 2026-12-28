@@ -345,7 +345,8 @@ private bool isKnownWithNoRun(Lookup)(
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
-                message, expansion, templateMixin, scopeGuard, tryFinally:
+                message, expansion, templateMixin, scopeGuard, tryFinally,
+                synchronized_:
             internalFailure("this node is no argument of an attribute");
     }
 }
@@ -718,7 +719,8 @@ private bool canNameNothing(in Node.Kind kind) @safe @nogc nothrow pure {
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
-                message, expansion, templateMixin, scopeGuard, tryFinally:
+                message, expansion, templateMixin, scopeGuard, tryFinally,
+                synchronized_:
             return false;
     }
 }

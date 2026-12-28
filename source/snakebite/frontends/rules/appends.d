@@ -31,6 +31,7 @@ package Value appendAssignment(Reading)(
 
 
 private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.entities: isNamedVariable;
     import snakebite.frontends.rules.order: canAssign;
     import snakebite.frontends.rules.value: Access;
 
@@ -40,6 +41,7 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
     auto target = targetOf(reading, parts.target);
     if (reading.isInvalid)
         return Value.init;
+    const hasTargetEffect = reading.canChangeSince(start.turn);
     const type = target.type;
     const kind = reading.elaboration.kindOf(type);
     if (kind != TypeTable.Kind.dynamicArray) {
@@ -60,6 +62,11 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
         return Value.init;
     target = settled;
     const isElement = operand._kind == Operand.Kind.element;
+    // dmd puts the element in a variable that a `goto` can skip, and so an
+    // array whose expression has an effect.
+    if (isElement && (hasTargetEffect || (!operand._value.isConstant
+            && !isNamedVariable(reading, parts.value))))
+        reading.addOutsideVariable;
     if (isElement)
         operand._value = beforeGrowth(reading, operand._value, parts.value);
     if (isSeen) {

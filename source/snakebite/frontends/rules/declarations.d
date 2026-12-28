@@ -53,7 +53,7 @@ package Meaning moduleDeclaration(Lookup)(
                 typeid_, successor, field, templateParameter, aliasAssign,
                 staticIf, staticForeach, staticAssert, assert_, attribute,
                 fullImport, message, lateName, mixedPart, expansion, fileName,
-                lineNumber, scopeGuard, tryFinally:
+                lineNumber, scopeGuard, tryFinally, synchronized_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -134,7 +134,8 @@ private Meaning declared(Lookup)(
                 super_, new_, typeid_, successor, field, templateParameter,
                 aliasAssign, staticIf, staticForeach, staticAssert, assert_,
                 attribute, fullImport, message, lateName, mixedPart, expansion,
-                templateMixin, fileName, lineNumber, scopeGuard, tryFinally:
+                templateMixin, fileName, lineNumber, scopeGuard, tryFinally,
+                synchronized_:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -379,7 +380,7 @@ package bool declareOne(Lookup)(
                 parameterType, namedArgument, typeof_, vector, is_, traits,
                 enumMember, successor, templateParameter, assert_, lateName,
                 mixedPart, super_, new_, typeid_, bases, fileName, lineNumber,
-                scopeGuard, tryFinally:
+                scopeGuard, tryFinally, synchronized_:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

@@ -1742,7 +1742,7 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     gotoCase, switch_, finalSwitch, case_, caseRange, default_,
                     label, foreach_, successor, staticVariable, lateName,
                     mixedPart, expansion, templateMixin, fileName, lineNumber,
-                    scopeGuard, tryFinally:
+                    scopeGuard, tryFinally, synchronized_:
                 return false;
         }
     return true;

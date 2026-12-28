@@ -7,9 +7,9 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
-    assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart,
-    stopAtAssignmentOfTwoTypes;
+    assignmentOf, assignmentOfChosen, branchOnChoice, branchOnLeft,
+    checkCondition, Condition, decidingValueOf, isEndOfRight, joined, logicalStart,
+    readRight, stopAtAssignmentOfTwoTypes;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -150,7 +150,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message,
-                expansion, templateMixin, scopeGuard, tryFinally:
+                expansion, templateMixin, scopeGuard, tryFinally, synchronized_:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
@@ -294,6 +294,7 @@ private Discarded discardedLogical(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.constructors: joinRight;
+    import snakebite.frontends.rules.lifetimes: endExpression;
 
     scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -305,10 +306,11 @@ private Discarded discardedLogical(Reading)(
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Discarded right;
-    if (!isRead)
-        reading.readDropped({ right = discarded(reading, rightNode); });
-    else
+    readRight(reading, left, deciding, {
         right = discarded(reading, rightNode);
+        if (isEndOfRight(left))
+            endExpression(reading, reading.firstTemporary, rightNode);
+    });
     joinRight(reading, before, isRead);
     checkCondition(reading, right.value, rightNode);
     if (reading.isInvalid)
@@ -341,18 +343,15 @@ private Discarded discardedConditional(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.constructors: joinPaths;
+    import snakebite.frontends.rules.lifetimes: Arms;
 
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
-    const start = reading.mark;
+    const startOfCode = reading.position;
     CodeWriter.PendingJumps toSecond;
-    const truth = branchOn(
-        reading,
-        parts.condition,
-        /*jumpWhen*/ false,
-        toSecond,
-    ).truth;
+    const truth = branchOnChoice(reading, parts, toSecond);
+    const hasCondition = truth == Truth.unknown;
     // Reads the arm at `arm`, which D chooses when the condition is `chosen`.
     Discarded readArm(in NodeIndex arm, in Truth chosen) {
         Discarded result;
@@ -362,22 +361,23 @@ private Discarded discardedConditional(Reading)(
             reading.readDropped({ result = discarded(reading, arm); });
         return result;
     }
-    if (truth != Truth.unknown) {
-        // dmd drops the condition, also when it has effects.
-        reading.discardSince(start);
-        toSecond = CodeWriter.PendingJumps.init;
-    }
     const beforeArms = reading.fieldsSet;
+    // `auto`: the arms change it.
+    auto arms = Arms.at(reading, startOfCode);
     const first = readArm(parts.first, Truth.alwaysTrue);
     CodeWriter.PendingJumps end;
     if (truth == Truth.unknown)
         reading.addPending(end, reading.jump);
     reading.resolveHere(toSecond);
+    arms.startSecond(reading);
     const setInFirst = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     const second = readArm(parts.second, Truth.alwaysFalse);
     joinPaths(reading, setInFirst);
+    if (hasCondition)
+        arms.endSecond(reading);
     reading.resolveHere(end);
+    arms.end(reading);
 
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))
         reading.notImplemented(

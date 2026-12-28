@@ -220,7 +220,8 @@ private Meaning anyMeaningOf(Lookup)(
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
-                message, expansion, templateMixin, scopeGuard, tryFinally:
+                message, expansion, templateMixin, scopeGuard, tryFinally,
+                synchronized_:
             internalFailure("this node is not a type or an expression");
     }
 }

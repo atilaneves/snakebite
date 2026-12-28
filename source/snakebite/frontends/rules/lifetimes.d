@@ -11,12 +11,12 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.functions: Finding, isBroken;
-import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
-import snakebite.frontends.syntax.representation: Node;
+import snakebite.frontends.syntax.representation: BasicType, ConditionalParts;
+import snakebite.language.control.protection: EndFlag;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import std.typecons: Flag, Nullable;
 
@@ -38,6 +38,16 @@ package struct StoredValue {
             node,
         );
     }
+}
+
+
+// An arm of a `?:` for the end of a value that is made in it.
+package struct Arm {
+    // The frame slot, one byte, that keeps the condition of the `?:`: see
+    // `snakebite.language.control.protection.isConditionKept`.
+    package size_t condition;
+    // Whether it is the arm for a condition that is true.
+    package bool isFirst;
 }
 
 
@@ -67,6 +77,15 @@ package struct Live {
     // An exception from this instruction on does not, for a value that is an
     // argument of a call.
     package Nullable!size_t endProtected;
+    // The arms that the value is made in, the outermost first. Empty for a
+    // value that each path of the full expression makes.
+    package const(Arm)[] arms;
+    // The frame slot with the `EndFlag` of the value, or null when the
+    // expression has no `?:` around the value.
+    package Nullable!size_t endFlag;
+    // The frame slot that says whether the program came to `endProtected`: dmd
+    // has a variable for it, `__gate`. It is null when `endFlag` is.
+    package Nullable!size_t isPassed;
     // The instruction that makes the value while it has no place.
     private Nullable!size_t _instruction;
 
@@ -77,6 +96,12 @@ package struct Live {
         return _instruction.isNull
             ? other.isAt(value.place)
             : other.isResult && other.instruction == _instruction.get;
+    }
+
+    // Whether dmd has a variable for the value that the full expression
+    // destroys.
+    package bool isVariable() const @safe @nogc nothrow pure {
+        return state != State.moved || !endProtected.isNull;
     }
 
     // The value gets the place `place`.
@@ -166,7 +191,23 @@ package void addUnowned(Reading)(
         live._instruction = value.instruction;
     else
         live.value.place = value.place;
+    if (reading.isConditional) {
+        live.endFlag = reading.temporary(BasicType.ubyte_);
+        write(reading, EndFlag.waiting, live.endFlag.get);
+        live.isPassed = reading.temporary(BasicType.bool_);
+        reading.loadFlag(live.isPassed.get, false);
+    }
     reading.addLive(live);
+}
+
+
+// Writes `flag` to the frame at `place`.
+private void write(Reading)(
+    ref Reading reading,
+    in EndFlag flag,
+    in size_t place,
+) {
+    reading.store(Value.ofConstant(flag, BasicType.ubyte_), place);
 }
 
 
@@ -274,14 +315,11 @@ package Value kept(Reading)(
         return value;
     if (value.isConstant)
         reading.notImplemented(node, "a temporary with the initial value");
-    if (reading.isConditional)
-        reading.notImplemented(
-            node,
-            "a value to destroy in a part of an expression that can be skipped",
-        );
     const settled = reading.settled(value);
-    if (lifetime.isDestroyed)
+    if (lifetime.isDestroyed) {
         take(reading, settled, Live.State.owned, node);
+        reading.addDestroyedVariable;
+    }
     // `auto`: something has the storage now, but the value has no address.
     auto result = Value.ofStorage(settled.place, value.type);
     result.addressable = Addressable.no;
@@ -383,6 +421,11 @@ private void endTemporaries(Reading)(
         if (reading.isInvalid)
             return;
         const live = reading.live(i);
+        if (live.arms.length != 0) {
+            if (live.isVariable)
+                endInArm(reading, live);
+            continue;
+        }
         const isTaken = live.state == Live.State.moved;
         const end = isTaken
             ? live.endProtected
@@ -408,6 +451,127 @@ private void endTemporaries(Reading)(
 }
 
 
+// Ends `live`, a value that is made in an arm of a `?:`: destroys it if the
+// program took the arm and no function that got it destroys it. An exception
+// runs this code too, also one that comes after the other arm.
+private void endInArm(Reading)(ref Reading reading, in Live live) {
+    import snakebite.frontends.rules.unwinding: protectInArm;
+
+    const end = reading.numInstructions;
+    write(reading, EndFlag.ended, live.endFlag.get);
+    const first = reading.numInstructions;
+    CodeWriter.PendingJumps over;
+    void skipWhen(in bool value, in size_t place) {
+        reading.addPending(
+            over,
+            reading.branch(/*jumpWhen*/ value, place, bool.sizeof),
+        );
+    }
+    foreach (arm; live.arms)
+        skipWhen(!arm.isFirst, arm.condition);
+    if (live.state == Live.State.moved)
+        skipWhen(true, live.isPassed.get);
+    destroy(reading, live.value);
+    reading.resolveHere(over);
+    static if (Reading.hasCode)
+        protectInArm(reading, live, end, first);
+}
+
+
+// The place in the code of the arms of a `?:`, and what they make.
+package struct Arms {
+    // Where the code of the `?:` starts.
+    private CodeWriter.Position _start;
+    // Where the code of the second arm starts.
+    private CodeWriter.Position _second;
+    // The number of the first value to destroy that each arm makes.
+    private uint _firstLive;
+    private uint _secondLive;
+    // The slot that keeps the condition, or null when no value needs it.
+    private Nullable!size_t _condition;
+
+    // `start` is where the code of the `?:` starts. The next instruction is the
+    // first one of the first arm.
+    package static Arms at(Reading)(
+        ref const Reading reading,
+        in CodeWriter.Position start,
+    ) {
+        return Arms(start, _firstLive: reading.numLives);
+    }
+
+    // The second arm starts here.
+    package void startSecond(Reading)(ref const Reading reading) {
+        _second = reading.position;
+        _secondLive = reading.numLives;
+    }
+
+    // The code that gives the second arm its value is complete, and no result
+    // in it waits for a place.
+    package void endSecond(Reading)(ref Reading reading) {
+        // Most arms make nothing that has a destructor.
+        if (reading.numLives != _firstLive && !reading.isInvalid
+                && hasVariableFrom(reading, _firstLive)) {
+            _condition = reading.temporary(BasicType.bool_);
+            writeAt(reading, _second, /*truth*/ false);
+        }
+    }
+
+    // The code of the `?:` is complete.
+    package void end(Reading)(ref Reading reading) {
+        if (_condition.isNull || reading.isInvalid)
+            return;
+        writeAt(reading, _start, /*truth*/ true);
+        foreach (i; _firstLive .. reading.numLives)
+            reading.putInArm(i, Arm(_condition.get, i < _secondLive));
+    }
+
+    // dmd writes the condition one time, before both arms. Only the end of
+    // their values reads it, so this code writes the condition of the first
+    // arm before the `?:` and that of the second one where that starts.
+    private void writeAt(Reading)(
+        ref Reading reading,
+        in CodeWriter.Position place,
+        in bool truth,
+    ) {
+        const end = reading.position;
+        reading.loadFlag(_condition.get, truth);
+        reading.exchange(place, end);
+    }
+}
+
+
+// Whether dmd has a variable for one of the values to destroy from the one with
+// the number `first` on.
+private bool hasVariableFrom(Reading)(
+    ref const Reading reading,
+    in uint first,
+) {
+    import std.algorithm.searching: any;
+    import std.range: iota;
+
+    return iota(first, reading.numLives)
+        .any!(i => reading.live(i).isVariable);
+}
+
+
+// Whether an arm of the `?:` with the parts `parts` makes a value that the full
+// expression destroys. This reads the arms one time more, so the caller asks
+// only for a condition whose truth is known and that has effects.
+package bool isValueInArm(Reading)(
+    ref Reading reading,
+    in ConditionalParts parts,
+) {
+    import snakebite.frontends.rules.expressions: expression;
+
+    const before = reading.fieldsSet;
+    const numBefore = reading.numDestroyedVariables;
+    foreach (arm; [parts.first, parts.second])
+        reading.readDropped({ expression(reading, arm); });
+    reading.fieldsSet = before;
+    return reading.numDestroyedVariables != numBefore;
+}
+
+
 // Whether dmd destroys the value for an exception: see `Live.endProtected`.
 private bool isEndedByThrow(in Live live) @safe @nogc nothrow pure {
     return !live.firstProtected.isNull
@@ -427,7 +591,10 @@ private void orderProtection(Reading)(ref Reading reading, in uint first) {
     // `auto`: a range is mutable.
     auto ended = iota(first, reading.numLives)
         .filter!(i => reading.live(i).isEndedByThrow);
-    auto completions = ended.map!(i => reading.live(i).firstProtected.get);
+    auto completions = ended.map!(
+        // The numbers change in an array of their own.
+        i => cast(size_t) reading.live(i).firstProtected.get,
+    );
     // Few expressions have a constructor with a value to destroy in it.
     if (completions.save.isSorted)
         return;
@@ -448,28 +615,23 @@ package Value resultAtEnd(Reading)(
     in FullExpressionEnd.Position position,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.lvalues: isLvalue;
     import snakebite.frontends.rules.order: withOwnPlace;
 
     if (reading.isInvalid)
         return value;
-    const hasDestructors = reading.hasTemporaries;
+    if (!reading.hasTemporaries) {
+        // A function can have got the values that the expression made.
+        endExpression(reading, reading.firstTemporary, node);
+        return value;
+    }
     const facts = FullExpressionEnd.Result(
-        isLvalue: value.isShared && !value.isOfCall,
-        hasDestructors: hasDestructors,
+        isLvalue: isLvalue(reading, value, node),
+        hasDestructors: true,
     );
-    const isConditional = reading.node(unmixed(reading, node)).kind
-        == Node.Kind.conditional;
-    if (hasDestructors && isConditional)
-        reading.notImplemented(
-            node,
-            "a `?:` with values to destroy as the result of an expression",
-        );
-    // Not `auto`, which is `const` here: it can get another place.
-    Value result = value;
-    if (FullExpressionEnd.readsResultAfter(position, facts))
-        result = withOwnPlace(reading, value);
-    else if (hasDestructors && !value.isConstant)
-        result = reading.owned(value);
+    const result = FullExpressionEnd.readsResultAfter(position, facts)
+        ? withOwnPlace(reading, value)
+        : value.isConstant ? value : reading.owned(value);
     endExpression(reading, reading.firstTemporary, node);
     return result;
 }
@@ -558,14 +720,13 @@ private struct CopiedFields {
 
         if (_protected.length == 0)
             return;
-        CodeWriter.PendingJumps over;
-        reading.addPending(over, reading.jump);
-        foreach_reverse (each; _protected)
-            writePostblitCatch(reading, each.first, {
-                foreach_reverse (field; each.fields)
-                    destroy(reading, field);
-            });
-        reading.resolveHere(over);
+        reading.writeAside(/*isReached*/ true, {
+            foreach_reverse (each; _protected)
+                writePostblitCatch(reading, each.first, {
+                    foreach_reverse (field; each.fields)
+                        destroy(reading, field);
+                });
+        });
     }
 }
 
@@ -681,7 +842,6 @@ package void eachElement(alias each, Reading)(
 ) {
     import snakebite.backends.bytecode.writer:
         Arithmetic, arithmeticHandler, threeAddress;
-    import snakebite.frontends.syntax.representation: BasicType;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;

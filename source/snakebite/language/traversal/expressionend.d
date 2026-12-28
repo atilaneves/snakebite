@@ -74,10 +74,37 @@ public struct FullExpressionEnd {
         }
     }
 
+    // What dmd's glue code knows of an expression that is no `?:`.
+    public struct Operand {
+        // Whether it names storage: a variable, a field that is no bit field,
+        // a dereference or an element.
+        public bool isStorage;
+        // Whether the address of the storage is the result of a call.
+        public bool isOfCall;
+        // With position independent code, a call gives the address of a
+        // thread-local variable.
+        public bool isThreadLocal;
+    }
+
+    // Whether dmd's glue code turns an expression into a memory reference
+    // (`elemIsLvalue`).
+    public static bool isLvalue(in Operand operand)
+        @safe @nogc nothrow pure
+    {
+        return operand.isStorage && !operand.isOfCall
+            && !operand.isThreadLocal;
+    }
+
+    // As above, for a `?:` whose arms have these answers.
+    public static bool isLvalueOfArms(in bool first, in bool second)
+        @safe @nogc nothrow pure
+    {
+        return first && second;
+    }
+
     // What decides when the result of a full expression is read.
     public struct Result {
-        // Whether dmd's glue code turns the result into a memory reference
-        // (`elemIsLvalue`).
+        // See `FullExpressionEnd.isLvalue`.
         public bool isLvalue;
         // Whether the expression made temporaries that it destroys.
         public bool hasDestructors;

@@ -8,12 +8,14 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.downcasts: Downcast;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
-import snakebite.frontends.rules.jumps: Visible;
-import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.jumps: Goto, Label, Target, Visible;
+import snakebite.frontends.rules.lifetimes: Arm, Live;
+import snakebite.frontends.rules.lvalues: LastRead;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, LocalIndex, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
+import snakebite.frontends.rules.switches: CaseJump, Switch;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.unwinding: OpenGuard, Unwinding;
 import snakebite.frontends.rules.value: Owner, Value;
@@ -133,6 +135,24 @@ package struct FieldsSet {
 
     package bool isEmpty() const @safe @nogc nothrow pure {
         return _fields == 0;
+    }
+
+    // Whether one of the fields that `later` has and that this does not have is
+    // in `other`.
+    package bool sharesNewOf(in FieldsSet later, in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        return (later._fields & ~_fields & other._fields) != 0;
+    }
+
+    // This with the fields of `other` too.
+    package FieldsSet withFieldsOf(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        // Not `auto`, which is `const` here: it gets the fields.
+        FieldsSet result = this;
+        result._fields |= other._fields;
+        return result;
     }
 
     // What the code after two paths, this one and `other`, has.
@@ -336,9 +356,18 @@ package struct Reading(Lookup, Writer) {
     package uint firstLabel;
     package uint firstGoto;
     package uint firstSwitch;
+    // The first label that a `goto` at the position can have: D permits no jump
+    // out of the statement of a guard that runs at each end of its scope.
+    package uint firstLabelOfGuard;
+    // The first `goto` that a label at the position can have: D permits no jump
+    // into the statement of a guard.
+    package uint firstGotoOfGuard;
     // The label of the statement that comes next, or none.
     package IdentifierNumber label;
     package Visible visible;
+    // The slot of `OpenGuard.isThrown` for the labelled statement that comes,
+    // or null when it is no `scope(success)`.
+    package Nullable!size_t successFlag;
     // How many variables the function declared up to now.
     private uint _numVariables;
     // How many of `Elaboration.targets` are around the innermost part that no
@@ -360,7 +389,11 @@ package struct Reading(Lookup, Writer) {
     // How many expressions around the position have a part that the program
     // can skip.
     package uint numConditional;
-    // The last such use.
+    // How many variables `addDestroyedVariable` added.
+    private uint _numDestroyedVariables;
+    // What the rules read last, to tell which expressions are places for dmd.
+    package LastRead lastRead;
+    // The last field of a struct literal that the rules read.
     package FieldOfLiteral fieldOfLiteral;
     // The last name of a variable whose length D takes for a constant.
     package FixedSlice fixedSlice;
@@ -431,8 +464,8 @@ package struct Reading(Lookup, Writer) {
         this.writer = writer;
         firstLive = firstTemporary = numLives;
         firstTarget = elaboration.targets.length;
-        firstLabel = elaboration.labels.length;
-        firstGoto = elaboration.gotos.length;
+        firstLabel = firstLabelOfGuard = elaboration.labels.length;
+        firstGoto = firstGotoOfGuard = elaboration.gotos.length;
         firstSwitch = elaboration.switches.length;
     }
 
@@ -449,6 +482,22 @@ package struct Reading(Lookup, Writer) {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
         return numConditional.setUntilEnd(numConditional + 1);
+    }
+
+    // Reads, with `read`, the right operand of a `&&` or a `||`: dmd ends what
+    // it makes at its end, as for a whole expression.
+    package void readRightOperand(Read)(scope Read read) {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        const outerConditional = numConditional.setUntilEnd(0);
+        const outerTemporary = firstTemporary.setUntilEnd(numLives);
+        const outerBranches = numBranches.setUntilEnd(numBranches + 1);
+        const throwingBefore = _throwingBefore;
+        const throwingOfCopy = _throwingOfLastCopy;
+        startThrowing;
+        read();
+        _throwingBefore = throwingBefore;
+        _throwingOfLastCopy = throwingOfCopy;
     }
 
     // The program can skip a part of the statement that is read until the
@@ -478,8 +527,48 @@ package struct Reading(Lookup, Writer) {
         return _elaboration.lives.length;
     }
 
-    package Live live(in uint index) const @safe @nogc nothrow pure {
+    package ref const(Live) live(in uint index) const return
+        @safe @nogc nothrow pure
+    {
         return _elaboration.lives[index];
+    }
+
+    package ref Target targetAt(in uint index) return @safe @nogc nothrow pure {
+        return _elaboration.targets[index];
+    }
+
+    package ref const(Label) labelAt(in uint index) const return
+        @safe @nogc nothrow pure
+    {
+        return _elaboration.labels[index];
+    }
+
+    package ref Goto forwardGoto(in uint index) return
+        @safe @nogc nothrow pure
+    {
+        return _elaboration.gotos[index];
+    }
+
+    package ref Switch switchAt(in uint index) return @safe @nogc nothrow pure {
+        return _elaboration.switches[index];
+    }
+
+    package ref CaseJump caseJump(in uint index) return
+        @safe @nogc nothrow pure
+    {
+        return _elaboration.caseJumps[index];
+    }
+
+    package uint addCaseJump(in CaseJump jump) {
+        return _elaboration.caseJumps.put(jump);
+    }
+
+    package void loadStaticAddress(in size_t place, in TypeFacts facts) {
+        import snakebite.native.address: Target;
+
+        const own = _elaboration.staticData(facts);
+        const address = Address(Target.Kind.staticData, own.ptr, own.where);
+        loadFixedAddress(place, address);
     }
 
     package void addLive(in Live live) {
@@ -532,6 +621,15 @@ package struct Reading(Lookup, Writer) {
                 live.firstProtected = numInstructions;
     }
 
+    // The code before a call is complete that gets `value`, a new value of the
+    // full expression.
+    package void passTo(in Value value) {
+        const live = newOne(value);
+        if (live !is null && !live.endProtected.isNull
+                && !live.isPassed.isNull)
+            loadFlag(live.isPassed.get, true);
+    }
+
     // What takes the new value `value` of the full expression destroys it, but
     // an exception in the code up to here ends it. dmd gives it a variable that
     // starts after the values that its own code made.
@@ -539,6 +637,7 @@ package struct Reading(Lookup, Writer) {
         import std.algorithm.mutation: bringToFront;
         import std.algorithm.searching: countUntil;
 
+        addDestroyedVariable;
         static if (hasCode) {
             // `auto`: it changes.
             auto live = newOne(value);
@@ -599,8 +698,10 @@ package struct Reading(Lookup, Writer) {
                         *place = movedEnd(place.get);
             enum oneInstruction = 1;
             if (hasUnwinding)
-                _unwinding.move((in size_t instruction) =>
-                    movedEnd(instruction + oneInstruction) - oneInstruction
+                _unwinding.move(
+                    start,
+                    (in size_t instruction) =>
+                        movedEnd(instruction + oneInstruction) - oneInstruction,
                 );
         }
     }
@@ -619,6 +720,29 @@ package struct Reading(Lookup, Writer) {
     // The number of values to destroy that the code had at `mark`.
     package uint numLivesAt(in Mark mark) const @safe @nogc nothrow pure {
         return mark._numLives;
+    }
+
+    // Writes `flag` to the byte of the frame at `place`.
+    package void loadFlag(in size_t place, in bool flag) {
+        store(Value.ofConstant(flag, BasicType.bool_), place);
+    }
+
+    // Writes, with `write`, code that only jumps get to. `isReached` says
+    // whether control gets to the position: it then goes on after the code.
+    package void writeAside(Write)(in bool isReached, scope Write write) {
+        CodeWriter.PendingJumps over;
+        if (isReached)
+            writer.addPending(over, writer.jump);
+        write();
+        writer.resolveHere(over);
+    }
+
+    // The value to destroy with the number `number` is made in `arm`, which is
+    // around the arms that it is in already.
+    package void putInArm(in uint number, in Arm arm) {
+        // `auto`: it gets the arm.
+        auto live = &elaboration.lives[number];
+        live.arms = arm ~ live.arms;
     }
 
     // Puts the `num` values to destroy from the one with the number `first` on
@@ -667,6 +791,27 @@ package struct Reading(Lookup, Writer) {
         visible.isLastOutside = false;
         if (!canCaseSkip)
             visible.lastForCase = _numVariables;
+    }
+
+    // dmd gives a value in an expression a variable in the scope of the
+    // statement: D permits no `goto` that skips it, but it permits a case of a
+    // `switch` after it.
+    package void addTemporaryVariable() @safe @nogc nothrow pure {
+        addVariable(/*canCaseSkip*/ true);
+    }
+
+    // As `addTemporaryVariable`, for a variable whose value the full expression
+    // destroys. What takes a value, such as a function that gets it as an
+    // argument, destroys the value itself.
+    package void addDestroyedVariable() @safe @nogc nothrow pure {
+        ++_numDestroyedVariables;
+        addTemporaryVariable;
+    }
+
+    // How many of these variables the rules read, also in parts that dmd drops
+    // later.
+    package uint numDestroyedVariables() const @safe @nogc nothrow pure {
+        return _numDestroyedVariables;
     }
 
     // The function gets a variable or a constant that is not in its frame.

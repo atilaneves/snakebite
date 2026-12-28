@@ -270,7 +270,7 @@ private Value constructedWith(Reading, PutArguments)(
 ) {
     import snakebite.frontends.rules.contexts: giveContexts;
     import snakebite.frontends.rules.lifetimes:
-        checkEnd, IsComplete, StoredValue;
+        checkEnd, IsComplete, isDestroyed, StoredValue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     // `auto`: the rules change it.
@@ -283,6 +283,10 @@ private Value constructedWith(Reading, PutArguments)(
     // `auto`: it gets the owner of what the arguments refer to.
     auto result = Value.ofNew(place, type);
     addUnowned(reading, result, node, IsComplete.no);
+    // dmd has no variable for one that a `new` makes, which has no destructor
+    // here.
+    if (isDestroyed(reading, type))
+        reading.addTemporaryVariable;
     const firstCalled = elaboration.callArguments.length;
     const called = Callee(constructor, HasReceiver.yes);
     const truncated = elaboration.startCallArguments;
@@ -918,6 +922,13 @@ private bool readArguments(Reading, Arguments)(
                 codeBefore.get.moveToEnd(reading, node, firstCalled);
         }
     }
+    if (hasDestroyed)
+        foreach (
+            argument;
+            elaboration.callArguments.items[firstCalled + callee.hasReceiver
+                .. $]
+        )
+            reading.passTo(argument.value);
     return true;
 }
 

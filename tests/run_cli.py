@@ -11772,6 +11772,95 @@ def test_aggregate_template_mixin_declarations(
     assert result.returncode == 0, output(result)
 
 
+# A conditional whose two arms are lvalues selects a place. The return
+# reads that place after the temporary in the index is destroyed.
+# DMD CTFE reads the value before destruction in these programs.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "value_type, expression",
+    [
+        pytest.param(
+            "int",
+            "outer ? (inner ? cells[change] : cells[1])"
+            " : (inner ? cells[2] : cells[3])",
+            id="nested-lvalues",
+        ),
+        pytest.param(
+            "double", "outer ? cells[change] : cells[3]", id="double-lvalues",
+        ),
+    ],
+)
+def test_conditional_reads_selected_place_after_cleanup(
+    tmp_path: Path, runner: str, value_type: str, expression: str,
+) -> None:
+    selected = expression.replace("change", "Change(&cells[0], 0).index")
+    write(tmp_path / "app" / "app.d", f"""
+        module app;
+
+        struct Change {{
+            {value_type}* cell;
+            int index;
+            ~this() {{ *cell = 3; }}
+        }}
+
+        {value_type} select(bool outer, bool inner) {{
+            {value_type}[4] cells = [6, 7, 8, 9];
+            return {selected};
+        }}
+
+        int main() {{ return select(true, true) == 3 ? 0 : 1; }}
+        """)
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+# DMD folds a logical operator with an identity operand to the indexed
+# place. The condition or return reads it after destruction changes it.
+# DMD CTFE reads the value before destruction in these programs too.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            "if (true && cell) return true; return false;", id="if-left-identity",
+        ),
+        pytest.param("return cell || false;", id="return-right-identity"),
+    ],
+)
+def test_folded_logical_reads_selected_place_after_cleanup(
+    tmp_path: Path, runner: str, body: str,
+) -> None:
+    statements = body.replace("cell", "cells[Change(&cells[0], 0).index]")
+    write(tmp_path / "app" / "app.d", f"""
+        module app;
+
+        struct Change {{
+            bool* cell;
+            int index;
+            ~this() {{ *cell = false; }}
+        }}
+
+        bool selected() {{
+            bool[1] cells = [true];
+            {statements}
+        }}
+
+        int main() {{ return selected() ? 1 : 0; }}
+        """)
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 # The tests can run in parallel (see build/pytest-workers.sh) because the
 # state that they share, the `.snakebite` directory and the dub package store,
 # is keyed by project path and published with an atomic rename.

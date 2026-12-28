@@ -1559,6 +1559,21 @@ package(snakebite) struct CodeWriter {
         pending._last = instructionIndex;
     }
 
+    // Adds the jumps of `other` to `pending`.
+    package(snakebite) void addPending(
+        ref PendingJumps pending,
+        in PendingJumps other,
+    ) {
+        if (other.isEmpty)
+            return;
+        // `auto`: it goes to the first jump of `other`, which has no next one.
+        auto field = targetOf(other._last);
+        while (*field != PendingJumps.noJump)
+            field = targetOf(*field);
+        *field = pending._last;
+        pending._last = other._last;
+    }
+
     // Gives each jump of `pending` the target `target`.
     package(snakebite) void resolve(
         ref PendingJumps pending,
@@ -2063,6 +2078,12 @@ package(snakebite) struct CodeWriter {
     // goes on.
     package(snakebite) void endRange() {
         emit(&opRangeEnd, unused, unused, unused);
+    }
+
+    // As `endRange`, for the cleanup of a value whose `EndFlag` is in the frame
+    // at `flag`.
+    package(snakebite) void endValue(in size_t flag) {
+        emit(&opValueEnd, flag, unused, size_t.sizeof);
     }
 
     // An exception that the class `type` or a class under it has, and that

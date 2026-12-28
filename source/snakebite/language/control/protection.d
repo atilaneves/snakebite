@@ -153,3 +153,50 @@ public bool isParameterProtected(in StatementExits before)
 
     return before != onlyFalling;
 }
+
+
+// What dmd knows of a `?:` when it decides if it keeps the condition.
+public struct ConditionFacts {
+    // Whether dmd replaces the condition with a constant.
+    public bool isConstant;
+    // Whether an arm, also one that the program never takes, makes a value that
+    // the full expression destroys.
+    public bool hasValueToEnd;
+}
+
+
+// Whether the condition of a `?:` goes into a variable, `__cond` (`hookDtors`
+// in `expressionsem.d` of dmd). There is one for each evaluation of the `?:`,
+// written before an arm starts. The end of a value that an arm made asks each
+// such variable around the value, the outermost first, if the program took the
+// arm. dmd does not fold a condition that it keeps, also when it knows the
+// truth of it: the effects of `f() && false` stay.
+public bool isConditionKept(in ConditionFacts facts) @safe @nogc nothrow pure {
+    return facts.hasValueToEnd && !facts.isConstant;
+}
+
+
+// What the variable `__flag` says of a value that a full expression destroys.
+// The glue code of dmd (`el_ctor_dtor` in `elem.d`) writes `waiting` before the
+// code that makes the value and `ended` before the code that destroys it on the
+// normal path. An exception runs the same code to destroy the value, and asks
+// the variable after it: with `ended`, the exception goes on no further, and
+// the program continues there as if nothing threw.
+//
+// The path through the other arm of a `?:` does not write the variable. An
+// exception after that arm then finds what an earlier evaluation of the
+// expression left in it, or memory that nothing wrote. This is a defect of dmd
+// that a program can see, so the backends have it too. The variable is always
+// `waiting` for a value that each path makes.
+public enum EndFlag: ubyte {
+    waiting,
+    ended,
+}
+
+
+// Whether an exception goes on after the end of a value whose flag is `flag`.
+// Memory that nothing wrote can have another value than those of `EndFlag`:
+// dmd compares the byte with `ended`.
+public bool goesOnAfterEnd(in ubyte flag) @safe @nogc nothrow pure {
+    return flag != EndFlag.ended;
+}

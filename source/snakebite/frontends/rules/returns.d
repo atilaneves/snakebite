@@ -18,7 +18,8 @@ import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.unwinding:
-    endExit, Exit, leave, placeOfResult, returnsThroughGuard;
+    endExit, leave, placeOfResult, returning,
+    returnsThroughGuard;
 import snakebite.frontends.rules.value: Owner, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Node, SlotUse;
@@ -196,7 +197,7 @@ private void readReturns(Reading)(
         }
         case compound, if_, while_, do_, for_, foreach_, with_, switch_,
                 finalSwitch, case_, caseRange, default_, label, staticIf,
-                staticForeach, scopeGuard, tryFinally:
+                staticForeach, scopeGuard, tryFinally, synchronized_:
             foreach (child; reading.children(node))
                 readReturns(
                     reading,
@@ -302,7 +303,7 @@ package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
 
 private void returnNothing(Reading)(ref Reading reading, in NodeIndex node) {
     endExpression(reading, reading.firstTemporary, node);
-    if (!leave(reading, reading.firstLive, Exit.return_))
+    if (!leave(reading, reading.firstLive, returning))
         return;
     reading.returnVoid;
     endExit(reading);
@@ -357,13 +358,13 @@ private void returnValue(Reading)(
         // value came from, and a run asks for that.
         if (isArray)
             stopNext(reading, node, StoppedOperation.guardedResult);
-        leave(reading, reading.firstLive, Exit.return_);
+        leave(reading, reading.firstLive, returning);
         return;
     }
     // The destructor of a variable can change what the value is a part of.
     const canChange = reading.numLives != reading.firstLive;
     const returned = canChange ? reading.owned(result) : result;
-    if (!leave(reading, reading.firstLive, Exit.return_))
+    if (!leave(reading, reading.firstLive, returning))
         return;
     if (isArray)
         noteReturnedArray(reading, returned, reading.firstChild(node));
@@ -426,7 +427,7 @@ private void returnInMemory(Reading)(
     const isArray = isStaticArray(reading, value.type);
     if (isArray && returnsThroughGuard(reading))
         stopNext(reading, node, StoppedOperation.guardedResult);
-    if (!leave(reading, reading.firstLive, Exit.return_))
+    if (!leave(reading, reading.firstLive, returning))
         return;
     if (isArray)
         noteReturnedArray(reading, value, operandNode);
@@ -499,10 +500,10 @@ private void returnPlace(Reading)(
         const place = placeOfResult(reading, TypeFacts.pointer);
         reading.copyValue(place, address, TypeFacts.pointer.size);
         stopNext(reading, node, StoppedOperation.guardedResult);
-        leave(reading, reading.firstLive, Exit.return_);
+        leave(reading, reading.firstLive, returning);
         return;
     }
-    if (!leave(reading, reading.firstLive, Exit.return_))
+    if (!leave(reading, reading.firstLive, returning))
         return;
     reading.noteReturned(value);
     reading.returnLast(address, TypeFacts.pointer.size);
