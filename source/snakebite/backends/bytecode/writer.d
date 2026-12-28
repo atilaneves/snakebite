@@ -1496,9 +1496,10 @@ package(snakebite) struct CodeWriter {
 
     // Calls through `site`, whose arguments are in `window`, and leaves the
     // result at `destination` or, for `discardResult`, nowhere. `calleeNumber`
-    // is a field of the site.
+    // is a field of the site. A site is large, so the caller lends its own, and
+    // it gets the fields of the window here.
     package(snakebite) void callInWindow(
-        CallSite site,
+        ref CallSite site,
         in CallSite.Window window,
         in size_t destination,
         in uint calleeNumber = 0,
@@ -1506,7 +1507,7 @@ package(snakebite) struct CodeWriter {
         const siteIndex = code.callSites.length;
         site.useWindow(window);
         site.calleeNumber = calleeNumber;
-        code.callSites ~= site;
+        code.callSites.addUnset = site;
         emit(windowCallHandler(destination), destination, siteIndex, unused);
         _callsEnd = numInstructions;
     }
@@ -1514,7 +1515,7 @@ package(snakebite) struct CodeWriter {
     // As above, for a `site` whose callee is the value of a pointer to a
     // function. `signature` is that of the type of the function.
     package(snakebite) void callThroughPointer(
-        CallSite site,
+        ref CallSite site,
         const(imported!"snakebite.native.signature".Signature)* signature,
         in CallSite.Window window,
         in size_t destination,
@@ -1523,7 +1524,7 @@ package(snakebite) struct CodeWriter {
         site.kind = CallSite.Kind.value;
         site.value.signature = signature;
         site.useWindow(window);
-        code.callSites ~= site;
+        code.callSites.addUnset = site;
         emit(
             indirectWindowCallHandler(destination),
             destination,
@@ -1535,7 +1536,7 @@ package(snakebite) struct CodeWriter {
 
     // As `callInWindow`, for a result that waits for its place.
     package(snakebite) void callInWindow(
-        CallSite site,
+        ref CallSite site,
         in CallSite.Window window,
         in uint calleeNumber,
     ) {
