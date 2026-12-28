@@ -615,7 +615,7 @@ package Value resultAtEnd(Reading)(
     in FullExpressionEnd.Position position,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.lvalues: lvalueOf;
+    import snakebite.frontends.rules.lvalues: isLvalue;
     import snakebite.frontends.rules.order: withOwnPlace;
 
     if (reading.isInvalid)
@@ -625,23 +625,13 @@ package Value resultAtEnd(Reading)(
         endExpression(reading, reading.firstTemporary, node);
         return value;
     }
-    const lvalue = lvalueOf(reading, value, node, reading.lastRead);
-    // Not `auto`, which is `const` here: it can get another place.
-    Value result = lvalue.isNull ? value : lvalue.get;
     const facts = FullExpressionEnd.Result(
-        isLvalue: !lvalue.isNull,
+        isLvalue: isLvalue(reading, value, node),
         hasDestructors: true,
     );
-    if (!result.isUsable && value.isUsable)
-        reading.notImplemented(
-            node,
-            "a `?:` whose arms are places, with this type and values to "
-                ~ "destroy",
-        );
-    if (FullExpressionEnd.readsResultAfter(position, facts))
-        result = withOwnPlace(reading, result);
-    else if (!value.isConstant)
-        result = reading.owned(value);
+    const result = FullExpressionEnd.readsResultAfter(position, facts)
+        ? withOwnPlace(reading, value)
+        : value.isConstant ? value : reading.owned(value);
     endExpression(reading, reading.firstTemporary, node);
     return result;
 }

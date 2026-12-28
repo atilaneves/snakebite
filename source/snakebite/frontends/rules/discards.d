@@ -7,8 +7,8 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
-    assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, isEndOfRight, joined, logicalStart,
+    assignmentOf, assignmentOfChosen, branchOnChoice, branchOnLeft,
+    checkCondition, Condition, decidingValueOf, isEndOfRight, joined, logicalStart,
     readRight, stopAtAssignmentOfTwoTypes;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
@@ -342,20 +342,16 @@ private Discarded discardedConditional(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.conditions: isKept, jumpWhenKnown;
     import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.lifetimes: Arms;
 
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
-    const start = reading.mark;
     const startOfCode = reading.position;
     CodeWriter.PendingJumps toSecond;
-    const condition =
-        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
-    const hasCondition = isKept(reading, parts, condition);
-    const truth = hasCondition ? Truth.unknown : condition.truth;
+    const truth = branchOnChoice(reading, parts, toSecond);
+    const hasCondition = truth == Truth.unknown;
     // Reads the arm at `arm`, which D chooses when the condition is `chosen`.
     Discarded readArm(in NodeIndex arm, in Truth chosen) {
         Discarded result;
@@ -364,13 +360,6 @@ private Discarded discardedConditional(Reading)(
         else
             reading.readDropped({ result = discarded(reading, arm); });
         return result;
-    }
-    if (hasCondition)
-        jumpWhenKnown(reading, condition, /*jumpWhen*/ false, toSecond);
-    else {
-        // dmd drops the condition, also when it has effects.
-        reading.discardSince(start);
-        toSecond = CodeWriter.PendingJumps.init;
     }
     const beforeArms = reading.fieldsSet;
     // `auto`: the arms change it.

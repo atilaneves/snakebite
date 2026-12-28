@@ -216,7 +216,7 @@ package void jumpOn(Reading)(ref Reading reading, in Jump to) {
 
 // Control goes out of a loop or a `switch`, as `to` says.
 private void jumpFromTarget(Reading)(ref Reading reading, in Jump to) {
-    const firstLive = reading.elaboration.targets[to.target].firstLive;
+    const firstLive = reading.targetAt(to.target).firstLive;
     if (!leave(reading, firstLive, ControlTransfer(to)))
         return;
     const jump = reading.jump;
@@ -224,7 +224,7 @@ private void jumpFromTarget(Reading)(ref Reading reading, in Jump to) {
     if (!reading.isReached(to.target))
         return;
     // `auto`: it gets the jump.
-    auto left = &reading.elaboration.targets[to.target];
+    auto left = &reading.targetAt(to.target);
     const isBreak = to.kind == Jump.Kind.break_;
     reading.addPending(isBreak ? left.breaks : left.continues, jump);
     if (isBreak)
@@ -235,7 +235,7 @@ private void jumpFromTarget(Reading)(ref Reading reading, in Jump to) {
 
 
 private void jumpToLabel(Reading)(ref Reading reading, in Jump to) {
-    const label = reading.elaboration.labels[to.target];
+    const label = reading.labelAt(to.target);
     if (!leave(reading, label.firstLive, ControlTransfer(to)))
         return;
     reading.jump(label.place);
@@ -248,7 +248,7 @@ private void jumpToLabel(Reading)(ref Reading reading, in Jump to) {
 private void waitForLabel(Reading)(ref Reading reading, in uint number) {
     const jump = reading.jump;
     // `auto`: it gets the jump.
-    auto forward = &reading.elaboration.gotos[number];
+    auto forward = &reading.forwardGoto(number);
     forward.numLives = reading.numLives;
     if (forward.isWritten)
         reading.addPending(forward.jump, jump);

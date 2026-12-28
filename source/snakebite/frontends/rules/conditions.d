@@ -19,7 +19,7 @@ import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.floating:
     areFloating, checkZeroComparison, computedIn, floatingComparison,
     hasExcessAs, roundedArms, unifiedNumbers;
-import snakebite.frontends.rules.lvalues: LastRead, lvalueOf;
+import snakebite.frontends.rules.lvalues: isLvalue;
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
     Operands, operandsOf, unified, wordsOf;
@@ -150,10 +150,10 @@ package Condition branchOn(Reading)(
     import snakebite.frontends.rules.mixins: readPart;
 
     const item = reading.node(node);
-    if (item.kind == Node.Kind.andAnd || item.kind == Node.Kind.orOr) {
-        const result = reading.isConditional
-            ? branchOnLogical(reading, node, jumpWhen, jumps)
-            : branchOnFullExpression(reading, node, jumpWhen, jumps);
+    const isLogical = item.kind == Node.Kind.andAnd
+        || item.kind == Node.Kind.orOr;
+    if (isLogical && reading.isConditional) {
+        const result = branchOnLogical(reading, node, jumpWhen, jumps);
         stopAtTemplateIn(reading, node);
         return result;
     }
@@ -270,42 +270,6 @@ package LogicalStart!Reading logicalStart(Reading)(
     in CodeWriter.PendingJumps jumps = CodeWriter.PendingJumps.init,
 ) {
     return LogicalStart!Reading(reading.mark, jumps);
-}
-
-
-// As `branchOnLogical`, for a full expression: the values that the left operand
-// made end before the branch.
-private Condition branchOnFullExpression(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in bool jumpWhen,
-    ref CodeWriter.PendingJumps jumps,
-) {
-    import snakebite.frontends.rules.lifetimes: endExpression;
-
-    scope conditional = reading.startConditional;
-    CodeWriter.PendingJumps own;
-    const result = branchOnLogical(reading, node, jumpWhen, own);
-    if (reading.isInvalid)
-        return Condition.init;
-    if (!reading.hasTemporaries) {
-        reading.addPending(jumps, own);
-        return result;
-    }
-    if (result.truth != Truth.unknown) {
-        reading.resolveHere(own);
-        endExpression(reading, reading.firstTemporary, node);
-        return result;
-    }
-    const place = reading.temporary(BasicType.bool_);
-    reading.store(Value.ofConstant(!jumpWhen, BasicType.bool_), place);
-    reading.writeAside(/*isReached*/ true, {
-        reading.resolveHere(own);
-        reading.store(Value.ofConstant(jumpWhen, BasicType.bool_), place);
-    });
-    endExpression(reading, reading.firstTemporary, node);
-    reading.addPending(jumps, reading.branch(jumpWhen, place, bool.sizeof));
-    return result;
 }
 
 
@@ -605,23 +569,60 @@ private Condition branchOnOthers(Reading)(
 
 // The value of `a && b` or `a || b`.
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: joinRight;
-
     if (reading.source.reads == Reads.whatDecides)
         return decided(reading, node);
     scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
+    const start = logicalStart(reading);
+    // `auto`: a loop goes over it.
+    auto chain = reading.leftChain(node);
+    // `auto`: each operand can change it.
+    auto left = conditionAt(reading, chain.operand);
+    checkCondition(reading, left, chain.operand);
+    // `auto`: the next left operand can be the preceding logical expression.
+    auto leftNode = chain.operand;
+    foreach (each; chain) {
+        if (reading.isInvalid)
+            return Value.init;
+        left = logicalWithLeft(reading, each, leftNode, left, deciding, start);
+        leftNode = each;
+    }
+    return left;
+}
+
+
+private Value logicalWithLeft(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex leftNode,
+    in ref Value leftValue,
+    in bool deciding,
+    in LogicalStart!Reading start,
+) {
+    import snakebite.frontends.rules.constructors: joinRight;
+    import snakebite.frontends.rules.mixins: unmixed;
+
     const rightNode = reading.parts!OperandParts(node).right;
     const decided = Value.ofConstant(deciding, BasicType.bool_);
-    const start = logicalStart(reading);
+    const left = Condition.of(leftValue);
+    const leftIsThreadLocal =
+        reading.lastRead.threadVariable == unmixed(reading, leftNode);
+    const beforeBranch = reading.mark;
 
     // Its place has the value that the left operand decides, until the right
     // operand gives another one.
-    const place = reading.temporary(BasicType.bool_);
-    reading.store(decided, place);
-
     CodeWriter.PendingJumps end;
-    const left = branchOnLeft(reading, node, end);
+    size_t place;
+    if (!left.isConstant) {
+        place = reading.temporary(BasicType.bool_);
+        reading.store(decided, place);
+        if (left.truth == Truth.unknown)
+            reading.addPending(end, reading.branch(
+                deciding,
+                leftValue.place,
+                leftValue.basic.factsOf.size,
+            ));
+    }
     // Reads the right operand, and converts it.
     Value rightValue() {
         // `auto`: it becomes a condition.
@@ -657,10 +658,27 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     joinRight(reading, before, isRead);
     if (reading.isInvalid)
         return Value.init;
-    if (left.isConstant)
-        return left.truth == truthOf(deciding) ? decided : right;
+    if (left.isConstant) {
+        if (left.truth == truthOf(deciding))
+            return decided;
+        if (reading.lastRead.threadVariable == unmixed(reading, rightNode))
+            reading.lastRead.threadVariable = node;
+        return right;
+    }
+    if (right.isConstant && right.truth != truthOf(deciding)) {
+        // A constant right operand which cannot decide leaves the left
+        // operand as the whole expression. It has no code after the branch.
+        reading.discardSince(beforeBranch);
+        if (leftIsThreadLocal)
+            reading.lastRead.threadVariable = node;
+        // `auto`: D gives the result no qualifiers.
+        auto result = castTo(reading, leftValue, BasicType.bool_);
+        result.type = Type(BasicType.bool_);
+        return result;
+    }
 
-    reading.store(right, place);
+    if (isRead)
+        reading.store(right, place);
     const condition = joined(
         reading,
         start,
@@ -697,18 +715,12 @@ package Value conditionalValue(Reading)(
     scope conditional = reading.startConditional;
     const parts = reading.parts!ConditionalParts(node);
 
-    const start = reading.mark;
     const startOfCode = reading.position;
     CodeWriter.PendingJumps toSecond;
-    const condition =
-        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
-    if (!isKept(reading, parts, condition)) {
-        // dmd drops the condition, also when it has effects.
-        reading.discardSince(start);
-        return chosenArm(reading, node, condition.truth, parts, wanted);
-    }
+    const truth = branchOnChoice(reading, parts, toSecond);
+    if (truth != Truth.unknown)
+        return chosenArm(reading, node, truth, parts, wanted);
 
-    jumpWhenKnown(reading, condition, /*jumpWhen*/ false, toSecond);
     // `auto`: the arms change it.
     auto arms = Arms.at(reading, startOfCode);
     const value = valueOfArms(reading, node, parts, wanted, toSecond, arms);
@@ -717,9 +729,30 @@ package Value conditionalValue(Reading)(
 }
 
 
+// Returns the arm that dmd chooses if it drops the condition. Otherwise the
+// condition branches to the second arm when false, and both arms are read.
+package Truth branchOnChoice(Reading)(
+    ref Reading reading,
+    in ConditionalParts parts,
+    ref CodeWriter.PendingJumps toSecond,
+) {
+    const start = reading.mark;
+    const condition =
+        branchOn(reading, parts.condition, /*jumpWhen*/ false, toSecond);
+    if (isKept(reading, parts, condition)) {
+        jumpWhenKnown(reading, condition, /*jumpWhen*/ false, toSecond);
+        return Truth.unknown;
+    }
+    // dmd drops the condition, also when it has effects.
+    reading.discardSince(start);
+    toSecond = CodeWriter.PendingJumps.init;
+    return condition.truth;
+}
+
+
 // Whether the `?:` with the parts `parts`, whose condition is `condition`, asks
 // for the condition when the program runs.
-package bool isKept(Reading)(
+private bool isKept(Reading)(
     ref Reading reading,
     in ConditionalParts parts,
     in Condition condition,
@@ -751,15 +784,13 @@ private Value valueOfArms(Reading)(
     import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.downcasts: IsDowncast;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
-    import snakebite.frontends.rules.lvalues: canBeLvalue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
 
     reading.addStackStore;
     const beforeArms = reading.fieldsSet;
     reading.wanted = wantedOfArm(wanted);
     const first = expression(reading, parts.first);
-    const canFirstBeLvalue = canBeLvalue(reading, first, parts.first);
-    const lastOfFirst = reading.lastRead;
+    const firstIsLvalue = isLvalue(reading, first, parts.first);
     const isNull = first.type.isAny(BasicType.null_);
     // An arm with no value has no place. Nor has `null`, whose type here
     // depends on the other arm.
@@ -778,7 +809,7 @@ private Value valueOfArms(Reading)(
     } else if (isInMemory) {
         place = reading.reserveTemporary(TypeFacts.pointer);
         reading.storeAddress(first, place);
-    } else if (first.isUsable && !isNull) {
+    } else if (first.isUsable && !isNull && !firstIsLvalue) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
@@ -797,20 +828,6 @@ private Value valueOfArms(Reading)(
         return Value.init;
     reading.settle(second);
     arms.endSecond(reading);
-    const canBothBeLvalues =
-        canFirstBeLvalue && canBeLvalue(reading, second, parts.second);
-    // Only an expression with values to destroy asks for the place.
-    const isPlaceNeeded = canBothBeLvalues && reading.hasTemporaries;
-    if (isPlaceNeeded)
-        noteChoice(
-            reading,
-            node,
-            lvalueOf(reading, first, parts.first, lastOfFirst),
-            lvalueOf(reading, second, parts.second, reading.lastRead),
-            afterFirst,
-        );
-    else if (canBothBeLvalues)
-        reading.lastRead.unknownChoice = node;
     if (!first.isUsable || !second.isUsable) {
         reading.drop(second);
         reading.resolveHere(afterFirst);
@@ -818,6 +835,18 @@ private Value valueOfArms(Reading)(
     }
 
     stopAtAssignmentOfTwoTypes(reading, first, second, node);
+    const bothAreLvalues = !isInPlace && first.type == second.type
+        && FullExpressionEnd.isLvalueOfArms(
+            firstIsLvalue,
+            isLvalue(reading, second, parts.second),
+        );
+    const selectsPlace = bothAreLvalues && !isInMemory;
+    if (bothAreLvalues)
+        reading.lastRead.choiceOfPlaces = node;
+    if (firstIsLvalue && !isInMemory && !isInPlace && !selectsPlace) {
+        place = reading.temporary(first.type);
+        storeFirst(reading, first, place, afterFirst);
+    }
     if (first.type != second.type && Operands(first, second).areFloating) {
         const common = commonType(first.basic, second.basic);
         const both = storedArms(
@@ -841,7 +870,9 @@ private Value valueOfArms(Reading)(
         if (Reading.hasCode && isNull)
             reading.notImplemented(node, "a `?:` with `null` arms");
         // `auto`: each kind of place has its own value.
-        auto arm = Value.ofPlace(place, first.type);
+        auto arm = selectsPlace
+            ? placeOfArms(reading, first, second, afterFirst)
+            : Value.ofPlace(place, first.type);
         if (isInPlace)
             arm = Value.ofNew(place, first.type);
         else if (isInMemory) {
@@ -867,11 +898,9 @@ private Value valueOfArms(Reading)(
             storeBuilt(reading, second, place);
         else if (isInMemory)
             reading.storeAddress(second, place);
-        else
+        else if (!selectsPlace)
             reading.store(second, place);
         reading.resolveHere(afterFirst);
-        if (isInMemory && reading.lastRead.choiceOfPlaces == node)
-            reading.placeOfChoice = value;
         return value;
     }
 
@@ -879,16 +908,15 @@ private Value valueOfArms(Reading)(
     if (resultType.isNull)
         return reading.invalid;
     const type = resultType.get.basicOfValues;
-    const resultPlace = storedArms(
-        reading,
-        first,
-        second,
-        type,
-        place,
-        afterFirst,
-    );
     // `auto`: it gets what D knows of the arms.
-    auto result = Value.ofPlace(resultPlace, type);
+    auto result = selectsPlace
+        ? placeOfArms(reading, first, second, afterFirst)
+        : Value.ofPlace(
+            storedArms(reading, first, second, type, place, afterFirst),
+            type,
+        );
+    if (selectsPlace)
+        reading.resolveHere(afterFirst);
     result.isChoice = true;
     result.type = resultType.get;
     // Two arms of two types give a new value.
@@ -917,24 +945,18 @@ private Value valueOfArms(Reading)(
 }
 
 
-// Notes the place of the `?:` at `node` if both arms have one: `first` and
-// `second`, or null for an arm that is no place. The jumps `afterFirst` come
-// from the first arm, and the code of the second one is the last one.
-private void noteChoice(Reading)(
+// Writes the first arm once its use is known. Only the first path runs it.
+private void storeFirst(Reading)(
     ref Reading reading,
-    in NodeIndex node,
-    in Nullable!Value first,
-    in Nullable!Value second,
+    in Value first,
+    in size_t place,
     ref CodeWriter.PendingJumps afterFirst,
 ) {
-    if (first.isNull || second.isNull)
-        return;
-    const isKnown = first.get.isUsable && second.get.isUsable
-        && first.get.isInteger && first.get.type == second.get.type;
-    reading.lastRead.choiceOfPlaces = node;
-    reading.placeOfChoice = isKnown
-        ? placeOfArms(reading, first.get, second.get, afterFirst)
-        : Value.init;
+    reading.writeAside(/*isReached*/ true, {
+        reading.resolveHere(afterFirst);
+        reading.store(first, place);
+        reading.addPending(afterFirst, reading.jump);
+    });
 }
 
 
@@ -1102,7 +1124,6 @@ private Value chosenArm(Reading)(
 ) {
     import snakebite.frontends.rules.constructors: joinPaths;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
-    import snakebite.frontends.rules.lvalues: canBeLvalue;
 
     const takesFirst = truth == Truth.alwaysTrue;
     const beforeArms = reading.fieldsSet;
@@ -1113,7 +1134,7 @@ private Value chosenArm(Reading)(
     // `auto`: it can get a place that stays.
     auto chosen = expression(reading, chosenNode);
     reading.settle(chosen);
-    const lastOfChosen = reading.lastRead;
+    const chosenIsLvalue = isLvalue(reading, chosen, chosenNode);
     const setInChosen = reading.fieldsSet;
     // `auto`: the expression can be the same slice.
     auto slice = reading.fixedSlice;
@@ -1129,10 +1150,8 @@ private Value chosenArm(Reading)(
     }
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
-    if (reading.hasTemporaries)
-        noteChosen(reading, node, chosen, chosenNode, other, lastOfChosen);
-    else if (Reading.hasCode && canBeLvalue(reading, chosen, chosenNode))
-        reading.lastRead.unknownChoice = node;
+    if (chosenIsLvalue && chosen.type == other.type)
+        reading.lastRead.choiceOfPlaces = node;
     stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
     const isUnified =
         chosen.type != other.type && Operands(chosen, other).areFloating;
@@ -1194,25 +1213,6 @@ private Value chosenArm(Reading)(
         Conversions(targets, targets, chosenConversions.folded);
     result.conversions.enum_ = enumOfChosen(chosen, other, result);
     return result;
-}
-
-
-// As `noteChoice`, when D always chooses the arm `chosen`, at `chosenNode`. The
-// arm is then all of the expression for dmd. `last` is as for `lvalueOf`.
-private void noteChosen(Reading)(
-    ref Reading reading,
-    in NodeIndex node,
-    in ref Value chosen,
-    in NodeIndex chosenNode,
-    in ref Value other,
-    in LastRead last,
-) {
-    const lvalue = lvalueOf(reading, chosen, chosenNode, last);
-    if (lvalue.isNull)
-        return;
-    reading.lastRead.choiceOfPlaces = node;
-    reading.placeOfChoice =
-        chosen.type == other.type ? lvalue.get : Value.init;
 }
 
 

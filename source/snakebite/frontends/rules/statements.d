@@ -783,13 +783,7 @@ private Flow synchronizedStatement(Reading)(
     reading.addVariable(/*canCaseSkip*/ true);
     const section = reading.reserveTemporary(TypeFacts.pointer);
     static if (Reading.hasCode) {
-        import snakebite.native.address: Address, Target;
-
-        const own = reading.elaboration.staticData(TypeFacts.pointer);
-        reading.loadFixedAddress(
-            section,
-            Address(Target.Kind.staticData, own.ptr, own.where),
-        );
+        reading.loadStaticAddress(section, TypeFacts.pointer);
         callForSection(reading, DruntimeHook.criticalEnter, section);
     }
     const first = reading.numLives;

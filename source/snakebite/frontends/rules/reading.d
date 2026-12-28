@@ -8,13 +8,14 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.downcasts: Downcast;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
-import snakebite.frontends.rules.jumps: Visible;
+import snakebite.frontends.rules.jumps: Goto, Label, Target, Visible;
 import snakebite.frontends.rules.lifetimes: Arm, Live;
 import snakebite.frontends.rules.lvalues: LastRead;
 import snakebite.frontends.rules.meanings:
     FunctionIndex, LocalIndex, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
+import snakebite.frontends.rules.switches: CaseJump, Switch;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.unwinding: OpenGuard, Unwinding;
 import snakebite.frontends.rules.value: Owner, Value;
@@ -392,10 +393,6 @@ package struct Reading(Lookup, Writer) {
     private uint _numDestroyedVariables;
     // What the rules read last, to tell which expressions are places for dmd.
     package LastRead lastRead;
-    // The value of the last `?:` whose arms are both places: dmd reads it after
-    // it destroys what the full expression made. It has no use when the rules
-    // cannot tell which place dmd reads.
-    package Value placeOfChoice;
     // The last field of a struct literal that the rules read.
     package FieldOfLiteral fieldOfLiteral;
     // The last name of a variable whose length D takes for a constant.
@@ -534,6 +531,44 @@ package struct Reading(Lookup, Writer) {
         @safe @nogc nothrow pure
     {
         return _elaboration.lives[index];
+    }
+
+    package ref Target targetAt(in uint index) return @safe @nogc nothrow pure {
+        return _elaboration.targets[index];
+    }
+
+    package ref const(Label) labelAt(in uint index) const return
+        @safe @nogc nothrow pure
+    {
+        return _elaboration.labels[index];
+    }
+
+    package ref Goto forwardGoto(in uint index) return
+        @safe @nogc nothrow pure
+    {
+        return _elaboration.gotos[index];
+    }
+
+    package ref Switch switchAt(in uint index) return @safe @nogc nothrow pure {
+        return _elaboration.switches[index];
+    }
+
+    package ref CaseJump caseJump(in uint index) return
+        @safe @nogc nothrow pure
+    {
+        return _elaboration.caseJumps[index];
+    }
+
+    package uint addCaseJump(in CaseJump jump) {
+        return _elaboration.caseJumps.put(jump);
+    }
+
+    package void loadStaticAddress(in size_t place, in TypeFacts facts) {
+        import snakebite.native.address: Target;
+
+        const own = _elaboration.staticData(facts);
+        const address = Address(Target.Kind.staticData, own.ptr, own.where);
+        loadFixedAddress(place, address);
     }
 
     package void addLive(in Live live) {

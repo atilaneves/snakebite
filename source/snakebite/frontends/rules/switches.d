@@ -223,7 +223,7 @@ private CaseJump[] resolveCaseJumps(Reading)(
         }
         const target = found.get;
         const isAtTarget = jump.switch_ == target.switch_
-            || elaboration.switches[target.switch_].firstLive == own.firstLive;
+            || reading.switchAt(target.switch_).firstLive == own.firstLive;
         if (isAtTarget)
             reading.resolve(jump.jump, target.place);
         else
@@ -243,7 +243,7 @@ private CaseJump[] resolveCaseJumps(Reading)(
 private void jumpToOuterCase(Reading)(ref Reading reading, CaseJump jump) {
     reading.resolveHere(jump.jump);
     jump.jump = CodeWriter.PendingJumps.init;
-    const number = reading.elaboration.caseJumps.put(jump);
+    const number = reading.addCaseJump(jump);
     jumpOn(reading, Jump(Jump.Kind.gotoCase, number));
 }
 
@@ -542,7 +542,7 @@ package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
         return jumping;
     }
     const value = valueAt(reading, valueNode, elaboration.switches[index]);
-    const number = elaboration.caseJumps.put(CaseJump(value, index));
+    const number = reading.addCaseJump(CaseJump(value, index));
     jumpOn(reading, Jump(Jump.Kind.gotoCase, number));
     return jumping;
 }
@@ -550,24 +550,27 @@ package Flow gotoInSwitch(Reading)(ref Reading reading, in NodeIndex node) {
 
 // Control goes to a case or to the default of a `switch`, as `to` says.
 package void jumpToCase(Reading)(ref Reading reading, in Jump to) {
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
+    import snakebite.failure.report: internalFailure;
+
     const isOfValue = to.kind == Jump.Kind.gotoCase;
-    const index =
-        isOfValue ? elaboration.caseJumps[to.target].switch_ : to.target;
-    const firstLive = elaboration.switches[index].firstLive;
+    const index = isOfValue ? reading.caseJump(to.target).switch_ : to.target;
+    const firstLive = reading.switchAt(index).firstLive;
     if (!leave(reading, firstLive, ControlTransfer(to)))
         return;
     const jump = reading.jump;
     endExit(reading);
     // `auto`: it gets the jump.
-    auto switch_ = &elaboration.switches[index];
+    auto switch_ = &reading.switchAt(index);
     if (!reading.isReached(switch_.target))
         return;
-    if (isOfValue)
-        reading.addPending(elaboration.caseJumps[to.target].jump, jump);
-    else if (to.kind == Jump.Kind.gotoDefault)
-        reading.addPending(switch_.toDefault, jump);
-    else
-        reading.addPending(switch_.toNext, jump);
+    final switch (to.kind) with (Jump.Kind) {
+        case gotoCase:
+            return reading.addPending(reading.caseJump(to.target).jump, jump);
+        case gotoDefault:
+            return reading.addPending(switch_.toDefault, jump);
+        case gotoNextCase:
+            return reading.addPending(switch_.toNext, jump);
+        case break_, continue_, backward, forward:
+            internalFailure("a jump to a label or a statement end in jumpToCase");
+    }
 }
