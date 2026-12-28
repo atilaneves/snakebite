@@ -1630,6 +1630,203 @@ def test_module_destructor_exception_has_the_druntime_format(
     ), result.stderr
 
 
+# The assert handler is one for the whole process, so no test in `bin/ut` can
+# set it. An `assert` with no message gives the handler no text, and only the
+# error has one. An empty message is a message, so then the error has no text.
+@pytest.mark.parametrize("backend", PROGRAM_BACKENDS)
+def test_assert_handler_gets_the_failure(tmp_path: Path, backend: str) -> None:
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "main.d").write_text(
+        """module main;
+import core.exception: assertHandler;
+import std.stdio: writeln;
+
+void handle(string file, size_t line, string message) nothrow {
+    import std.path: baseName;
+    try
+        writeln(
+            file.baseName, " ", line, " [", message, "]",
+            message is null ? " none" : "",
+        );
+    catch (Exception) {}
+}
+
+void failAll(int zero, string text) {
+    assert(zero);
+    assert(zero, "literal");
+    assert(zero, "");
+    assert(zero, text);
+}
+
+void main() {
+    assertHandler = &handle;
+    failAll(0, "computed");
+    assertHandler = null;
+    foreach (message; ["", "x"])
+        try
+            assert(message == "x", "");
+        catch (Error error)
+            writeln("[", error.msg, "]");
+    try
+        failAll(0, null);
+    catch (Error error)
+        writeln("[", error.msg, "]");
+}
+""")
+
+    result = run_app(tmp_path, backend)
+
+    assert result.returncode == 0, output(result)
+    assert [line for line in result.stdout.splitlines()
+            if line.startswith(("main.d", "["))] == [
+        "main.d 16 [] none",
+        "main.d 17 [literal]",
+        "main.d 18 []",
+        "main.d 19 [computed]",
+        "[]",
+        "[Assertion failure]",
+    ], output(result)
+
+
+# The unwinder of compiled D loses an exception that joins a later one of the
+# same function. The cleanup of the first one catches the later one, so nothing
+# can catch the first one any more, and the process ends.
+@pytest.mark.parametrize("backend", PROGRAM_BACKENDS)
+def test_function_that_calls_itself_from_its_cleanup_loses_its_exception(
+    tmp_path: Path, backend: str,
+) -> None:
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "main.d").write_text(
+        """module main;
+import core.stdc.stdio: printf, fflush, stdout;
+
+void run(int depth) {
+    try {
+        scope(exit) if (depth) run(depth - 1);
+        throw new Exception("failure");
+    } catch (Exception exception) {
+        printf("%s\n", exception.next is null ? "one".ptr : "joined".ptr);
+        fflush(stdout);
+    }
+}
+
+void main() {
+    scope(exit) { printf("cleanup\n"); fflush(stdout); }
+    run(1);
+    printf("not reached\n");
+}
+""")
+
+    result = run_app(tmp_path, backend)
+
+    assert result.returncode == -signal.SIGABRT, output(result)
+    assert result.stdout.splitlines()[:2] == ["joined", "cleanup"], output(result)
+    assert "not reached" not in result.stdout, output(result)
+
+
+# The exception of the outer `run` is for its `catch` of `Failure`. It joins the
+# exception that the destructor threw, which nothing in `run` catches. The
+# unwinder of compiled D still stops at that `catch`, finds that it does not take
+# the exception, and ends the process.
+@pytest.mark.parametrize("backend", PROGRAM_BACKENDS)
+def test_joined_exception_that_its_handler_does_not_take_ends_the_process(
+    tmp_path: Path, backend: str,
+) -> None:
+    write(
+        tmp_path / "app" / "main.d",
+        """
+        module main;
+        import core.stdc.stdio: printf, fflush, stdout;
+
+        class Failure: Error { this() { super("failure"); } }
+
+        void fail(bool isError) {
+            if (isError)
+                throw new Failure;
+            throw new Exception("exception");
+        }
+
+        struct Plain { ~this() {} }
+        struct Throwing { ~this() { fail(false); } }
+
+        void show(string text) {
+            printf("%.*s\\n", cast(int) text.length, text.ptr);
+            fflush(stdout);
+        }
+
+        void run(bool isNested) {
+            try {
+                void nested() {
+                    try
+                        run(false);
+                    catch (Exception)
+                        show("nested");
+                }
+                if (isNested)
+                    nested;
+            } catch (Failure)
+                show("failure");
+            Plain plain;
+            Throwing throwing;
+            fail(true);
+        }
+
+        void main() {
+            show("start");
+            try
+                run(true);
+            catch (Throwable)
+                show("not reached");
+        }
+        """,
+    )
+
+    result = run_app(tmp_path, backend)
+
+    assert result.returncode == -signal.SIGABRT, output(result)
+    assert guest_lines(result) == ["start"], output(result)
+
+
+# The failed `assert` writes its error over that of the failed index, because
+# druntime has one object for both. The inner `catch` takes it. It then joins the
+# failed index, whose clause is that of the outer `try`, and the code of dmd for
+# the inner `try` has no such clause: it traps.
+@pytest.mark.parametrize("backend", PROGRAM_BACKENDS)
+def test_joined_exception_with_no_clause_in_the_try_traps(
+    tmp_path: Path, backend: str,
+) -> None:
+    write(
+        tmp_path / "app" / "main.d",
+        """
+        module main;
+        import core.exception: AssertError, RangeError;
+        import core.stdc.stdio: puts;
+
+        void index(int[] values, size_t position) { values[position] = 1; }
+        void check(bool holds) { assert(holds); }
+
+        void main() {
+            try {
+                try {
+                    scope(exit) check(false);
+                    index([], 0);
+                } catch (AssertError)
+                    puts("inner");
+            } catch (RangeError)
+                puts("outer");
+            puts("end");
+        }
+        """,
+    )
+
+    result = run_app(tmp_path, backend)
+
+    assert result.returncode == -signal.SIGILL, output(result)
+    assert guest_lines(result) == [], output(result)
+
+
 # `Thread.join` gives the caller the exception that left a thread-local
 # destructor of the thread it joined. `join(false)` returns it, where `join`
 # throws it again.

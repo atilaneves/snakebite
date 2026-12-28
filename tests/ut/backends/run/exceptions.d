@@ -726,3 +726,338 @@ static foreach (backend; Matrix!(
         });
     }
 }
+
+
+// --- exceptions that meet ----------------------------------------------------
+
+// An `Error` out of a `finally` goes on in place of the first one, so the
+// handler for its class runs.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE stops with: array index 0 is out of bounds"),
+)) {
+    @("errorOfFinallyRunsHandlerOfItsClass." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.exception: RangeError;
+
+            void index(int[] values, size_t position) { values[position] = 1; }
+
+            void run(ref string log) {
+                try {
+                    try
+                        throw new Error("first");
+                    finally
+                        index([], 0);
+                } catch (RangeError error)
+                    log ~= "range";
+            }
+
+            void main() {
+                string log;
+                try
+                    run(log);
+                catch (Error)
+                    log ~= "outside";
+                assert(log == "range");
+            }
+        });
+    }
+}
+
+
+// The first exception is for `main` and the second one for `run`. Exceptions for
+// two functions do not join.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE joins the two exceptions"),
+)) {
+    @("exceptionForAnotherFunctionDoesNotJoin." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            class First: Exception { this() { super("first"); } }
+            class Second: Exception { this() { super("second"); } }
+
+            void run(ref string log) {
+                try {
+                    try
+                        throw new First;
+                    finally
+                        throw new Second;
+                } catch (Second second)
+                    log ~= second.next is null ? "alone" : "joined";
+            }
+
+            void main() {
+                string log;
+                try
+                    run(log);
+                catch (First)
+                    log ~= "outside";
+                assert(log == "alone");
+            }
+        });
+    }
+}
+
+
+// Druntime has one object for the errors of failed checks, and the failed
+// `assert` writes its error over that of the failed index. The `catch` was for
+// the index, so it does not take the exception, which stays in flight. The next
+// exception that passes `run` joins it.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE stops with: static variable `values` cannot be read at compile time"),
+)) {
+    @("exceptionThatNoHandlerTookJoinsTheNextOne." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.exception: RangeError;
+
+            int[2] values;
+
+            void check(int x) { assert(x != 3, "check"); }
+
+            void run(int x) {
+                try {
+                    try {
+                        if (x == 4)
+                            throw new Exception("later");
+                        values[x] = 1;
+                    } finally
+                        check(x);
+                } catch (RangeError)
+                    assert(0);
+            }
+
+            void main() {
+                string log;
+                foreach (x; [3, 4, 4])
+                    try
+                        run(x);
+                    catch (Throwable thrown)
+                        log ~= thrown.msg ~ " ";
+                assert(log == "check check later ");
+            }
+        });
+    }
+}
+
+
+// The first call of `run` does not catch the `Failure`: the failed index in the
+// call that it made changes the class that a handler has to match. The process
+// ends only when such an exception leaves the function, and the `finally` runs
+// before that. What it throws goes on.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "dmd's CTFE stops with: array index 0 is out of bounds"),
+)) {
+    @("finallyRunsBeforeExceptionLeavesItsFunction." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            class First: Exception { this() { super("first"); } }
+            class Failure: Error { this() { super("failure"); } }
+
+            void fail(bool isError) {
+                if (isError)
+                    throw new Failure;
+                throw new First;
+            }
+
+            void index(int[] values, size_t position) { values[position] = 1; }
+
+            void guarded(bool isNested, ref string log) {
+                scope(exit) log ~= "exit ";
+                scope(exit) fail(true);
+                if (isNested)
+                    runNested(log);
+            }
+
+            void runNested(ref string log) {
+                try
+                    run(false, log);
+                finally
+                    index([], 0);
+            }
+
+            void run(bool isNested, ref string log) {
+                try
+                    guarded(isNested, log);
+                catch (Failure failure) {
+                    log ~= "caught ";
+                    throw failure;
+                } finally {
+                    log ~= "finally ";
+                    void replace() {
+                        try {
+                            scope(exit) if (isNested) runNested(log);
+                            fail(false);
+                        } catch (First first)
+                            throw first;
+                    }
+                    replace;
+                }
+            }
+
+            void main() {
+                string log;
+                try
+                    run(true, log);
+                catch (Error)
+                    log ~= "error";
+                assert(log == "exit caught finally exit finally exit finally error");
+            }
+        });
+    }
+}
+
+
+// Each Fiber has its own exceptions in flight: the one of the Fiber that waits
+// does not meet the ones of `main`.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("fiberHasItsOwnExceptionsInFlight." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.thread: Fiber;
+
+            class First: Exception { this() { super("first"); } }
+            class Second: Exception { this() { super("second"); } }
+
+            void fail(bool isSecond) {
+                if (isSecond)
+                    throw new Second;
+                throw new First;
+            }
+
+            void run(scope void delegate() pause, ref string log) {
+                try {
+                    try
+                        fail(false);
+                    finally {
+                        pause();
+                        fail(true);
+                    }
+                } catch (Second second)
+                    log ~= second.next is null ? "alone" : "joined";
+            }
+
+            void main() {
+                string own, other;
+                auto fiber = new Fiber({
+                    try
+                        run({ Fiber.yield; }, other);
+                    catch (First)
+                        other ~= "outside";
+                });
+                fiber.call;
+                try
+                    run({ fiber.call; }, own);
+                catch (First)
+                    own ~= "outside";
+                assert(fiber.state == Fiber.State.TERM);
+                assert(own == "alone");
+                assert(other == "alone");
+            }
+        });
+    }
+}
+
+
+// Each thread has its own exceptions in flight. Both threads have one in flight
+// at the same time.
+static foreach (backend; Matrix!(
+    Omit!(Ctfe, Because.inexpressible,
+        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+)) {
+    @("threadHasItsOwnExceptionsInFlight." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        0.shouldBeStatusOf!(backend, q{
+            import core.sync.semaphore: Semaphore;
+            import core.thread: Thread;
+
+            class First: Exception { this() { super("first"); } }
+            class Second: Exception { this() { super("second"); } }
+
+            void fail(bool isSecond) {
+                if (isSecond)
+                    throw new Second;
+                throw new First;
+            }
+
+            void run(scope void delegate() pause, ref string log) {
+                try {
+                    try
+                        fail(false);
+                    finally {
+                        pause();
+                        fail(true);
+                    }
+                } catch (Second second)
+                    log ~= second.next is null ? "alone" : "joined";
+            }
+
+            void main() {
+                string own, other;
+                auto started = new Semaphore;
+                auto resumed = new Semaphore;
+                auto thread = new Thread({
+                    try
+                        run({ started.notify; resumed.wait; }, other);
+                    catch (First)
+                        other ~= "outside";
+                });
+                thread.start;
+                started.wait;
+                try
+                    run({ resumed.notify; thread.join; }, own);
+                catch (First)
+                    own ~= "outside";
+                assert(own == "alone");
+                assert(other == "alone");
+            }
+        });
+    }
+}
+
+
+// Host code that runs a guest function in a cleanup has an exception in flight
+// itself. It is not one of the guest, so the `Error` of the guest does not go on
+// in its place. Compiled D has one list for both, so this has no `Native`.
+static foreach (backend; AliasSeq!(Interpreter, Bytecode, LoadedBytecode)) {
+    @("exceptionOfTheHostIsNotInFlightInTheGuest." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        bool hasRun; // A failure of the check joins the exception of the host.
+
+        void runInCleanup() {
+            scope(exit) {
+                0.shouldBeStatusOf!(backend, q{
+                    class Failure: Error { this() { super("failure"); } }
+
+                    void fail() { throw new Failure; }
+
+                    void main() {
+                        try
+                            fail;
+                        catch (Failure failure)
+                            assert(failure.bypassedException is null);
+                    }
+                });
+                hasRun = true;
+            }
+            throw new Exception("host");
+        }
+
+        runInCleanup.shouldThrowWithMessage("host");
+        hasRun.should == true;
+    }
+}

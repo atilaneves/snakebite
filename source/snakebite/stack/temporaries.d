@@ -395,7 +395,19 @@ public struct TemporaryStack {
         return result;
     }
 
+    // Ends the entries from `mark_` on, the last one first. An exception out
+    // of `destroy` leaves when the older entries ended too.
     public void finish(T)(
+        in size_t mark_,
+        scope void delegate(in T) destroy,
+    ) if (is(T == Entry) || is(T == size_t)) {
+        scope (failure) finish(mark_, destroy);
+        finishUntilThrow(mark_, destroy);
+    }
+
+    // As `finish`, but an exception out of `destroy` leaves at once. The
+    // caller then ends the older entries.
+    public void finishUntilThrow(T)(
         in size_t mark_,
         scope void delegate(in T) destroy,
     ) if (is(T == Entry) || is(T == size_t)) {
@@ -408,7 +420,6 @@ public struct TemporaryStack {
             }
             const entry = _entries.back;
             _entries.pop;
-            scope (failure) finish(mark_, destroy);
             static if (is(T == Entry))
                 destroy(entry);
             else
@@ -432,7 +443,6 @@ public struct TemporaryStack {
                 _entries.pop;
                 _latest = noEntry;
                 if (entry.armed) {
-                    scope (failure) finish(mark_, destroy);
                     static if (is(T == Entry))
                         destroy(entry);
                     else
@@ -455,8 +465,6 @@ public struct TemporaryStack {
                     _order = 0;
                 }
             }
-            // A throwing destructor must not strand older completed values.
-            scope (failure) finish(mark_, destroy);
             static if (is(T == Entry))
                 destroy(entry);
             else

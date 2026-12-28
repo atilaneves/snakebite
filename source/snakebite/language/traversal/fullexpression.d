@@ -174,14 +174,18 @@ public struct FullExpressionScope {
         }
         if (outer)
             begin();
-        scope (exit) {
-            if (outer) {
-                _ending = true;
-                scope (exit) _ending = false;
-                end();
-            }
-        }
+        scope (exit)
+            if (outer)
+                runEnd(end);
         evaluate();
+    }
+
+    // Runs `end`, which ends the values of the expression. `evaluate` can do
+    // it for an exception before the exception leaves it.
+    public void runEnd(scope void delegate() end) {
+        _ending = true;
+        scope (exit) _ending = false;
+        end();
     }
 
     public CallState suspendCall() {

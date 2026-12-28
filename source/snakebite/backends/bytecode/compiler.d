@@ -2143,7 +2143,10 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     // nothing.
     private size_t haltSite() {
         if (_haltSite == size_t.max) {
-            _code.assertSites ~= AssertSite("", "", 0, _bytecode.haltAction);
+            // `auto`: a `const` record has no place in the list.
+            auto site = AssertSite.init;
+            site.halt = _bytecode.haltAction;
+            _code.assertSites ~= site;
             _haltSite = _code.assertSites.length - 1;
         }
 

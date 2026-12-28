@@ -8,6 +8,7 @@ public import snakebite.backends.api: Owned;
 public import std.meta: AliasSeq;
 
 import core.sync.mutex: Mutex;
+import snakebite.failure.druntimelist: HostExceptions;
 import snakebite.frontend.ast: FuncDeclaration, Module;
 import snakebite.program: Program;
 import snakebite.run.program: run;
@@ -242,6 +243,10 @@ private int nativeMainStatus(alias source, ulong sourceId)() {
     static if (!__traits(hasMember, Guest, "main"))
         return 0;
     else {
+        // When an exception out of a cleanup goes on in place of another one,
+        // druntime keeps the first one in the list of the thread. An exception
+        // of the test runner would meet it there after the GC collected it.
+        const ofTestRunner = HostExceptions.putAway;
         static if (__traits(compiles, Guest.main())) {
             try {
                 static if (is(typeof(Guest.main()) == void)) {

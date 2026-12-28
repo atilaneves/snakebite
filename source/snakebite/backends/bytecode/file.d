@@ -857,6 +857,16 @@ if (isNullable!T) {
 }
 
 
+// A string with no characters is null or empty, and the two differ: see
+// `AssertSite.message`.
+private void transferEmpty(ref Archive archive, ref string value) {
+    bool isNull = value is null;
+    archive.scalar(isNull);
+    if (!archive.isWriting)
+        value = isNull ? null : "";
+}
+
+
 // The one walk. It writes `value` to the file, or reads the file into it.
 private void transfer(T)(ref Archive archive, ref T value)
 if (!isNullable!T) {
@@ -881,6 +891,9 @@ if (!isNullable!T) {
                     archive.transfer(element);
                 value = cast(T) fresh;
             }
+            static if (is(T == string))
+                if (count == 0)
+                    transferEmpty(archive, value);
         }
     } else static if (is(T == E[N], E, size_t N)) {
         foreach (ref element; value)
