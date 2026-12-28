@@ -47,7 +47,7 @@ package struct Entity {
         return !_value.isNull;
     }
 
-    package Value value() const @safe @nogc nothrow pure {
+    package ref const(Value) value() const return @safe @nogc nothrow pure {
         return _value.get;
     }
 }
@@ -79,7 +79,7 @@ package Entity entityOf(Reading)(ref Reading reading, in NodeIndex node) {
 pragma(inline, true)
 private Entity withValue(Reading)(
     ref Reading reading,
-    in Entity entity,
+    auto ref in Entity entity,
     in NodeIndex node,
 ) {
     return entity.isValue || !entity.meaning.isVariable
@@ -468,7 +468,7 @@ private Value localValue(Reading)(
 // The value of the expression at `node`, which is `entity`.
 package Value valueOf(Reading)(
     ref Reading reading,
-    in Entity entity,
+    auto ref in Entity entity,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.expressions: checkConstant;
@@ -483,7 +483,7 @@ package Value valueOf(Reading)(
 // As above, when the program can use only a part of the value.
 private Value baseValueOf(Reading)(
     ref Reading reading,
-    in Entity entity,
+    auto ref in Entity entity,
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.calls: callWithoutParentheses;
@@ -521,7 +521,7 @@ private Value baseValueOf(Reading)(
 // `value`, which the code reads for the expression at `node`.
 private Value readValue(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex node,
 ) {
     if (isSharedRead(value) && node != reading.target) {
@@ -536,7 +536,7 @@ private Value readValue(Reading)(
 
 // Whether `value` is of a `shared` variable. dmd takes a read of one as an
 // operation with an effect (`el_sideeffect`).
-private bool isSharedRead(in Value value) @safe @nogc nothrow pure {
+private bool isSharedRead(in ref Value value) @safe @nogc nothrow pure {
     return value.isShared && value.type.qualifiers & Qualifiers.shared_;
 }
 
