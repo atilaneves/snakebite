@@ -1180,6 +1180,76 @@ package(snakebite) struct CodeWriter {
         ];
     }
 
+    // Writes the address of the class information of the object that the
+    // reference in the frame at `object` refers to into the frame at
+    // `destination`.
+    package(snakebite) void loadClassInfo(
+        in size_t destination,
+        in size_t object,
+    ) {
+        // The first word of an object has the address of its virtual table, and
+        // the first word of the table the one of the class information.
+        emit(&opLoadIndirect, destination, object, size_t.sizeof);
+        emit(&opLoadIndirect, destination, destination, size_t.sizeof);
+    }
+
+    // The test of the class of an object that a cast to a derived class does.
+    package(snakebite) static struct ClassTest {
+        // The places in the frame of the reference to the object, and of what
+        // only the test uses: the class information of the object and the one
+        // of the class, and the answer. Each has one word.
+        package(snakebite) size_t object;
+        package(snakebite) size_t objectInfo;
+        package(snakebite) size_t targetInfo;
+        package(snakebite) size_t result;
+        // The class information of the class.
+        package(snakebite) Address target;
+        // Whether no class derives from the class.
+        package(snakebite) bool isFinal;
+    }
+
+    // Makes the reference of `test` null when its object is not of the class.
+    // `isBaseOf` is the plan of that hook of druntime.
+    package(snakebite) void castObject(
+        in ClassTest test,
+        const(CallPlan)* isBaseOf,
+    ) {
+        PendingJumps isDone;
+        addPending(
+            isDone,
+            branch(/*jumpWhen*/ false, test.object, size_t.sizeof),
+        );
+        loadClassInfo(test.objectInfo, test.object);
+        loadFixedAddress(test.targetInfo, test.target);
+        // The `final` rule of druntime's `_d_cast`: no class derives from a
+        // `final` target, so `_d_paint_cast` compares the exact class of the
+        // object.
+        if (test.isFinal) {
+            emit(&opEqual, test.objectInfo, test.targetInfo, size_t.sizeof);
+            addPending(
+                isDone,
+                branch(/*jumpWhen*/ true, test.objectInfo, bool.sizeof),
+            );
+        } else {
+            enum resultWidth = int.sizeof;
+            callNative(
+                isBaseOf,
+                [
+                    Arg(test.objectInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                    Arg(test.targetInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                ],
+                resultWidth,
+                test.result,
+            );
+            addPending(
+                isDone,
+                branch(/*jumpWhen*/ true, test.result, resultWidth),
+            );
+        }
+        emit(&opZero, test.object, 0, size_t.sizeof);
+        resolveHere(isDone);
+    }
+
     // Calls a druntime hook, which has the call plan `plan`.
     package(snakebite) void callHook(
         const(CallPlan)* plan,
@@ -1507,7 +1577,10 @@ package(snakebite) struct CodeWriter {
         site.useWindow(window);
         site.calleeNumber = calleeNumber;
         code.callSites ~= site;
-        emit(windowCallHandler(destination), destination, siteIndex, unused);
+        const handler = site.kind == CallSite.Kind.indirect
+            ? indirectWindowCallHandler(destination)
+            : windowCallHandler(destination);
+        emit(handler, destination, siteIndex, unused);
         _callsEnd = numInstructions;
     }
 
@@ -1573,8 +1646,7 @@ package(snakebite) struct CodeWriter {
             || destination == discardResult
             || isOfFunction
             || (instruction == lastInstruction
-                && code.instructions.data[instruction].handler
-                    !is windowCallHandler(noPlace));
+                && !isWaitingCall(code.instructions.data[instruction]));
         if (!isDirect) {
             const result = reserveTemporary(facts);
             placeResult(instruction, result, facts);
@@ -1582,6 +1654,15 @@ package(snakebite) struct CodeWriter {
             return;
         }
         placeResultThere(instruction, destination);
+    }
+
+    // Whether `instruction` is a call in a window whose result has no place
+    // yet.
+    private static bool isWaitingCall(in Instruction instruction)
+        @safe @nogc nothrow pure
+    {
+        return instruction.handler is windowCallHandler(noPlace)
+            || instruction.handler is indirectWindowCallHandler(noPlace);
     }
 
     // As above, for a `destination` that the instruction can write itself: one
@@ -1600,6 +1681,8 @@ package(snakebite) struct CodeWriter {
         --_numUnplaced;
         if (waiting.handler is windowCallHandler(noPlace))
             waiting.handler = windowCallHandler(destination);
+        else if (waiting.handler is indirectWindowCallHandler(noPlace))
+            waiting.handler = indirectWindowCallHandler(destination);
         waiting.destination = destination;
     }
 
@@ -1611,8 +1694,7 @@ package(snakebite) struct CodeWriter {
     ) {
         // A call has a form with no result. Another instruction stays with its
         // result, because it can fail: a division by zero does.
-        const isCall = code.instructions.data[instruction].handler
-            is windowCallHandler(noPlace);
+        const isCall = isWaitingCall(code.instructions.data[instruction]);
         placeResult(
             instruction,
             isCall ? discardResult : reserveTemporary(facts),
@@ -1993,11 +2075,11 @@ package(snakebite) struct CodeWriter {
     }
 
     // Completes a function that no other function copies and that has no
-    // closure and no context, and makes it ready to run on `runner`. The rules
-    // wrote each instruction with its final operands, so no pass moves or
-    // removes one. `returnFacts` is of the value that it
-    // returns, or `init`. The function keeps arrays of `arrays`. Returns the
-    // guards of the function, for a run while the program compiles.
+    // closure, and makes it ready to run on `runner`. The rules wrote each
+    // instruction with its final operands, so no pass moves or removes one.
+    // `returnFacts` is of the value that it returns, or `init`. The function
+    // keeps arrays of `arrays`. Returns the guards of the function, for a run
+    // while the program compiles.
     package(snakebite) Guard[] completeInto(
         in Kind kind,
         Function* function_,
@@ -2024,6 +2106,9 @@ package(snakebite) struct CodeWriter {
             arrays.offsets.take(hostCall.parameters.length);
         foreach (i, parameter; hostCall.parameters)
             shape.parameterOffsets[i] = parameter.offset;
+        // The caller gives an object as it gives a context.
+        if (hostCall.hasHiddenThis)
+            shape.contextOffset = hostCall.hiddenThis.offset;
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
@@ -2132,17 +2217,6 @@ package(snakebite) size_t inWindow(
 }
 
 
-package Instruction.Handler indirectWindowCallHandler(in size_t destOffset)
-    @safe @nogc nothrow pure
-{
-    if (destOffset == discardResult)
-        return &opCallIndirectWindowDiscard;
-    return (destOffset & (1UL << 63)) != 0
-        ? &opCallIndirectWindowIndirect
-        : &opCallIndirectWindowFrame;
-}
-
-
 package Instruction.Handler windowCallHandler(in size_t destOffset)
     @safe @nogc nothrow pure
 {
@@ -2151,4 +2225,16 @@ package Instruction.Handler windowCallHandler(in size_t destOffset)
     return (destOffset & (1UL << 63)) != 0
         ? &opCallWindowIndirect
         : &opCallWindowFrame;
+}
+
+
+// As above, for a call of the function that a word of the frame says.
+package Instruction.Handler indirectWindowCallHandler(in size_t destOffset)
+    @safe @nogc nothrow pure
+{
+    if (destOffset == discardResult)
+        return &opCallIndirectWindowDiscard;
+    return (destOffset & (1UL << 63)) != 0
+        ? &opCallIndirectWindowIndirect
+        : &opCallIndirectWindowFrame;
 }

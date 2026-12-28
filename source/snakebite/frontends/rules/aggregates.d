@@ -7,13 +7,14 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.layouts: Layout;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.properties: namesOfNoMember;
+import snakebite.frontends.rules.typetable:
+    isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, NodeIndex, TemplateIndex;
+    IdentifierNumber, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    AggregateParts, BasicType, FieldParts, Node, StaticIfParts, TypeKeyword;
+    aggregateAs, AggregateParts, BasicType, FieldParts, Node, StaticIfParts;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import std.typecons: Nullable;
 
@@ -43,7 +44,8 @@ package struct Aggregate {
         known,
         // A field has no valid type.
         invalid,
-        // It has a member that this frontend does not have.
+        // It has a member that this frontend does not have. Of a class,
+        // `Elaboration.fields` has the fields before that member.
         missing,
     }
 
@@ -131,39 +133,8 @@ package struct Aggregate {
 }
 
 
-// Whether the class `base` is a base of the class `type`, or a base of one.
-package bool isBaseOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type base,
-    in Type type,
-) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.names: objectMeaning;
-    import snakebite.language.call.druntimehook: ObjectMember;
-
-    const scope_ = elaboration.scopeOfDeclared(type);
-    const node = elaboration.declaredType(type).node;
-    // `auto`: a loop goes over it.
-    auto bases =
-        scope_.children(scope_.parts!AggregateParts(node).members);
-    if (bases.empty) {
-        const object = objectMeaning(elaboration, ObjectMember.Object);
-        return object.isType && object.type.unqualified == base.unqualified;
-    }
-    foreach (each; bases) {
-        const own = typeAt(elaboration, scope_, each);
-        if (own.isNull || elaboration.kindOf(own.get) != TypeTable.Kind.class_)
-            scope_.notImplemented(each, "this base of a class");
-        if (own.get.unqualified == base.unqualified
-                || isBaseOf(elaboration, base, own.get))
-            return true;
-    }
-    return false;
-}
-
-
-// The type that the declaration at `node` of a struct, a union or a class
-// makes. The members get an instance of their scope, if they have one.
+// The type that the declaration of a type with members at `node` makes. The
+// members get an instance of their scope, if they have one.
 package Meaning aggregateType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -173,21 +144,12 @@ package Meaning aggregateType(Lookup)(
     import snakebite.frontends.rules.nesting: originAround;
 
     const parts = scope_.parts!AggregateParts(node);
-    const keyword = scope_.node(parts.keyword).typeKeyword;
-    if (keyword == TypeKeyword.class_) {
-        // The rules did not read its members, which can have an error.
-        if (elaboration.isRoot(scope_.module_))
-            scope_.notImplemented(node, "this declaration");
-        return Meaning(elaboration.declared(
-            TypeTable.Kind.class_,
-            elaboration.addDeclaredType(scope_, node),
-        ));
-    }
-    const kind = keyword == TypeKeyword.union_
-        ? TypeTable.Kind.union_
-        : TypeTable.Kind.struct_;
+    const kind = scope_.node(parts.keyword).typeKeyword
+        .aggregateAs!(TypeTable.Kind);
     const declaration = elaboration.addDeclaredType(scope_, node);
     const type = elaboration.declared(kind, declaration);
+    if (kind.isClassOrInterface)
+        elaboration.makeClass(type);
     if (scope_.isAbsent(parts.record))
         return Meaning(type);
     const template_ = scope_.node(parts.record).template_;
@@ -205,7 +167,7 @@ package Meaning aggregateType(Lookup)(
 }
 
 
-// The struct or the union whose members have the scope of `instance`, or null
+// The type whose members have the scope of `instance`, or null
 // when it is not such a scope.
 package Nullable!Type aggregateOfMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -291,6 +253,8 @@ private Aggregate.State readTypes(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.classes: readBase;
+
     const scope_ = elaboration.scopeOfMembers(type);
 
     Aggregate.State ended(in Aggregate.State state, in NodeIndex cause) {
@@ -300,10 +264,16 @@ private Aggregate.State readTypes(Lookup)(
 
     const body_ = bodyOfMembers(elaboration, type);
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
+    if (elaboration.kindOf(type).isClassOrInterface
+            && readBase(elaboration, type) != Aggregate.State.known)
+        return ended(Aggregate.State.invalid, body_);
+    const missing =
+        hasScope ? missingMember(scope_, body_) : NodeIndex.init;
+    // The fields of a class before a missing member have their places without
+    // it: no value has the fields in it.
+    if (!missing.isNone && !elaboration.kindOf(type).isClassOrInterface)
+        return ended(Aggregate.State.missing, missing);
     if (hasScope) {
-        const missing = missingMember(scope_, body_);
-        if (!missing.isNone)
-            return ended(Aggregate.State.missing, missing);
         elaboration.aggregateOf(type).contextFunction =
             contextFunctionOf(elaboration, type);
     }
@@ -314,7 +284,7 @@ private Aggregate.State readTypes(Lookup)(
     scope held = elaboration.startHolding;
     const firstHeld = held.first;
     const invalid = holdFields(elaboration, scope_, body_);
-    if (!invalid.isNone)
+    if (!invalid.isNone && scope_.node(invalid).kind != Node.Kind.missing)
         return ended(Aggregate.State.invalid, invalid);
 
     const first = elaboration.nextField;
@@ -344,7 +314,9 @@ private Aggregate.State readTypes(Lookup)(
     auto aggregate = &elaboration.aggregateOf(type);
     aggregate.first = first;
     aggregate.numFields = elaboration.nextField.value - first.value;
-    return aggregate.state = Aggregate.State.known;
+    return missing.isNone
+        ? aggregate.state = Aggregate.State.known
+        : ended(Aggregate.State.missing, missing);
 }
 
 
@@ -362,6 +334,10 @@ private InstanceIndex contextFunctionOf(Lookup)(
         elaboration,
         elaboration.instance(scope_.instance).outer,
     );
+    if (elaboration.kindOf(type).isClassOrInterface) {
+        checkNesting(elaboration, scope_, outer);
+        return InstanceIndex.init;
+    }
     if (outer.isNone || !elaboration.templateOf(outer).isFunction
             || elaboration.templateOf(scope_.instance).attributes.isStatic
             || elaboration.kindOf(type) == TypeTable.Kind.union_)
@@ -370,6 +346,27 @@ private InstanceIndex contextFunctionOf(Lookup)(
     return hasFunctionWithThis(elaboration, scope_, body_)
         ? outer
         : InstanceIndex.init;
+}
+
+
+// Stops when D gives the objects of the class whose members have the scope
+// `scope_` a reference to what is around the class: the frame of the function
+// or the object of the class that `outer` is. It does so for each class there
+// that is not `static`.
+private void checkNesting(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in InstanceIndex outer,
+) {
+    if (outer.isNone
+            || elaboration.templateOf(scope_.instance).attributes.isStatic)
+        return;
+    const around = &elaboration.templateOf(outer);
+    if (around.isFunction || around.hasClassMembers)
+        scope_.notImplemented(
+            scope_.bodyOf(elaboration.instance(scope_.instance).template_),
+            "a class in a function or in a class that is not `static`",
+        );
 }
 
 
@@ -434,8 +431,9 @@ private NodeIndex missingMember(in Scope scope_, in NodeIndex body_)
 }
 
 
-// Holds the type of each field in the node `body_`. Returns a member that has
-// no valid type, or none.
+// Holds the type of each field in the node `body_`, up to a member that this
+// frontend does not have. Returns that one, or one that has no valid type, or
+// none.
 private NodeIndex holdFields(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -456,8 +454,8 @@ private NodeIndex holdFields(Lookup)(
 
 
 // Calls `visit` with each field in the node `body_` that the aggregate of
-// `scope_` has. Returns the member for which `visit` gives false, or that is
-// not valid, or none.
+// `scope_` has, up to a member that this frontend does not have. Returns that
+// one, or the one for which `visit` gives false or that is not valid, or none.
 private NodeIndex eachField(Lookup, Visit)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -470,8 +468,10 @@ private NodeIndex eachField(Lookup, Visit)(
         const kind = scope_.node(member).kind;
         if (kind == Node.Kind.field && !visit(member))
             return member;
+        if (kind == Node.Kind.missing)
+            return member;
         if (kind == Node.Kind.staticForeach)
-            scope_.notImplemented(member, "a `static foreach` in a struct");
+            scope_.notImplemented(member, "a `static foreach` in a type");
         if (kind != Node.Kind.staticIf)
             continue;
         const parts = scope_.parts!StaticIfParts(member);
@@ -511,7 +511,7 @@ package bool declares(Lookup)(
     // A `static if` has the declaration, and its condition decides.
     const node = elaboration.declaredType(type).node;
     const isDeclared =
-        memberOf(elaboration, type, name, own, node) != Meaning.unset;
+        ownMemberOf(elaboration, type, name, own, node) != Meaning.unset;
     const isKnown = isDeclared || elaboration.aggregateOf(type).declaredState
         != Aggregate.State.inProgress;
     if (!isKnown)
@@ -759,6 +759,22 @@ package bool canBeAbsent(Lookup)(
 }
 
 
+// Whether D refuses a constructor of the aggregate `type` that gives the field
+// `index` no value. For a class, this includes a `const` field that would keep
+// the initial value of its type.
+package bool needsConstructor(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in FieldIndex index,
+) {
+    const field = elaboration.field(index);
+    const isLeftFixed = elaboration.kindOf(type).isClassOrInterface
+        && field.type.isFixed
+        && elaboration.scopeOfMembers(type).isAbsent(field.initializer);
+    return isLeftFixed || !canBeAbsent(elaboration, type, index);
+}
+
+
 // What the member `name` of the aggregate `type` means, or `Meaning.unset` when
 // it has none. `scope_` and `node` are those of the use.
 package Meaning memberOf(Lookup)(
@@ -768,14 +784,89 @@ package Meaning memberOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.declarations: demandMember, memberAt;
+    import snakebite.frontends.rules.classes: baseOf;
+
+    const own = ownMemberOf(elaboration, type, name, scope_, node);
+    if (own != Meaning.unset || !elaboration.kindOf(type).isClassOrInterface)
+        return own;
+    if (Identifiers.isMadeInObject(name))
+        scope_.notImplemented(node, "a member that dmd makes in each object");
+    const base = baseOf(elaboration, type);
+    if (base.isNull)
+        return own;
+    const inherited = memberOf(elaboration, base.get, name, scope_, node);
+    if (inherited != Meaning.unset && Identifiers.isOfLifetime(name))
+        scope_.notImplemented(
+            node,
+            "the constructor or destructor of a base class as a member",
+        );
+    if (inherited != Meaning.unset)
+        checkVisibleFrom(elaboration, type, name, scope_, node);
+    return inherited;
+}
+
+
+// Checks that the class `type` sees the member `name` of a base class. dmd
+// looks for it from the module of the class too, and not only from the one of
+// the use: a class of another module hides a private member of its base.
+private void checkVisibleFrom(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.classes: baseOf;
+
+    const module_ = elaboration.declaredType(type).module_;
+    // `auto`: it goes to each base class.
+    auto each = baseOf(elaboration, type);
+    for (; !each.isNull; each = baseOf(elaboration, each.get)) {
+        const isSame = elaboration.declaredType(each.get).module_ == module_;
+        // With no scope there is no visibility either.
+        if (elaboration.aggregateOf(each.get).members.isNone)
+            continue;
+        const own = elaboration.scopeOfMembers(each.get);
+        const template_ = elaboration.instance(own.instance).template_;
+        const slot = own.slotOf(template_, name);
+        if (slot.isNone)
+            continue;
+        if (!isSame && isHidden(elaboration, own, slot))
+            scope_.notImplemented(
+                node,
+                "a member that is not public, of a class of another module",
+            );
+        return;
+    }
+}
+
+
+// As `memberOf`, for what the declaration of `type` itself has.
+package Meaning ownMemberOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.declarations: demandMember;
+    import std.conv: text;
 
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
     const state = readFields(elaboration, type);
     // Only a scope knows the names of the members before the types of the
     // fields.
-    if (state == Aggregate.State.missing
-            || (!hasScope && state != Aggregate.State.known))
+    const isMissing = state == Aggregate.State.missing
+        && !isKnownField(elaboration, type, name);
+    // The cause is in a source that the user did not write.
+    if (isMissing && elaboration.kindOf(type).isClassOrInterface
+            && elaboration.declaredType(type).module_ != scope_.module_)
+        scope_.notImplemented(node, text(
+            "the member `",
+            elaboration.spellingOf(name),
+            "` of a class with a member that this frontend does not have",
+        ));
+    if (isMissing || (!hasScope && state != Aggregate.State.known))
         stopAtFields(elaboration, type);
     // With no scope there is no visibility either.
     if (!hasScope) {
@@ -796,12 +887,47 @@ package Meaning memberOf(Lookup)(
             node,
             "a member that depends on the order of analysis",
         );
-    if (scope_.module_ != own.module_ && meaning != Meaning.unset) {
-        const declaration = memberAt(elaboration, own, slot);
-        if (declaration.isNone || own.node(declaration).isPrivate)
-            scope_.notImplemented(node, "a private member of another module");
-    }
+    const isOfOther =
+        scope_.module_ != own.module_ && meaning != Meaning.unset;
+    if (isOfOther && isHidden(elaboration, own, slot))
+        scope_.notImplemented(node, "a private member of another module");
     return meaning;
+}
+
+
+// Whether another module can have no access to the member of `own` at `slot`,
+// which has a meaning. One such function of an overload set is enough: the
+// rules choose from the set with no knowledge of the visibility.
+private bool isHidden(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope own,
+    in MemberSlot slot,
+) {
+    import snakebite.frontends.rules.declarations: memberAt;
+    import snakebite.frontends.syntax.representation: Visibility;
+    import std.algorithm.searching: any;
+
+    const declaration = memberAt(elaboration, own, slot);
+    if (declaration.isNone || own.node(declaration).isPrivate)
+        return true;
+    const meaning = elaboration.meaningIn(own, slot);
+    return meaning.isSymbol
+        && elaboration.overloadsOf(elaboration.symbolOf(meaning)).any!(
+            each => own.template_(each).attributes.visibility
+                != Visibility.public_,
+        );
+}
+
+
+// Whether `name` is that of a field of `type`, a class with a missing member,
+// that comes before that member.
+private bool isKnownField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+) {
+    return elaboration.kindOf(type).isClassOrInterface
+        && !fieldNamed(elaboration, type, name).isNone;
 }
 
 
@@ -830,7 +956,8 @@ package Type typeOfField(Lookup)(
 }
 
 
-// The fields of the struct or the union `type`, for the node `node`.
+// The fields that the declaration of the type with members `type` has, for the
+// node `node`.
 package Meaning fieldsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -858,9 +985,16 @@ package bool isValidAggregate(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
+    import snakebite.frontends.rules.classes: isValidClass;
+    import snakebite.frontends.rules.definitions: isDefinedElsewhere;
     import snakebite.frontends.rules.layouts: measure;
     import snakebite.frontends.rules.nesting: nestingAfterBlock;
 
+    // dmd checked the module of a class that another object has.
+    const members = elaboration.aggregateOf(type).members;
+    const isObject = elaboration.kindOf(type).isClassOrInterface;
+    if (isObject && isDefinedElsewhere(elaboration, members))
+        return true;
     if (readFields(elaboration, type) == Aggregate.State.invalid
             || !hasValidFields(elaboration, type))
         return false;
@@ -873,9 +1007,12 @@ package bool isValidAggregate(Lookup)(
                 || measure(elaboration, type) == Aggregate.LayoutState.endless)
             return false;
     }
-    return readDeclarations(elaboration, type) != Aggregate.State.invalid
-        && !hasForbiddenName(elaboration, type)
-        && demandBodies(elaboration, type);
+    if (readDeclarations(elaboration, type) == Aggregate.State.invalid
+            || hasForbiddenName(elaboration, type))
+        return false;
+    const isValid = !elaboration.kindOf(type).isClassOrInterface
+        || isValidClass(elaboration, type);
+    return isValid && demandBodies(elaboration, type);
 }
 
 
@@ -1102,9 +1239,24 @@ package void readSignatures(Lookup)(
 }
 
 
-// Calls `visit` with each function in the node `body_` that is no template, and
+// Calls `visit` with each function of the class `type` that is no template, and
 // with the symbol of its name, as long as the result is true. Returns the last
 // result.
+package bool eachFunctionOf(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    scope Visit visit,
+) {
+    return eachFunction(
+        elaboration,
+        elaboration.scopeOfMembers(type),
+        bodyOfMembers(elaboration, type),
+        visit,
+    );
+}
+
+
+// As above, for the functions in the node `body_`.
 private bool eachFunction(Lookup, Visit)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -1200,8 +1352,7 @@ package Meaning initialOf(Lookup)(
     in Type type,
     in FieldIndex index,
 ) {
-    import snakebite.frontends.rules.checking: convertedMeaning;
-    import snakebite.frontends.rules.compiletime: valueMeaningOf;
+    import snakebite.frontends.rules.checking: convertedMeaningAt;
     import snakebite.frontends.rules.properties: initialValue;
 
     const field = elaboration.field(index);
@@ -1215,13 +1366,11 @@ package Meaning initialOf(Lookup)(
         );
     // D reads it after the declarations around the type.
     const later = elaboration.readLater;
-    const value = valueMeaningOf(elaboration, scope_, field.initializer);
-    return convertedMeaning(
+    return convertedMeaningAt(
         elaboration,
         scope_,
-        value,
-        field.type,
         field.initializer,
+        field.type,
     );
 }
 

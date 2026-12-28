@@ -11,13 +11,13 @@ import snakebite.frontends.rules.elaboration:
 import snakebite.frontends.rules.importedmodules: OnlyPublic;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.modulepaths: ModulePath;
-import snakebite.frontends.rules.typetable: Type;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, MemberSlot, ModuleIndex,
     NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Condition, Declaration, Node, SlotUse, TemplateName,
+    BasicType, Condition, Declaration, Node, SlotUse, Template, TemplateName,
     Visibility;
 import snakebite.language.call.druntimehook: ObjectMember;
 
@@ -146,6 +146,18 @@ private Meaning meaningOutside(Lookup)(
                 checkHeaders(elaboration, scope_, node, innermost, outer);
             return meaning;
         }
+        if (elaboration.templateOf(place.instance).form
+                == Template.Form.classMembers) {
+            const inherited = memberOfBase(
+                elaboration,
+                scope_,
+                node,
+                place.instance,
+                identifier,
+            );
+            if (inherited != Meaning.unset)
+                return inherited;
+        }
         noteMissing(elaboration, outer, identifier);
         const definition = place.goOut(elaboration);
         if (definition.isNone)
@@ -165,6 +177,28 @@ private Meaning meaningOutside(Lookup)(
     if (!meaning.isValid)
         stopAtLaterName(elaboration, scope_, scope_.positionOf(node));
     return meaning;
+}
+
+
+// What the name `identifier`, which `node` uses, means as a member of the base
+// classes of the class with the members `members`, or `Meaning.unset`.
+private Meaning memberOfBase(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in InstanceIndex members,
+    in IdentifierNumber identifier,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.classes: baseOf;
+
+    const type = elaboration.instance(members).result.type;
+    if (elaboration.kindOf(type) != TypeTable.Kind.class_)
+        return Meaning.unset;
+    const base = baseOf(elaboration, type);
+    return base.isNull
+        ? Meaning.unset
+        : memberOf(elaboration, base.get, identifier, scope_, node);
 }
 
 
@@ -247,13 +281,13 @@ private bool isAfterDeclarations(
 
     const template_ = scope_.template_(index);
     final switch (template_.form) with (Template.Form) {
-        case literal, members, mixedStatements, mixedDeclarations:
+        case literal, members, classMembers, mixedStatements, mixedDeclarations:
             return isInsideLater;
         case function_:
             return !template_.block.isNone
                 && position >= scope_.bodyStart(index);
         case block, functionTemplate, constant, alias_, struct_, union_,
-                mixinTemplate: {
+                class_, interface_, mixinTemplate: {
             bool hasUse(in NodeIndex part) {
                 foreach (value; 0 .. cast(uint) scope_.tree(part).length)
                     if (scope_.positionOf(NodeIndex(part.value + value))
@@ -1309,6 +1343,11 @@ private OwnMeaning meaningIn(Lookup)(
             isHidden = true;
             continue;
         }
+        const isProtected = user != from
+            && declaration.visibility == Visibility.package_
+            && hasProtected(elaboration, user, from, identifier);
+        if (isProtected)
+            return OwnMeaning(Found.init, /*isNamed*/ true);
         const meaning = moduleMeaningAt(
             elaboration,
             scope_,
@@ -1347,6 +1386,34 @@ private void checkMixedNames(Lookup)(
             /*position*/ 0,
             "a name that a mixin can declare in another module",
         );
+}
+
+
+// Whether the module `from` has a `protected` declaration of `identifier`, which
+// it also has as `package`, and none that is public. For dmd, the overload that
+// is the most visible one decides. `protected` is more visible than `package`,
+// but in a module no other module can use it, also not one of the same package
+// (`mostVisibleOverload` and `symbolIsVisible` of `access.d`).
+private bool hasProtected(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex user,
+    in ModuleIndex from,
+    in IdentifierNumber identifier,
+) {
+    const scope_ = elaboration.scopeOf(from);
+    bool result;
+    // `auto`: it goes to each declaration.
+    auto index = scope_.declarationOf(identifier);
+    for (; !index.isNone; index = scope_.declaration(index).next) {
+        const declaration = scope_.declaration(index);
+        checkIsAnalysed(elaboration, user, from, declaration.condition);
+        if (!isActive(elaboration, scope_, declaration.condition))
+            continue;
+        if (declaration.visibility == Visibility.public_)
+            return false;
+        result = result || declaration.visibility == Visibility.protected_;
+    }
+    return result;
 }
 
 

@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart;
+    Condition, decidingValueOf, joined, logicalStart,
+    stopAtAssignmentOfTwoTypes;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -107,8 +108,12 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.invalid;
                 return Discarded.init;
             }
+            const start = reading.mark;
             const operand = discarded(reading, parts.operand);
             if (type.get.isAny(BasicType.void_)) {
+                // With no code, a null pointer does not end the program.
+                if (!reading.isInvalid && !reading.assignsOrCallsSince(start))
+                    reading.discardSince(start);
                 stopAtTemplate(reading, parts.operand);
                 return Discarded(Value.init, Use.accepted);
             }
@@ -129,9 +134,9 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case integer, boolean, binary, not:
         case null_, floating_, string_, dollar, functionLiteral, missing,
                 addressOf, dereference, index, slice, arrayLiteral, is_, traits,
-                typeid_, fileName, lineNumber, namedArgument, basicType,
-                obsoleteType, qualified, pointer, functionType, parameterType,
-                typeof_, vector:
+                namedArgument, basicType, obsoleteType, qualified, pointer,
+                functionType, parameterType, typeof_, vector, super_, typeid_,
+                fileName, lineNumber:
             return dropped(Use.useless);
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
@@ -139,9 +144,10 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 gotoCase, label, foreach_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, attribute, fullImport, message,
+                successor, aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
@@ -273,7 +279,7 @@ private Discarded discardedLogical(Reading)(
     else
         right = discarded(reading, rightNode);
     joinRight(reading, before, isRead);
-    checkCondition(reading, right.value);
+    checkCondition(reading, right.value, rightNode);
     if (reading.isInvalid)
         return Discarded.init;
     const use = right.use == Use.useless ? Use.useless : Use.accepted;
@@ -347,6 +353,7 @@ private Discarded discardedConditional(Reading)(
             node,
             "a `?:` with an arm that is not an integer",
         );
+    stopAtAssignmentOfTwoTypes(reading, first.value, second.value, node);
     const firstType = first.value.basic;
     const secondType = second.value.basic;
     // D casts both arms to `void` when one of them is.

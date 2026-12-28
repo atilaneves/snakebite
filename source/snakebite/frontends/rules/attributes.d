@@ -326,8 +326,8 @@ private bool isKnownWithNoRun(Lookup)(
         case basicType, obsoleteType, lateName, dot, index, slice, qualified,
                 pointer, functionType, typeof_, vector, is_, traits, typeid_,
                 new_, fileName, lineNumber, dollar, mixedPart, functionLiteral,
-                arrayLiteral, binary, unary, conditional, cast_, andAnd, orOr,
-                not, comma, assign, prefixStep, postfixStep, addressOf,
+                super_, arrayLiteral, binary, unary, conditional, cast_, andAnd,
+                orOr, not, comma, assign, prefixStep, postfixStep, addressOf,
                 dereference, namedArgument, successor, missing: {
             // A type, or a declaration.
             const meaning = meaningOf(elaboration, scope_, node);
@@ -339,7 +339,7 @@ private bool isKnownWithNoRun(Lookup)(
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message, expansion, templateMixin, scopeGuard, tryFinally:
@@ -697,7 +697,7 @@ private bool canNameNothing(in Node.Kind kind) @safe @nogc nothrow pure {
             return true;
         case basicType, obsoleteType, name, slot, lateName, moduleScope,
                 instance, dot, index, slice, qualified, pointer, functionType,
-                typeof_, vector, is_, traits, typeid_, new_, fileName,
+                typeof_, vector, is_, traits, typeid_, new_, super_, fileName,
                 lineNumber, dollar, mixedPart, functionLiteral, conditional,
                 cast_, comma, call, assign, prefixStep, postfixStep, addressOf,
                 dereference, namedArgument, successor, missing, parameter,
@@ -707,7 +707,7 @@ private bool canNameNothing(in Node.Kind kind) @safe @nogc nothrow pure {
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, switch_, finalSwitch, case_, caseRange, default_,
                 gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
-                enumType, enumMember, aggregate, field, template_,
+                enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
                 message, expansion, templateMixin, scopeGuard, tryFinally:
@@ -866,7 +866,7 @@ private AttributeOwner ofType(Lookup)(
     in Type type,
 ) {
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case enum_, struct_, union_, class_: {
+        case enum_, struct_, union_, class_, interface_: {
             const own = elaboration.scopeOfDeclared(type);
             const declaration = elaboration.declaredType(type).node;
             return AttributeOwner(own, own.attributesOf(declaration));

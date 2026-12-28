@@ -173,6 +173,8 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     targetWithEffect,
     context,
     compiledFunction,
+    newObject,
+    objectMember,
     pointerCall,
     moduleVariable,
     floating,
@@ -219,6 +221,10 @@ package(snakebite.frontends) void stopAt(
                 return "a struct of a function with a `this` at compile time";
             case compiledFunction:
                 return "a call of a compiled function at compile time";
+            case newObject:
+                return "a `new` at compile time";
+            case objectMember:
+                return "a use of an object at compile time";
             case pointerCall:
                 return "a call through a pointer at compile time";
             case moduleVariable:
@@ -355,7 +361,7 @@ private bool haveEqualParts(Lookup)(
     }
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case basic, pointer: {
+        case basic, pointer, class_, interface_: {
             const size = factsOf(elaboration, scope_, type).size;
             return left[0 .. size] == right[0 .. size];
         }
@@ -385,8 +391,8 @@ private bool haveEqualParts(Lookup)(
                     right + field.offset,
                 );
             });
-        case union_, associativeArray, class_, functionLiteral, function_,
-                parameter, placeholder:
+        case union_, associativeArray, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(
                 NodeIndex.init,
                 "`is` on values of this type at compile time",
@@ -423,7 +429,7 @@ package(snakebite.frontends) void eachPointer(Lookup, Visit)(
         );
     }
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
-        case pointer, class_:
+        case pointer, class_, interface_:
             visit(*cast(const(void)**) value, isElement);
             return;
         case dynamicArray: {

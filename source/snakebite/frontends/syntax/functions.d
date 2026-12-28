@@ -74,6 +74,7 @@ package AttributesOf functionOrVariables(
     ref Parser parser,
     in bool isKnownFunction = false,
 ) @safe {
+    import snakebite.frontends.syntax.declarations: aggregate, startsClass;
     import snakebite.frontends.syntax.types: startsType;
     import snakebite.frontends.syntax.variables: variables;
 
@@ -101,6 +102,11 @@ package AttributesOf functionOrVariables(
     if (hasAttributes
             && startsGroup(parser, node, head.attributes, numPassed))
         return AttributesOf.manyDeclarations;
+    if (hasAttributes && startsClass(parser.token)) {
+        parser.takeBack(node);
+        aggregate(parser, head.attributes);
+        return AttributesOf.oneDeclaration;
+    }
     if (isNamed) {
         applyToOthers(parser, node, head.attributes);
         return AttributesOf.nextDeclaration;
@@ -246,6 +252,8 @@ package void applyToOthers(
             || attributes.isCrtConstructor || attributes.isCrtDestructor
             || !attributes.symbolName.isNone)
         parser.missing("this attribute for this declaration");
+    if (attributes.isOfClass && !parser.isInClassMembers)
+        parser.missing(attributeOfClass);
     parser.outerAttributes = attributes.within(parser.outerAttributes);
 }
 
@@ -279,14 +287,18 @@ private bool isBeforeName(in Token token) @safe @nogc nothrow pure {
 }
 
 
-// Whether a `static struct`, or a union in this form, is at the position, in a
-// place where the `static` is no attribute.
+// Whether a type declaration at the position starts with `static`, where
+// `static` belongs to that declaration.
 private bool startsStaticAggregate(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.declarations: startsAggregate;
+
     if (parser.token != Keyword.static_ || !parser.isInTemplate)
         return false;
-    const next = parser.peek;
-    return next == Keyword.struct_ || next == Keyword.union_;
+    return startsAggregate(parser.peek);
 }
+
+
+package enum attributeOfClass = "an attribute of a member of a class";
 
 
 private enum functionQualifier =
@@ -514,6 +526,8 @@ package TemplateIndex functionAfterName(
         ? Template.Form.functionTemplate
         : Template.Form.function_;
     const isMember = parser.isInMembers;
+    if (head.attributes.isOfClass && !parser.isInClassMembers)
+        parser.missing(attributeOfClass);
     const template_ =
         addTemplate(parser, form, parser.node(head.nameNode).name);
     parser.add(Node.ofRecord(template_), parser.token.start);
@@ -581,6 +595,10 @@ package TemplateIndex functionAfterName(
     if (parser.outerAttributes.qualifiers != Qualifiers.none)
         parser.missing("a qualifier for more than one function");
     record.attributes = record.attributes.within(parser.outerAttributes);
+    // D refuses each instance of it, and accepts one that has no instance.
+    if (isTemplate
+            && (record.attributes.isOverride || record.attributes.isAbstract))
+        parser.missing("a template with `override` or `abstract`");
     record.startRole = head.startRole;
     if (!head.startRole.isNull) {
         // It takes no argument, and it is a function of D, whatever is around
@@ -669,7 +687,7 @@ private enum Place {
     before,
     // After the parameters, where D has less of them.
     after,
-    // The same for a member of a struct, which can have a qualifier there.
+    // The same for a member of a type, which can have a qualifier there.
     afterMember,
 }
 
@@ -708,24 +726,29 @@ package bool readAttributesOfMember(
 }
 
 
-// Reads the visibility at the position, if any, of a member of a struct.
+// Reads the visibility at the position, if any, of a member of a type.
 // `visibility` is the one that the member has before that: D does not permit
 // two of them.
 package bool readVisibility(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    if (parser.token != Keyword.private_ && parser.token != Keyword.public_)
+    const read = visibilityOf(parser.token);
+    if (read.isNull)
         return false;
     if (!visibility.isNull)
         parser.fail;
-    visibility = visibilityOf(parser.token);
-    parser.advance;
+    if (read.get == Visibility.package_)
+        visibility = readPackage(parser);
+    else {
+        visibility = read;
+        parser.advance;
+    }
     return true;
 }
 
 
-// The qualifier at the position, of a member of a struct.
+// The qualifier at the position, of a member of a type.
 private void readQualifier(
     ref Parser parser,
     ref FunctionAttributes attributes,
@@ -901,11 +924,21 @@ private Attribute readAttribute(
         case scope_:
             attributes.isScope = true;
             break;
+        case override_:
+            attributes.isOverride = true;
+            break;
+        case final_:
+            attributes.isFinal = true;
+            break;
+        case abstract_:
+            attributes.isAbstract = true;
+            break;
         case return_:
             attributes.isReturn = true;
             attributes.isReturnScope = parser.peek == scope_;
             break;
-        // `readVisibility` has the visibility of a member of a struct.
+        // `readVisibility` has the visibility of a member of a type, and the
+        // skimmer has that of another function.
         case private_, public_, protected_, export_:
             parser.ownVisibility = visibilityOf(parser.token);
             result = Attribute.notInPlaceOfType;
@@ -945,7 +978,7 @@ private Attribute readAttributeWithArgument(
             if (parser.isInvalid)
                 return Attribute.none;
             if (isVisibility)
-                readPackage(parser);
+                parser.ownVisibility = readPackage(parser);
             else
                 readDeprecated(parser);
             break;
@@ -958,25 +991,27 @@ private Attribute readAttributeWithArgument(
 }
 
 
-// Reads the `package` at the position.
-private void readPackage(ref Parser parser) @safe {
+// The visibility that `package` at the position gives to the declaration.
+private Visibility readPackage(ref Parser parser) @safe {
     parser.advance;
-    parser.ownVisibility = Visibility.package_;
     if (parser.token != Token.Kind.parenOpen)
-        return;
+        return Visibility.package_;
     // The skimmer has the visibility of a declaration of an imported module.
-    if (parser.isImported)
-        return parser.skipGroup;
+    if (parser.isImported) {
+        parser.skipGroup;
+        return Visibility.package_;
+    }
     const visibility = parser.readNamedPackage;
     if (!visibility.isNull)
-        parser.ownVisibility = visibility;
+        return visibility.get;
     // D checks the package only in a declaration that it analyses.
-    if (!visibility.isNull || parser.isInvalid || parser.isDiscarded)
-        return;
-    if (parser.isInTemplate || !parser.moduleCondition.isNone)
-        parser.missing("a package that is not around the module");
-    // dmd: "does not bind to one of ancestor packages".
-    parser.fail;
+    if (!parser.isInvalid && !parser.isDiscarded) {
+        if (parser.isInTemplate || !parser.moduleCondition.isNone)
+            parser.missing("a package that is not around the module");
+        // dmd: "does not bind to one of ancestor packages".
+        parser.fail;
+    }
+    return Visibility.package_;
 }
 
 
@@ -1134,7 +1169,7 @@ private bool startsStatic(in Token next) @safe @nogc nothrow pure {
 private bool isOnlyBefore(in Token token) @safe @nogc nothrow pure {
     with (Keyword) switch (token.keyword) {
         case ref_, auto_, private_, public_, protected_, export_, static_,
-                __gshared_:
+                override_, final_, abstract_, __gshared_:
             return true;
         default:
             return false;
@@ -1188,12 +1223,7 @@ package FunctionAttributes attributesOfGroup(ref Parser parser) @safe {
     while (true) {
         const isCondition = parser.token == Keyword.static_
             && parser.peek == Keyword.if_;
-        // They have no effect on a function.
-        const isIgnored = parser.token == Keyword.final_
-            || parser.token == Keyword.abstract_;
-        if (isIgnored)
-            parser.advance;
-        else if (isCondition
+        if (isCondition
                 || readAttribute(parser, attributes, seen, Place.before)
                     == Attribute.none)
             return attributes;
@@ -1423,6 +1453,8 @@ package void functionSuffix(ref Parser parser, in NodeIndex first) @safe {
     );
     parser.wrap(first, Node.ofFunctionType(use));
     parser.wrap(first, Node.Kind.pointer);
+    if (parser.token == Token.Kind.dot)
+        parser.missing("a property of the type of a function");
 }
 
 

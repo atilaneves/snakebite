@@ -92,13 +92,22 @@ private Value knownLiteral(alias rule, Reading, Arguments...)(
     in Arguments arguments,
 ) {
     import snakebite.frontends.rules.checking: knownValue;
+    import snakebite.frontends.rules.images: hasOwnForm;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const meaning = rule(*elaboration, reading.source, node, arguments);
-    return meaning.isValid
-        ? knownValue(*elaboration, reading.source, meaning, node)
-        : reading.invalid;
+    if (!meaning.isValid)
+        return reading.invalid;
+    const value = knownValue(*elaboration, reading.source, meaning, node);
+    // The text has the image of each element, and not what a program has.
+    if (Reading.hasCode && value.isText && hasOwnForm(
+        *elaboration,
+        reading.source,
+        elaboration.nextOf(value.type),
+    ))
+        reading.notImplemented(node, "an array constant that a program uses");
+    return value;
 }
 
 

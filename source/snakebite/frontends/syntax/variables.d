@@ -30,8 +30,10 @@ package void variables(
         return parser.fail;
     if (attributes.isRef)
         parser.missing("a `ref` variable of a module or of a template");
+    // D refuses one for a member of a class here. It accepts one from a block
+    // around the variable.
     const isOther = attributes.isScope || attributes.isReturn
-        || attributes.isDisabled
+        || attributes.isDisabled || attributes.isOfClass
         || attributes.isIntrinsic || attributes.isCrtConstructor
         || attributes.isCrtDestructor
         || (attributes.isAuto && !typeStart.isNull);
