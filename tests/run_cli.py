@@ -10566,6 +10566,37 @@ def test_concatenation_reads_character_array_field_initializers(
     assert fused.returncode == 0, output(fused)
 
 
+def test_gshared_const_with_immutable_indirections_keeps_safety(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        import core.stdc.stdio: printf;
+        __gshared const text = "abc";
+        __gshared const(int[]) elements;
+        __gshared int number;
+        auto readText() { return text; }
+        auto readElements() { return elements; }
+        auto readNumber() { return number; }
+        void show(string name) {
+            printf("%.*s\n", cast(int) name.length, name.ptr);
+        }
+        void main() {
+            show(readText.mangleof);
+            show(readElements.mangleof);
+            show(readNumber.mangleof);
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+    assert guest_lines(fused) == guest_lines(native)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

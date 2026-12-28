@@ -546,13 +546,13 @@ private void noteUse(Reading)(
     const type = variable.type;
     if (type.qualifiers & Qualifiers.immutable_)
         return;
-    if (variable.record.isGshared)
-        reading.findings.safe = Finding.broken;
     if (variable.isFixed) {
         const fixed = elaboration.qualified(type, Qualifiers.immutable_);
         if (conversionOf(*elaboration, type, fixed) != Match.none)
             return;
     }
+    if (variable.record.isGshared)
+        reading.findings.safe = Finding.broken;
     const isEmpty = elaboration.kindOf(type).isAggregate
         && demandFields(*elaboration, type).numFields == 0;
     if (!isEmpty)
