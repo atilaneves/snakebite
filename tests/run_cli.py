@@ -11066,6 +11066,59 @@ def test_foreach_hooks_are_virtual_methods(tmp_path: Path, runner: str) -> None:
     assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_compound_assignment_calls_member_template(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Counter {
+            int total;
+
+            ref Counter opOpAssign(string op : "~", T)(T delta) {
+                total = total * 10 + delta;
+                return this;
+            }
+
+            int opOpAssign(string op : "+")(int delta) {
+                total += delta;
+                return total + 100;
+            }
+        }
+
+        ref Counter receiver(ref Counter value, ref int order) {
+            order = order * 10 + 1;
+            return value;
+        }
+
+        int argument(ref int order) {
+            order = order * 10 + 2;
+            return 2;
+        }
+
+        void main() {
+            Counter value;
+            int order;
+            (receiver(value, order) ~= argument(order)) ~= 3;
+            assert(order == 12);
+            assert(value.total == 23);
+            assert((value += 2) == 125);
+            assert(value.total == 25);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

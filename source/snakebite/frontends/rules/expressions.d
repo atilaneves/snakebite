@@ -4,7 +4,6 @@ module snakebite.frontends.rules.expressions;
 private:
 
 
-import snakebite.frontends.rules.appends: appendAssignment;
 import snakebite.frontends.rules.arrayliterals: literalOf, literalValue;
 import snakebite.frontends.rules.arrays: elementsAssignment;
 import snakebite.frontends.rules.assignments:
@@ -136,8 +135,6 @@ package Value assigned(Reading)(
     in Kept kept,
 ) {
     const operator = reading.node(node).operator;
-    if (operator == Operator.concatenate)
-        return appendAssignment(reading, node);
     if (operator != Operator.none)
         return compoundAssignment(reading, node, kept);
     const target = reading.node(reading.firstChild(node));

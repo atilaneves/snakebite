@@ -407,7 +407,10 @@ private void functionOrFields(
     // can be kept with the other members and called by name.
     const isForEach = identifier == Identifiers.WellKnown.opApply_
         || identifier == Identifiers.WellKnown.opApplyReverse_;
-    const isMissing = Identifiers.isOperator(identifier) && !isForEach
+    const isCompoundAssignment =
+        identifier == Identifiers.WellKnown.opOpAssign_;
+    const isMissing = Identifiers.isOperator(identifier)
+        && !isForEach && !isCompoundAssignment
         && !(canBeInClass && parser.isInClassMembers);
     if (isMissing)
         return missingInstead(parser, node, "an operator of a type");

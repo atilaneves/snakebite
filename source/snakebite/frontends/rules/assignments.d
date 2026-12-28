@@ -504,12 +504,18 @@ package Value compoundAssignment(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
+    import snakebite.frontends.rules.appends: appendAssignment;
     import snakebite.frontends.rules.floating: floatingAssignment;
     import snakebite.frontends.rules.order:
         canAssign, readsTargetFirst, withOwnPlace;
 
     const operator = reading.node(node).operator;
     const parts = reading.parts!AssignParts(node);
+    const called = compoundCall(reading, node, parts, kept);
+    if (!called.isNull)
+        return called.get;
+    if (operator == Operator.concatenate)
+        return appendAssignment(reading, node);
     if (isLengthOfArray(reading, parts.target))
         return lengthCompound(reading, node);
     // `auto`: it gets the target.
@@ -616,6 +622,86 @@ package Value compoundAssignment(Reading)(
     reading.addAssignment;
     late.runAgain(reading, kept);
     return result;
+}
+
+
+// The value of `a op= b` at `node` when it calls a member of `a`, or null
+// when it is a built-in assignment. The type of `a` selects the path before
+// the built-in rules choose the order in which the operands run.
+private Nullable!Value compoundCall(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AssignParts parts,
+    in Kept kept,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.calls: operatorCall;
+    import snakebite.frontends.rules.elaboration: CallArgument;
+    import snakebite.frontends.rules.lifetimes: keepForEnd = kept;
+    import snakebite.frontends.rules.operators: spelling;
+    import snakebite.frontends.rules.strings: textMeaning;
+    import snakebite.frontends.rules.typetable: hasMembers;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const targetType = compoundTargetType(reading, parts.target);
+    if (targetType.isNull)
+        return Nullable!Value.init;
+    const type = elaboration.valuesOf(targetType.get);
+    if (!elaboration.kindOf(type).hasMembers)
+        return Nullable!Value.init;
+    const member = memberOf(
+        *elaboration,
+        type,
+        Identifiers.WellKnown.opOpAssign_,
+        reading.source,
+        node,
+    );
+    if (!member.isSymbol && !member.isFunction)
+        return Nullable!Value.init;
+    if (!member.isSymbol)
+        return Nullable!Value(reading.invalid);
+
+    const start = reading.mark;
+    const value = valueOperand(reading, parts.target);
+    if (reading.isInvalid)
+        return Nullable!Value(Value.init);
+    const receiver = reading.settled(reading.withoutEnum(value));
+    const operator = reading.node(node).operator;
+    const arguments = [parts.value];
+    const templateArguments = [textMeaning(*elaboration, operator.spelling)];
+    const result = operatorCall(
+        reading,
+        node,
+        member,
+        CallArgument(receiver, parts.target),
+        start,
+        arguments,
+        templateArguments,
+    );
+    return Nullable!Value(
+        kept == Kept.none ? keepForEnd(reading, result, node) : result,
+    );
+}
+
+
+// The type of the target before any of its code is written.
+private Nullable!Type compoundTargetType(Reading)(
+    ref Reading reading,
+    in NodeIndex target,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.order: partType;
+
+    const stored = partType(reading, target);
+    if (!stored.isNull)
+        return stored;
+    // `auto`: the rules change it.
+    auto checking = checkingOf(*reading.elaboration, reading.source);
+    checking.dollar = reading.dollar;
+    const value = valueOperand(checking, target);
+    return checking.isInvalid ? Nullable!Type.init : Nullable!Type(value.type);
 }
 
 
