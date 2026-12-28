@@ -47,8 +47,13 @@ package struct AnalysisProgress {
     private enum endOfModule = uint.max;
     // The byte reached even if the next event cannot be analysed.
     private ModulePlace[ModuleIndex] _places;
-    private Nullable!Found[DeclarationSite] _early;
+    private DeclarationEffects[DeclarationSite] _early;
     private Search[ModuleIndex] _searches;
+
+    private struct DeclarationEffects {
+        private Nullable!Found _importedTarget;
+        private bool _hasAccessDiagnostic;
+    }
 
     private struct ModulePlace {
         private uint _position;
@@ -106,7 +111,7 @@ package struct AnalysisProgress {
 
     package void noteAnalysis(in DeclarationSite site) {
         if (site !in _early)
-            _early[site] = Nullable!Found.init;
+            _early[site] = DeclarationEffects.init;
     }
 
     package bool analysedEarly(in DeclarationSite site) const {
@@ -115,11 +120,20 @@ package struct AnalysisProgress {
 
     package Nullable!Found importedTarget(in DeclarationSite site) const {
         const target = site in _early;
-        return target is null ? Nullable!Found.init : *target;
+        return target is null ? Nullable!Found.init : target._importedTarget;
     }
 
     package void noteImportedTarget(in DeclarationSite site, in Found target) {
-        _early[site] = Nullable!Found(target);
+        noteAnalysis(site);
+        _early[site]._importedTarget = Nullable!Found(target);
+    }
+
+    // DMD reports an inaccessible target only on the first import of it.
+    package bool reportAccessDiagnostic(in DeclarationSite site) {
+        noteAnalysis(site);
+        const wasReported = _early[site]._hasAccessDiagnostic;
+        _early[site]._hasAccessDiagnostic = true;
+        return !wasReported;
     }
 }
 
@@ -329,19 +343,22 @@ package DeclarationPhase declarationPhase(Lookup)(
 
 
 // DMD analyses an unentered module when an expression names it. It leaves an
-// active module at its current position.
-package void analyseImportedModule(Lookup)(
+// active module at its current position. The result is true when this step
+// reports a diagnostic.
+package bool analyseImportedModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
 ) {
     const place = elaboration.analysisPlace;
     if (place.module_.isNone || place.completed(module_))
-        return;
+        return false;
     // `auto`: the module can advance the first pass.
     auto progress = progressAtUse(elaboration, ReadOrder.atImport);
+    bool hasDiagnostic;
     if (progress !is null
             && !progress._places[elaboration.analysisPlace.module_]._isUncertain)
-        advanceModule(elaboration, *progress, module_, AnalysisPlace.init);
+        advanceModule(elaboration, *progress, module_, AnalysisPlace.init, hasDiagnostic);
+    return hasDiagnostic;
 }
 
 
@@ -378,7 +395,9 @@ package AnalysisProgress* progressAtUse(Lookup)(
     progress._places[elaboration.objectModule] =
         AnalysisProgress.ModulePlace(AnalysisProgress.endOfModule);
     foreach (root; elaboration.roots) {
-        final switch (advanceModule(elaboration, *progress, root, place))
+        // Diagnostics belong to the earlier use that caused them.
+        bool hasDiagnostic;
+        final switch (advanceModule(elaboration, *progress, root, place, hasDiagnostic))
                 with (Advance) {
             case atUse:
                 elaboration.analysisPlace =
@@ -417,8 +436,10 @@ private Advance advanceModule(Lookup)(
     ref AnalysisProgress progress,
     in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
     in AnalysisPlace use,
+    ref bool hasDiagnostic,
 ) {
-    import snakebite.frontends.rules.names: ConditionRead, isActive;
+    import snakebite.frontends.rules.names:
+        analyseSelectiveImport, ConditionRead, isActive;
     import snakebite.frontends.syntax.representation: Condition;
     import std.algorithm.comparison: min;
 
@@ -492,11 +513,23 @@ private Advance advanceModule(Lookup)(
             );
             if (imported.isNone)
                 return stopAdvancing;
-            final switch (advanceModule(elaboration, progress, imported, use))
-                    with (Advance) {
-                case complete: break;
-                case atUse: return atUse;
-                case uncertain: return stopAdvancing;
+            const advanced =
+                advanceModule(elaboration, progress, imported, use, hasDiagnostic);
+            final switch (advanced) with (Advance) {
+                case complete:
+                    if (item.isSelective) {
+                        const reported = analyseSelectiveImport(
+                            elaboration, scope_, index, imported,
+                        );
+                        hasDiagnostic = hasDiagnostic || reported;
+                    }
+                    break;
+                case atUse:
+                    return atUse;
+                case uncertain:
+                    if (item.isSelective)
+                        analyseSelectiveImport(elaboration, scope_, index, ModuleIndex.init);
+                    return stopAdvancing;
             }
         } else {
             const index = declarations.front;

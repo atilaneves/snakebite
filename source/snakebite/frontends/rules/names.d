@@ -16,8 +16,8 @@ import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, DeclarationIndex, IdentifierNumber, MemberSlot, ModuleIndex,
-    NameIndex, NodeIndex, TemplateIndex;
+    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex, MemberSlot,
+    ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Condition, Declaration, Node, SlotUse, Template, TemplateName,
     Visibility;
@@ -787,6 +787,11 @@ package Meaning moduleMeaningAt(Lookup)(
     if (target is null && read != NameRead.analyse && known != Meaning.unset
             && canUseCachedName(elaboration, scope_, name))
         return known;
+    // Resolving a declaration in another module can need to replay how DMD
+    // reached it. Do that before reserving the name for this use.
+    const place = elaboration.analysisPlace;
+    if (!place.module_.isNone && place.module_ != scope_.module_)
+        progressAtUse(elaboration);
     elaboration.checkStackAt(scope_, position);
     // Following the alias can reconstruct an earlier use of the same name.
     // The root check has not started analysis of that use.
@@ -1085,10 +1090,10 @@ package Meaning memberOfModule(Lookup)(
                 ? readFound(elaboration, direct, NameAccess.qualified, target)
                 : Meaning.invalid;
     }
-    analyseImportedModule(elaboration, from);
+    const hasDiagnostic = analyseImportedModule(elaboration, from);
     const found = publicMeaning(elaboration, scope_.module_, from, identifier, use);
     const meaning = readFound(elaboration, found, NameAccess.qualified, target);
-    return meaning == Meaning.unset ? Meaning.invalid : meaning;
+    return hasDiagnostic || meaning == Meaning.unset ? Meaning.invalid : meaning;
 }
 
 
@@ -1191,7 +1196,10 @@ private Meaning declaredMeaning(Lookup)(
                 == Node.Kind.alias_;
         if (target !is null)
             *target = site;
-        const canForward = isImport || (isAlias && target !is null);
+        // DMD resolves a library alias at its use, after the declaration pass
+        // has applied protection.
+        const canForward = isImport
+            || (isAlias && (target !is null || !elaboration.isRoot(scope_.module_)));
         const meaning = canForward
             ? readFound(
                 elaboration, Found(Meaning.unset, site), NameAccess.open, target,
@@ -1398,32 +1406,54 @@ private Found selectiveTarget(Lookup)(
     in ModuleIndex from,
     in DeclarationSite site,
 ) {
-    analyseImportedModule(elaboration, from);
-    // `auto`: the first lookup records the target with the binding.
-    auto progress = elaboration.analysisPlace.progress;
-    if (progress is null || site.declaration.isNone)
-        return searchImportTarget(elaboration, scope_, binding, from);
-    const known = progress.importedTarget(site);
-    if (!known.isNull)
-        return known.get;
+    const hasDiagnostic = analyseImportedModule(elaboration, from);
+    const progress = elaboration.analysisPlace.progress;
+    if (progress is null || site.declaration.isNone) {
+        // `auto`: the target module can have reported a diagnostic.
+        auto found = searchImportTarget(elaboration, scope_, binding, from);
+        found._hasError = found._hasError || hasDiagnostic;
+        return found;
+    }
+    const reported =
+        analyseSelectiveImport(elaboration, scope_, binding.import_, from);
+    // `auto`: only the current use sees the diagnostics.
+    auto found = progress.importedTarget(site).get;
+    found._hasError = reported || hasDiagnostic;
+    return found;
+}
 
-    // DMD checks all selected names when it analyses their import.
-    Found result;
+
+// DMD checks every selected name when it analyses the import. When the
+// target's analysis is unknown, a private binding still gives no visible name
+// to another module, whether DMD resolves that binding or reports it missing.
+package bool analyseSelectiveImport(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in ImportIndex import_,
+    in ModuleIndex from,
+) {
+    // `auto`: the first check records each selected target.
+    auto progress = elaboration.analysisPlace.progress;
     bool hasError;
     foreach (index; scope_.declarationIndices) {
-        const selected = scope_.declaration(index);
-        if (selected.import_ != binding.import_)
+        const binding = scope_.declaration(index);
+        if (binding.import_ != import_)
             continue;
-        // `auto`: its diagnostic belongs only to this first attempt.
-        auto found = searchImportTarget(elaboration, scope_, selected, from);
+        const site = DeclarationSite(scope_.module_, index);
+        if (from.isNone) {
+            if (binding.visibility == Visibility.private_)
+                progress.noteAnalysis(site);
+            continue;
+        }
+        if (!progress.importedTarget(site).isNull)
+            continue;
+        // `auto`: the diagnostic belongs only to this first attempt.
+        auto found = searchImportTarget(elaboration, scope_, binding, from);
         hasError = hasError || found._hasError;
         found._hasError = false;
-        progress.noteImportedTarget(DeclarationSite(scope_.module_, index), found);
-        if (index == site.declaration)
-            result = found;
+        progress.noteImportedTarget(site, found);
     }
-    result._hasError = hasError;
-    return result;
+    return hasError;
 }
 
 
@@ -1437,8 +1467,12 @@ private Found searchImportTarget(Lookup)(
     const identifier = scope_.identifierOf(binding.importedName);
     // `auto`: access to a target can fail the lookup that first resolves it.
     auto found = searchModule(elaboration, scope_.module_, from, identifier, use);
-    found._hasError = found._hasError || !found.isNamed
-        || !canUseBinding(elaboration, scope_.module_, found, use);
+    const visible = canUseBinding(elaboration, scope_.module_, found, use);
+    // `auto`: DMD records the diagnostic on the declaration it finds.
+    auto progress = elaboration.analysisPlace.progress;
+    const denied = found.isNamed && !visible
+        && (progress is null || progress.reportAccessDiagnostic(found._binding));
+    found._hasError = found._hasError || !found.isNamed || denied;
     return found;
 }
 

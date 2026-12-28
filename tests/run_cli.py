@@ -11332,6 +11332,54 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 2, id="unproved_later_analysis_keeps_an_earlier_insertion",
         ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(mc.aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(aa)) ? 2 : 0);\nimport mc; import mb;\n"
+                ),
+                "lib/mc.d": "import md : aa;\n",
+                "lib/mb.d": "public import md : aa;\n",
+                "lib/md.d": "private enum aa = 1;\n",
+            },
+            "v", 82, id="second_selective_import_can_use_a_target_after_a_diagnostic",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "import mc;\nenum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (mc.observe!int ? 2 : 0);\n"
+                ),
+                "lib/mc.d": (
+                    "static import md; alias aa = md.aa;\n"
+                    "enum observe(T) = is(typeof(aa));\n"
+                ),
+                "lib/md.d": "immutable int target = 1; alias aa = target;\n",
+            },
+            "v", 83, id="template_reads_an_alias_after_an_earlier_type_probe",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "enum v = 80 + (mc.observe!int ? 2 : 0);\nimport mc;\n",
+                "lib/mc.d": (
+                    "static import md; alias aa = md.aa;\n"
+                    "enum observe(T) = is(typeof(aa));\n"
+                ),
+                "lib/md.d": "enum target = 1; alias aa = target;\n",
+            },
+            "v", 82, id="early_template_reads_a_deferred_alias",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(mc.aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(aa)) ? 2 : 0);\nimport mc;\n"
+                ),
+                "lib/mc.d": "import md : aa;\n",
+                "lib/md.d": 'mixin("enum aa = 1;");\n',
+            },
+            "v", 80, id="private_import_hides_a_name_from_a_mixin",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(
