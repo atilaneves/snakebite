@@ -479,7 +479,7 @@ private struct RootTextReader {
     private bool readDeclaration() @safe {
         const sourceStart = _token.start;
         const start = _text[].length;
-        // A contract follows a function body, and so does the body after it.
+        // The block of a postcondition can be a separate part of the scan.
         // `auto`: the loop changes it.
         auto isFunction = startsContract(_token);
         bool isAggregate;
@@ -507,6 +507,13 @@ private struct RootTextReader {
             if (_token == Token.Kind.braceOpen && isClass) {
                 readGroup;
                 return false;
+            }
+            // The DMD check must run again when a precondition changes,
+            // including when the body of the function has no change.
+            if (_token == Token.Kind.braceOpen && isFunction
+                    && !isValue && _previous == Keyword.in_) {
+                readGroup;
+                continue;
             }
             if (_token == Token.Kind.braceOpen && !isValue) {
                 if (!isFunction || isAggregate) {

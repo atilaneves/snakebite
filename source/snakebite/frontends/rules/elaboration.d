@@ -14,11 +14,15 @@ import snakebite.ffi.callplan: NativeSignature;
 import snakebite.frontends.rules.aggregates: Aggregate, Field;
 import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 import snakebite.frontends.rules.arrayliterals: HeldNumber;
+import snakebite.frontends.rules.classes: ClassRecord;
+import snakebite.frontends.rules.closures:
+    OpenFunction, OuterContext, OuterUse, SiblingCall;
 import snakebite.frontends.rules.enums: EnumMember;
 import snakebite.frontends.rules.importedmodules:
     ImportedModules, OnlyPublic;
 import snakebite.frontends.rules.jumps: Goto, Label, Target;
 import snakebite.frontends.rules.lifetimes: Live;
+import snakebite.frontends.rules.knownattributes: KnownAttributes;
 import snakebite.frontends.rules.manglednames: MangledName;
 import snakebite.frontends.rules.functions: DeclaredFunction;
 import snakebite.frontends.rules.reading: OpenCall;
@@ -180,6 +184,8 @@ package(snakebite.frontends) struct Scope {
 //   program;
 //   `isInPackageOf(user, module_)`: whether `user` is in the package of
 //   `module_`, or in one inside that package;
+//   `isInPackageOf(user, module_, numNameParts)`: as above, for the package
+//   around `module_` that has this number of parts in its name;
 //   `isPackage(module_)`: whether the module is the `package.d` of a package;
 //   `spellingOf(identifier)`: the text of an identifier;
 //   `nameOf(module_)`: the identifiers of the name of a module;
@@ -246,6 +252,13 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The names that the mixins declare.
     private MixedNames _mixedNames;
     private DeclaredNodes _declaredNodes;
+    private KnownAttributes _knownAttributes;
+    // The attributes of the source whose arguments the rules are reading, the
+    // innermost last.
+    private Column!(KnownAttributes.Key) _openAttributes;
+    // Whether a declaration has asked for attributes, which is before dmd
+    // demands their values.
+    package bool hasEarlyRequest;
     private Column!InstanceIndex _moduleMixins;
     // What the rules that are at work hold, such as the arguments of a
     // request. The innermost is last.
@@ -261,10 +274,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package imported!"snakebite.native.address".Address[Type] typeInfos;
     // Those of each enum follow each other.
     private Column!EnumMember _enumMembers;
+    // Whether an enum of the program has no members. Nearly no program has
+    // one, and to look for it in each type costs 0.5 % of the instructions of
+    // a module of functions.
+    private bool _hasOpaqueEnum;
     // The functions that something asked for.
     private Column!(DeclaredFunction, FunctionIndex) _functions;
     // See `knownFunctionOf`. The key is the number of the type.
     private FunctionIndex[uint] _functionsOfTypes;
+    // An address of a function that the code at `node` of `scope_` takes.
+    private static struct TakenAddress {
+        private Scope scope_;
+        private NodeIndex node;
+    }
+    // By the type of the function: see `noteInferred`.
+    private TakenAddress[uint] _inferred;
     // See `DeclaredFunction.firstParameter`.
     private Column!(DeclaredFunction.Parameter) _parameters;
     private Column!(DeclaredVariable, VariableIndex) _variables;
@@ -301,6 +325,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package Column!Switch switches;
     package Column!Case cases;
     package Column!CaseJump caseJumps;
+    // How the functions that the rules are reading use the ones around them.
+    package Column!OuterUse outerUses;
+    package Column!SiblingCall siblingCalls;
+    package Column!OuterContext outerContexts;
+    // Those whose code is not final: see `OpenFunction`.
+    package Column!OpenFunction openFunctions;
     // Those that no function uses now.
     private Column!(Unwinding*) _unwindings;
     // The calls of functions that were not read at the call: see `OpenCall`.
@@ -426,6 +456,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _mixedNames = MixedNames(numExpectedMixins);
         _notedUses = NotedUses(numExpectedMixins);
         _declaredNodes = DeclaredNodes(numExpectedMixins);
+        _knownAttributes = KnownAttributes(numExpectedMixins);
     }
 
     // What the code of the functions needs.
@@ -531,6 +562,34 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.signatureOf(this, scope_, function_);
     }
 
+    // The address of the class information of the class `type`. A program that
+    // has it can call the functions of the class.
+    package Address classInfoOf(in Type type) {
+        import snakebite.frontends.rules.classdata: classInfoOf;
+
+        return classInfoOf(this, type);
+    }
+
+    // Stops at the declaration of the enum or the type with members `type`:
+    // this frontend does not have `construct`.
+    package noreturn notImplementedAt(in Type type, in string construct) {
+        scopeOfDeclared(type)
+            .notImplemented(declaredType(type).node, construct);
+    }
+
+    // The parameter for `this` of `function_`, which has one: it comes before
+    // the ones in the source.
+    package auto thisParameterOf(in DeclaredFunction function_)
+    in (function_.hasThis)
+    {
+        return parametersOf(function_)[0];
+    }
+
+    // A copy of `text` that the program keeps.
+    package Address newText(in char[] text) {
+        return _lookup.newText(text);
+    }
+
     package auto fileNameAddress(in Scope scope_, in NodeIndex node) {
         if (!scope_.source.isMixed(scope_.positionOf(node)))
             return _lookup.fileNameAddress(scope_.module_);
@@ -577,6 +636,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
                 isExact = makeNative(this, scope_, value.type, bytes);
             },
         );
+    }
+
+    // The address of a new constant with the layout `facts`, whose bytes
+    // `write` gets.
+    package Address constantOf(Write)(
+        in imported!"snakebite.native.value".TypeFacts facts,
+        scope Write write,
+    ) {
+        return _lookup.constant(facts, write);
     }
 
     // The address of the text at `text`.
@@ -696,6 +764,26 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _functions.put(function_);
     }
 
+    // Keeps that `type` is the one of a function whose address the code at
+    // `node` of `scope_` takes, and that dmd can have found a `scope` for its
+    // parameters that the type does not show.
+    package void noteInferred(
+        in Type type,
+        in Scope scope_,
+        in NodeIndex node,
+    ) @safe nothrow pure {
+        _inferred[type.number] = TakenAddress(scope_, node);
+    }
+
+    // Stops at such an address when `type` is the one of such a function.
+    package void stopAtInferred(in Type type) const {
+        if (const taken = type.number in _inferred)
+            taken.scope_.notImplemented(
+                taken.node,
+                "a function with this type for one with a `scope` parameter",
+            );
+    }
+
     // The function that `functionOfType` made for the function type `type`, or
     // none.
     package FunctionIndex knownFunctionOf(in Type type) const
@@ -727,6 +815,20 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const first = _parameters.next;
         _parameters.extend(numParameters);
         return first;
+    }
+
+    // Makes room for `numParameters` parameters of a function that has room for
+    // fewer of them. The first `numDone` ones are at `first`, and go to the new
+    // place.
+    package uint moveParameters(
+        in uint first,
+        in uint numDone,
+        in uint numParameters,
+    ) @safe nothrow pure {
+        const moved = addParameters(numParameters);
+        foreach (i; 0 .. numDone)
+            _parameters[moved + i] = _parameters[first + i];
+        return moved;
     }
 
     package void setParameter(
@@ -783,6 +885,49 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // The rules make a scope for each member that they look up.
     pragma(inline, true)
+    // The scope of `instance`, or of `module_` when there is no instance.
+    package Scope scopeIn(in ModuleIndex module_, in InstanceIndex instance) {
+        return instance.isNone ? scopeOf(module_) : scopeOf(instance);
+    }
+
+    // The rules read the arguments of the attribute `key` until the result
+    // goes.
+    package auto startAttribute(in KnownAttributes.Key key) return
+        @safe nothrow pure
+    {
+        // `auto`: the result moves out.
+        auto truncated = _openAttributes.truncatedAtEnd;
+        _openAttributes.put(key);
+        return truncated;
+    }
+
+    package bool isInAttribute() const @safe @nogc nothrow pure {
+        return _openAttributes.length != 0;
+    }
+
+    package bool isReading(in KnownAttributes.Key attribute) const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: canFind;
+
+        return _openAttributes.items.canFind(attribute);
+    }
+
+    // What the arguments of the attribute `key` mean, as a sequence, or
+    // `Meaning.unset` when nothing asked for them.
+    package Meaning knownArguments(in KnownAttributes.Key key) const
+        @safe @nogc nothrow pure
+    {
+        return _knownAttributes.find(key);
+    }
+
+    package void addKnownArguments(
+        in KnownAttributes.Key key,
+        in Meaning arguments,
+    ) {
+        _knownAttributes.add(key, arguments);
+    }
+
     package(snakebite.frontends) Scope scopeOf(in InstanceIndex index) {
         const module_ = _instances.instance(index).module_;
         return Scope(_lookup.syntaxOf(module_), module_, index);
@@ -1013,6 +1158,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const index = openIndex(scope_.instance);
         return index != _openBlocks.length
             && scope_.positionOf(_openBlocks.items[index].reached) <= position;
+    }
+
+    // Whether `node` uses the names visible in its declaration at its place in
+    // the text. D keeps that resolution when it reads an attribute again.
+    package bool readsAtDeclaration(in Scope scope_, in NodeIndex node) const
+        @safe @nogc nothrow pure
+    {
+        if (node.isNone)
+            return false;
+        if (isInnermost(scope_.instance)
+                && _openBlocks.length > _numBlocksOutside) {
+            const reached = _openBlocks.items[$ - 1].reached;
+            if (!reached.isNone && reached.value <= node.value
+                    && node.value < scope_.after(reached).value)
+                return true;
+        }
+        if (!isInAttribute)
+            return false;
+        const active = _openAttributes.items[$ - 1];
+        const attribute = active.nodeIn(scope_.module_, scope_.instance);
+        return !attribute.isNone && attribute.value < node.value
+            && node.value < scope_.after(attribute).value
+            && knownArguments(active) != Meaning.unset;
     }
 
     // Whether the rules read the block of the instance of `scope_` now, and the
@@ -1378,6 +1546,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         foreach (member; members)
             _enumMembers.put(member);
         _declaredTypes[index].endOfEnumMembers = _enumMembers.next;
+        _hasOpaqueEnum |= _declaredTypes[index].firstEnumMember
+            == _declaredTypes[index].endOfEnumMembers;
+    }
+
+    package bool hasOpaqueEnum() const @safe @nogc nothrow pure {
+        return _hasOpaqueEnum;
     }
 
     package uint numEnumMembersOf(in Type enum_) const
@@ -1415,6 +1589,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package void addCallArgument(in CallArgument argument) @safe nothrow pure {
         callArguments.put(argument);
+    }
+
+    // The arguments of the innermost call, which has its own from `first` on.
+    package inout(CallArgument)[] callArgumentsFrom(in uint first) inout return
+        @safe @nogc nothrow pure
+    {
+        return callArguments.items[first .. $];
+    }
+
+    // The innermost call has none of its arguments from `first` on any more.
+    package void dropCallArguments(in uint first) @safe @nogc nothrow pure {
+        callArguments.truncate(first);
     }
 
     // The names of modules.
@@ -1535,6 +1721,18 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _declaredTypes[meanings.declarationOf(type)].aggregate;
     }
 
+    // What the rules know of the class or the interface `type` besides that.
+    package(snakebite.frontends) ref ClassRecord classOf(in Type type) return
+        @safe @nogc nothrow pure
+    {
+        return *_declaredTypes[meanings.declarationOf(type)].class_;
+    }
+
+    // Makes `type` a class or an interface, of which nothing is known.
+    package void makeClass(in Type type) @safe nothrow pure {
+        _declaredTypes[meanings.declarationOf(type)].class_ = new ClassRecord;
+    }
+
     // Whether the rules are reading the fields of `aggregate`.
     package bool isBeingRead(in Type aggregate) const
         @safe @nogc nothrow pure
@@ -1572,6 +1770,14 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         const
     {
         return _lookup.isInPackageOf(user, module_);
+    }
+
+    package bool isInPackageOf(
+        in ModuleIndex user,
+        in ModuleIndex module_,
+        in uint numNameParts,
+    ) const {
+        return _lookup.isInPackageOf(user, module_, numNameParts);
     }
 
     package bool isPackage(in ModuleIndex module_) const {
@@ -1750,15 +1956,16 @@ private struct OpenBlock {
 }
 
 
-// The declaration of an enum, a struct, a union or a class, or a function
-// literal.
+// The declaration of an enum or of a type with members, or a function literal.
 package struct DeclaredType {
     package ModuleIndex module_;
     // The instance that the declaration is in, or none.
     package InstanceIndex instance;
     package NodeIndex node;
-    // Of a struct or a union.
+    // Of a type that has members.
     package Aggregate aggregate;
+    // Of a class or an interface, and null for another type.
+    package ClassRecord* class_;
     // Of an enum.
     package uint firstEnumMember;
     package uint endOfEnumMembers;
@@ -1770,13 +1977,10 @@ package struct Local {
     package Type type;
     // Where the frame of the function has it.
     package size_t place;
-    // Whether the frame has its address instead.
-    package bool isRef;
-    // Whether it is the variable of a `foreach` over numbers, which dmd takes
-    // for one that it made.
+    package Reference reference;
+    // Whether dmd takes it for a variable that it made: the variable of a
+    // `foreach` over numbers, or a parameter of a sequence.
     package bool isTemporary;
-    // Whether it is the `this` of a function.
-    package bool isThis;
     // The value of a variable that cannot change and that gets a constant. D
     // takes such a variable for the constant.
     package Nullable!ulong constant;
@@ -1786,12 +1990,45 @@ package struct Local {
     package InstanceIndex instance;
     // The code that gives a variable its first value, or null for a parameter.
     package Nullable!(CodeWriter.Part) declaration;
-    // What D knows of the value of a variable that cannot change, for an
-    // integer.
+    // What D knows of the value of a variable that cannot change: of an integer,
+    // or of the length of a slice that gets a string.
     package Nullable!Range range;
+    // The declaration of a variable, or none for a parameter or a variable that
+    // can have no attribute.
+    package NodeIndex node;
     // The slot that means it.
     private InstanceIndex _instance;
     private MemberSlot _slot;
+
+    package InstanceIndex function_() const @safe @nogc nothrow pure {
+        return _instance;
+    }
+
+    package MemberSlot slot() const @safe @nogc nothrow pure {
+        return _slot;
+    }
+
+    // How a local refers to a variable or an object.
+    package enum Reference : ubyte {
+        none,
+        // It is a `ref`: the frame has the address of the variable.
+        ref_,
+        // The frame has the address of a struct or union receiver.
+        this_,
+        // The frame has the object reference itself.
+        classThis,
+    }
+
+    // Whether the frame has its address instead of the value.
+    package bool isRef() const @safe @nogc nothrow pure {
+        return reference == Reference.ref_ || reference == Reference.this_;
+    }
+
+    // Whether this local is the receiver of the function.
+    package bool isThis() const @safe @nogc nothrow pure {
+        return reference == Reference.this_
+            || reference == Reference.classThis;
+    }
 }
 
 

@@ -102,7 +102,6 @@ public import dmd.tokens: EXP, TOK;
 // and read these dmd globals, directly when the boundary was made. Each one is
 // to be shown safe with no lock by the rule above, or replaced by a function
 // of the frontend package, and then removed from this block.
-public import dmd.common.blake3: blake3;
 public import dmd.constfold: Add, And, Cast, Cmp, Com, Div, Equal, Identity,
     Min, Mod, Mul, Neg, Not, Or, Shl, Shr, Ushr, Xor;
 public import dmd.ctfeexpr: emplaceExp;

@@ -148,8 +148,10 @@ public struct RuntimeTypes {
     private Linked!TypeInfo_Class classRuntimeInfo(
         ClassDeclaration declaration,
     ) {
-        import snakebite.frontend.ast: blake3, hasPointers, isAbstract, STC;
+        import snakebite.frontend.ast: STC;
         import snakebite.frontend.dmd.functions: prettyNameOf;
+        import snakebite.language.call.druntimehook: flagsOf;
+        import snakebite.language.statics.namesignature: signatureOfName;
 
         if (auto cached = declaration in _classRuntime)
             return *cached;
@@ -169,45 +171,14 @@ public struct RuntimeTypes {
         auto info = data.newObject!TypeInfo_Class(declaration);
 
         const isInterface = declaration.isInterfaceDeclaration !is null;
-        // Same flags as `glue/toobj.d`: a class and an interface differ.
-        with (TypeInfo_Class.ClassFlags) {
-            info.m_flags = cast(TypeInfo_Class.ClassFlags)(
-                hasOffTi | hasTypeInfo | hasNameSig);
-            if (declaration.isCOMclass)
-                info.m_flags |= isCOMclass;
-            if (!isInterface) {
-                info.m_flags |= hasGetMembers;
-                if (declaration.isCPPclass)
-                    info.m_flags |= isCPPclass;
-                if (declaration.ctor !is null)
-                    info.m_flags |= hasCtor;
-                if (declaration.isAbstract)
-                    info.m_flags |= isAbstract;
-            }
-        }
+        info.m_flags = flagsOf(factsOf(declaration));
         data.storeString(&info.name, prettyNameOf(declaration));
-        info.nameSig = *cast(uint[4]*) blake3(
-            cast(const(ubyte)[]) info.name,
-        )[0 .. 16].ptr;
-        if (!isInterface) {
+        info.nameSig = signatureOfName(info.name);
+        if (!isInterface)
             for (auto parent = declaration; parent !is null;
                     parent = parent.baseClass)
                 ++info.depth;
-            bool hasPointerData;
-            for (auto parent = declaration; parent !is null;
-                    parent = parent.baseClass)
-                foreach (field; parent.fields)
-                    hasPointerData |= hasPointers(field);
-            if (!hasPointerData)
-                info.m_flags |= TypeInfo_Class.ClassFlags.noPointers;
-        }
         data.storeReference(&info.m_RTInfo, rtInfo(declaration));
-        for (auto parent = declaration; parent !is null;
-                parent = parent.baseClass)
-            if (parent.dtor !is null) {
-                info.m_flags |= TypeInfo_Class.ClassFlags.hasDtor;
-                break;
-            }
         // Compiling a method can read this class's initializer recursively.
         // Reserve its final storage before publishing the incomplete metadata.
         if (declaration.isInterfaceDeclaration is null
@@ -297,6 +268,25 @@ public struct RuntimeTypes {
             writeImage(declaration, cast(ubyte*) info.m_init.ptr,
                 Linked!(const(void)*).held(info.vtbl.ptr), info);
         return result;
+    }
+
+    private static auto factsOf(ClassDeclaration declaration) {
+        import snakebite.frontend.ast: hasPointers, isAbstract;
+        import snakebite.language.call.druntimehook: ClassFacts;
+
+        ClassFacts facts;
+        facts.isInterface = declaration.isInterfaceDeclaration !is null;
+        facts.isCom = declaration.isCOMclass;
+        facts.isCpp = declaration.isCPPclass;
+        facts.hasConstructor = declaration.ctor !is null;
+        facts.isAbstract = !facts.isInterface && declaration.isAbstract;
+        for (auto parent = declaration; parent !is null;
+                parent = parent.baseClass) {
+            facts.hasDestructor |= parent.dtor !is null;
+            foreach (field; parent.fields)
+                facts.hasPointers |= hasPointers(field);
+        }
+        return facts;
     }
 
     // Writes at `place` the initial image of an object of the class
@@ -804,7 +794,7 @@ public struct RuntimeTypes {
         if (type.mod == 0)
             return base;
         const qualifier =
-            namedQualifier(type.isShared, type.isImmutable, type.isWild);
+            namedQualifier(type.isShared, type.isConst, type.isImmutable);
         return Linked!TypeInfo.held(qualifiedInfo(*_data, qualifier, base));
     }
 

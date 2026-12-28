@@ -9,7 +9,7 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.representation: Children;
 
 
-// The members of an enum, a struct or a union.
+// The members of an enum, a struct, a union or a class.
 package struct Members {
     // Where the names in the members mean what they mean.
     package Scope scope_;

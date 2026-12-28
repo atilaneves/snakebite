@@ -4,13 +4,14 @@ module snakebite.frontends.syntax.parser;
 private:
 
 
+import snakebite.frontends.syntax.attributes: PendingAttribute;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.functions: bitField;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.nodewriter: NodeWriter;
 import snakebite.frontends.syntax.numbers:
-    BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot, NameIndex,
-    NodeIndex, TemplateIndex;
+    AttributeIndex, BlockIndex, ConditionIndex, IdentifierNumber, MemberSlot,
+    NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Block, Extent, FunctionAttributes, IsSyntaxKnown, Node, Operator,
     Qualifiers, Representation, ScopeGuard, Template, TemplateName, Visibility;
@@ -68,6 +69,7 @@ private struct FirstBranch {
 package(snakebite.frontends) struct Parser {
     @safe:
 
+    import snakebite.frontends.syntax.classes: superExpression;
     import snakebite.frontends.syntax.compiletime:
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
@@ -134,9 +136,9 @@ package(snakebite.frontends) struct Parser {
         _tokens = TokenReader(syntax, identifiers);
     }
 
-    // Whether the members of the struct that the text is in are private from
-    // the position on.
-    package bool areMembersPrivate;
+    // The visibility of the members of the type that the text is in, from the
+    // position on.
+    package Visibility memberVisibility;
 
     // The visibility that the text around the position gives each declaration of
     // the module, or null when nothing says one.
@@ -147,9 +149,10 @@ package(snakebite.frontends) struct Parser {
     // The visibility among the attributes of the declaration that the parser
     // reads, or null.
     package Nullable!Visibility ownVisibility;
-    // Where the attributes start that the source gives the `unittest` that the
-    // parser reads, after the `@` of each.
-    package Column!uint sourceAttributes;
+
+    // The attributes of the source that the parser went past and has to read
+    // after the declaration that has them.
+    private Column!PendingAttribute _passedAttributes;
 
     // The attributes that the text around the position gives each function.
     package FunctionAttributes outerAttributes;
@@ -176,9 +179,20 @@ package(snakebite.frontends) struct Parser {
         return _templates.isInTemplate;
     }
 
-    // Whether the text is in a struct or a union, and in no function of it.
+    // Whether `ownVisibility` says that not all modules see the declaration.
+    package bool hasLimitedVisibility() const {
+        return !ownVisibility.isNull
+            && ownVisibility.get != Visibility.public_;
+    }
+
+    // Whether the text is in a type, and in no function of it.
     package bool isInMembers() const {
         return isInTemplate && ownTemplate.hasMembers;
+    }
+
+    // Whether that type is a class or an interface.
+    package bool isInClassMembers() const {
+        return isInTemplate && ownTemplate.hasClassMembers;
     }
 
     package TemplateScope.Position templatePosition() const {
@@ -269,7 +283,12 @@ package(snakebite.frontends) struct Parser {
     // Lets the text from the position on use the name with `slot`, which was
     // hidden.
     package void showSlot(in MemberSlot slot) {
-        _templates.show(slot, token.start);
+        showSlot(slot, token.start);
+    }
+
+    // As above, from the byte `start` on.
+    package void showSlot(in MemberSlot slot, in uint start) {
+        _templates.show(slot, start);
     }
 
     // The token declares `identifier`, a name of the template, again.
@@ -358,6 +377,45 @@ package(snakebite.frontends) struct Parser {
         return isInvalid ? BlockIndex.init : _syntax.addBlock(Block(start));
     }
 
+    // The contracts belong to the same lazy range as the function body.
+    package BlockIndex passFunctionWithPreconditions() {
+        const start = token.start;
+        functionPreconditions!false;
+        if (isInvalid)
+            return BlockIndex.init;
+        skipBlock;
+        return isInvalid ? BlockIndex.init : _syntax.addBlock(Block(start));
+    }
+
+    // The preconditions and the body have distinct scopes and entry points.
+    package void readFunctionWithPreconditions() {
+        const clauses = open(Node.Kind.compound);
+        functionPreconditions!true;
+        close(clauses);
+        if (!isInvalid)
+            compoundStatement(Scoping.afterBlock);
+    }
+
+    private void functionPreconditions(bool readsStatements)() {
+        while (accept(Keyword.in_)) {
+            if (token != Token.Kind.braceOpen)
+                return missingAtToken("an expression precondition");
+            static if (readsStatements)
+                compoundStatement(Scoping.inBlock);
+            else
+                skipBlock;
+            if (isInvalid)
+                return;
+        }
+        if (token == Keyword.out_)
+            return missingAtToken("a postcondition");
+        if (!accept(Keyword.do_) && token.isName
+                && _syntax.textOf(token) == "body")
+            advance;
+        if (token != Token.Kind.braceOpen)
+            missingAtToken("the body of a function after its preconditions");
+    }
+
     // Reads the type at the byte `start`, and goes back to the position.
     package void typeAt(in uint start) {
         if (isInvalid)
@@ -372,6 +430,36 @@ package(snakebite.frontends) struct Parser {
     // The nodes. A parent gets its end when its children are there.
 
     // The index that the next node gets.
+    package uint numPassedAttributes() const @nogc nothrow pure {
+        return _passedAttributes.length;
+    }
+
+    // Keeps an attribute that the parser went past.
+    package void addPassed(in PendingAttribute attribute) nothrow pure {
+        _passedAttributes.put(attribute);
+    }
+
+    package PendingAttribute passedAttribute(in uint index) const
+        @nogc nothrow pure
+    {
+        return _passedAttributes[index];
+    }
+
+    // The attributes from the number `numBefore` on are nodes now.
+    package void dropPassedAttributes(in uint numBefore) @nogc nothrow pure {
+        _passedAttributes.truncate(numBefore);
+    }
+
+    // The attribute `index` is the node at `node`, which is at the position.
+    package void placeAttribute(in AttributeIndex index, in NodeIndex node) {
+        // `auto`: it gets its place.
+        auto attribute = _syntax.attribute(index);
+        attribute.node = node;
+        attribute.template_ = templatePosition.template_;
+        attribute.condition = moduleCondition;
+        _syntax.setAttribute(index, attribute);
+    }
+
     package NodeIndex nextNode() const {
         return _nodes.next;
     }
@@ -581,6 +669,10 @@ package(snakebite.frontends) struct Parser {
         return _conditionalLevel.setUntilEnd(templatePosition.level);
     }
 
+    package void addBoolean(in bool value, in uint position) {
+        _nodes.add(Node.ofBoolean(value), position);
+    }
+
     // Goes over an identifier that the source declares or refers to; returns
     // its number.
     package IdentifierNumber identifier() {
@@ -700,6 +792,7 @@ package(snakebite.frontends) struct Parser {
     // block.
     private void statement(in Place place) {
         import snakebite.frontends.syntax.declarations: isMessage;
+        import snakebite.frontends.syntax.functions: startsFunction;
 
         if (token == Token.Kind.semicolon) {
             if (place != Place.inBlock)
@@ -713,6 +806,10 @@ package(snakebite.frontends) struct Parser {
         // An expression can start with these, but not a statement.
         if (token == Token.Kind.ampersand || token == Token.Kind.dollar)
             return fail;
+        if (token == Token.Kind.at_)
+            return startsFunction(this)
+                ? functionIn(place)
+                : declarationWithAttributes(place);
         if (!token.isKeyword)
             return startsVariable
                 ? variablesIn(place)
@@ -744,15 +841,23 @@ package(snakebite.frontends) struct Parser {
             case foreach_, foreach_reverse_: return foreachStatement(this);
             case assert_: return assertStatement;
             case version_, debug_: return versionStatement(place);
-            case true_, false_, cast_, is_, null_, __traits_, ref_, this_,
-                    typeid_, new_:
+            case ref_:
+                return startsFunction(this)
+                    ? functionIn(place)
+                    : expressionStatement(place);
+            case pure_, nothrow_, extern_:
+                if (startsFunction(this))
+                    return functionIn(place);
+                break;
+            case true_, false_, cast_, is_, null_, __traits_, this_,
+                    super_, new_, typeid_:
                 return expressionStatement(place);
             case import_:
                 if (peek == Token.Kind.parenOpen)
                     missing("an `import` expression");
                 return declarationIn(place);
-            case alias_, enum_, template_, static_, struct_, union_,
-                    __gshared_:
+            case alias_, enum_, template_, static_, struct_, union_, class_,
+                    interface_, __gshared_:
                 return declarationIn(place);
             case pragma_:
                 if (isMessage(this))
@@ -890,6 +995,77 @@ package(snakebite.frontends) struct Parser {
         closeFor(node);
     }
 
+    private void functionIn(in Place place) {
+        import snakebite.frontends.syntax.declarations: memberFunction;
+
+        const node = openFor(place);
+        memberFunction(this);
+        closeFor(node);
+    }
+
+    // A declaration that starts with an attribute of the source.
+    private void declarationWithAttributes(in Place place) {
+        import snakebite.frontends.syntax.attributes:
+            passUserAttribute, readPassedAttributes;
+        import snakebite.frontends.syntax.functions: isKnownAttribute;
+
+        const node = openFor(place);
+        const numPassed = numPassedAttributes;
+        FunctionAttributes own;
+        while (token == Token.Kind.at_) {
+            if (isKnownAttribute(peek))
+                missingAtToken("an attribute");
+            advance;
+            passUserAttribute(this, own);
+        }
+        // In a function, only a type can use its own name in its attributes.
+        const isType = startsLocalType;
+        if (!isType)
+            readPassedAttributes(this, numPassed);
+        {
+            const outer = outerAttributes.setUntilEnd(own);
+            if (token != Keyword.mixin_ && startsVariables)
+                variables;
+            else
+                declarationAfterAttribute;
+        }
+        if (isType)
+            readPassedAttributes(this, numPassed);
+        closeFor(node);
+    }
+
+    private bool startsLocalType() {
+        import snakebite.frontends.syntax.declarations: startsEnumType;
+
+        const keyword = token == Keyword.static_ ? peek : token;
+        return keyword == Keyword.struct_ || keyword == Keyword.union_
+            || (token == Keyword.enum_ && peek.isName && startsEnumType(this));
+    }
+
+    private void declarationAfterAttribute() {
+        import snakebite.frontends.syntax.declarations: declaration;
+
+        with (Keyword) switch (token.keyword) {
+            case enum_, struct_, union_, __gshared_:
+                return declaration(this);
+            case static_:
+                const next = peek;
+                const isDeclaration = next.isName || startsType(next)
+                    || next == struct_ || next == union_;
+                if (isDeclaration)
+                    return declaration(this);
+                break;
+            // dmd: "basic type expected".
+            case alias_, template_, if_, while_, for_, foreach_, import_,
+                    pragma_, assert_, return_:
+                return fail;
+            default:
+        }
+        if (token == Token.Kind.braceOpen)
+            return fail;
+        missing("this statement with an attribute");
+    }
+
     // A statement that starts with `mixin(`.
     private void mixinIn(in Place place) {
         const node = openFor(place);
@@ -933,8 +1109,11 @@ package(snakebite.frontends) struct Parser {
     }
 
     // Whether the name, the `typeof` or the `mixin` at the position is the
-    // start of a type, and the name of a variable follows that type.
-    private bool startsVariable() {
+    // start of a type, and the name of a variable follows that type. With
+    // `needsValue`, the declaration must have an initializer.
+    private bool startsVariable(in bool needsValue = false) {
+        import snakebite.frontends.syntax.functions: startsFunctionType;
+
         // `auto`: the loop moves it.
         auto lexer = lexerAfterToken;
         const isTypeof = (token == Keyword.typeof_ || token == Keyword.mixin_)
@@ -965,8 +1144,8 @@ package(snakebite.frontends) struct Parser {
                 case star:
                     break;
                 default:
-                    // No expression has a `function` after a name.
-                    return next.isName || next == Keyword.function_;
+                    return startsFunctionType(next) || (next.isName
+                        && (!needsValue || lexer.next == assign));
             }
             next = lexer.next;
         }
@@ -979,35 +1158,56 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(compound);
     }
 
-    // `int a, b = 2;`
+    // `int a, b = 2;`, or a function.
     package void variables() {
-        variableDeclaration(IsLast.no);
-        expect(Token.Kind.semicolon);
+        import snakebite.frontends.syntax.declarations: memberFunction;
+
+        const start = token;
+        const first = _nodes.next;
+        if (variableDeclaration(IsLast.no) == Declared.variables)
+            return expect(Token.Kind.semicolon);
+        takeBack(first);
+        backTo(start);
+        memberFunction(this);
+    }
+
+    // What the text of a declaration of variables turns out to declare.
+    private enum Declared {
+        variables,
+        // The position is somewhere in its text.
+        function_,
     }
 
     // Whether nothing can follow the first variable of a declaration.
     private alias IsLast = Flag!"IsLast";
 
     // As `variables`, with no `;`.
-    private void variableDeclaration(in IsLast isFirstLast) {
+    private Declared variableDeclaration(in IsLast isFirstLast) {
         const start = token.start;
         // How the type of the variables is known: from the text, or from the
         // values, which then get the qualifier.
         const isAuto = accept(Keyword.auto_);
-        if (isAuto && token == Keyword.auto_)
-            return fail;
+        if (isAuto && token == Keyword.auto_) {
+            fail;
+            return Declared.variables;
+        }
+        if (isAuto && token.isName && peek == Token.Kind.parenOpen)
+            return Declared.function_;
         if (isAuto && (!token.isName || peek != Token.Kind.assign))
             missing("this form of a variable with `auto`");
         stopAtTwoQualifiers(this);
         const isQualified = !isAuto && isQualifiedName(Token.Kind.assign);
         if (!isAuto && isQualifiedName(Token.Kind.parenOpen))
-            missing("a function in a function");
+            return Declared.function_;
+        const hasNoType = isAuto || isQualified;
+        const hasAttributes = !outerAttributes.lastUserAttribute.isNone;
         // `auto`: it goes after the qualifier.
         auto qualifier = token;
         if (isQualified)
             advance;
         do {
             const variable = _nodes.add(Node.ofKind(Node.Kind.variable), start);
+            _syntax.setAttributes(variable, outerAttributes.lastUserAttribute);
             if (isAuto)
                 absent;
             else if (isQualified) {
@@ -1018,9 +1218,15 @@ package(snakebite.frontends) struct Parser {
                 wholeType;
             else
                 typeAt(start);
-            const needsValue = isAuto || isQualified || isFirstLast;
-            variableAfterType(variable, needsValue);
+            const needsValue = hasNoType || isFirstLast;
+            const declared = variableAfterType(variable, needsValue);
+            if (declared == Declared.function_)
+                return declared;
+            // dmd: such names are not visible.
+            if (hasNoType && hasAttributes && token == Token.Kind.comma)
+                missing("two variables with an attribute and with no type");
         } while (!isFirstLast && accept(Token.Kind.comma));
+        return Declared.variables;
     }
 
     // Whether the text is as `const x =`, when `next` is the token after the
@@ -1033,24 +1239,28 @@ package(snakebite.frontends) struct Parser {
         return lexer.next.isName && lexer.next == next;
     }
 
-    // The name and the value of the variable whose open node is `variable`.
-    private void variableAfterType(in NodeIndex variable, in bool needsValue) {
+    // The name and the value of the variable whose open node is `variable`. A
+    // `(` after the name says that it is a function.
+    private Declared variableAfterType(
+        in NodeIndex variable,
+        in bool needsValue,
+    ) {
         import snakebite.frontends.syntax.templates: declaredSlot;
 
         const isNamed = token != Token.Kind.colon;
         const number = isNamed ? identifier : IdentifierNumber.init;
-        if (token == Token.Kind.parenOpen)
-            missing("a function in a function");
         if (token == Token.Kind.colon)
             missing(bitField);
+        if (token == Token.Kind.parenOpen)
+            return Declared.function_;
         // The initializer does not see the variable.
         const isUninitialized = variableInitializer(needsValue);
         // An error in the text can leave the variable with no name.
         if (isInvalid)
-            return;
+            return Declared.variables;
         const slot = declaredSlot(this, number, TemplateName.Kind.variable);
         if (isInvalid)
-            return;
+            return Declared.variables;
         if (isInTemplate)
             _syntax.setCanHideRepeat(templatePosition.template_);
         // `auto`: it gets what the text says.
@@ -1060,6 +1270,7 @@ package(snakebite.frontends) struct Parser {
             node.becomeUninitialized;
         _syntax.setNode(variable, node);
         _nodes.close(variable);
+        return Declared.variables;
     }
 
     // The `= value` after the name of a variable, if any, which has to be there
@@ -1176,7 +1387,7 @@ package(snakebite.frontends) struct Parser {
             return next != Token.Kind.parenOpen && next != Token.Kind.dot
                 || qualifierOf(token) != Qualifiers.none;
         }
-        return startsVariable || token == Keyword.auto_
+        return startsVariable(/*needsValue*/ true) || token == Keyword.auto_
             || token == Keyword.scope_;
     }
 
@@ -1188,7 +1399,9 @@ package(snakebite.frontends) struct Parser {
             missing("a `scope` variable in a condition");
         const conditionalLevel = _conditionalLevel.setUntilEnd(0);
         const first = nextNode;
-        variableDeclaration(IsLast.yes);
+        // dmd: "`=` expected".
+        if (variableDeclaration(IsLast.yes) == Declared.function_)
+            fail;
         if (isInvalid)
             return IdentifierNumber.init;
         const value = _syntax.parts!VariableParts(first).initializer;
@@ -1236,8 +1449,10 @@ package(snakebite.frontends) struct Parser {
 
     private void condition() {
         expect(Token.Kind.parenOpen);
-        if (startsType(token) || startsVariable || token == Keyword.auto_
-                || token == Keyword.scope_)
+        const hasVariable = startsType(token)
+            || startsVariable(/*needsValue*/ true) || token == Keyword.auto_
+            || token == Keyword.scope_;
+        if (hasVariable)
             missing("a variable in a condition");
         fullExpression!expression;
         expect(Token.Kind.parenClose);
@@ -1573,13 +1788,20 @@ package(snakebite.frontends) struct Parser {
         const possible =
             canBeType ? PossibleType(_nodes.next) : PossibleType.init;
         const outer = _possibleType.setUntilEnd(possible);
+        const isTypeof = canBeType && token == Keyword.typeof_;
         if (_isInExpression) {
+            const first = _nodes.next;
             nested!read;
+            if (isTypeof && !isInvalid)
+                _nodes.noteType(first);
             return;
         }
         const isInOther = _isInExpression.setUntilEnd(true);
         _nodes.startExpression;
+        const first = _nodes.next;
         read;
+        if (isTypeof && !isInvalid)
+            _nodes.noteType(first);
         if (!isInvalid)
             _nodes.endExpression;
     }
@@ -1602,6 +1824,28 @@ package(snakebite.frontends) struct Parser {
     // template: only the meaning of a name says which one it is.
     package void typeOrAssignment() {
         fullExpression!(assignment, /*canBeType*/ true);
+    }
+
+    // Reads what is after the `@` of an attribute of the source that has no
+    // parentheses there.
+    package void wholeAttribute() {
+        fullExpression!(attribute, /*canBeType*/ true);
+    }
+
+    private void attribute() {
+        import snakebite.frontends.syntax.types: canBeSingleArgument;
+
+        if (!canBeSingleArgument(token))
+            return fail;
+        const first = _nodes.next;
+        const canHaveArguments = token.isName;
+        singleArgument;
+        if (!canHaveArguments || isInvalid)
+            return;
+        if (token == Token.Kind.bang)
+            instanceSuffix(this, first);
+        if (token == Token.Kind.parenOpen)
+            callSuffix(first);
     }
 
     // As `typeOrAssignment`, for a part that a `=` can come after.
@@ -1834,6 +2078,9 @@ package(snakebite.frontends) struct Parser {
             case parenClose, comma, semicolon, bracketClose, assign, equal,
                 notEqual, colon, andAnd, orOr:
                 return true;
+            // The text of a mixin ends there.
+            case end:
+                return true;
             // See `PossibleType._canBeProduct`.
             case bracketOpen:
                 return true;
@@ -1932,7 +2179,8 @@ package(snakebite.frontends) struct Parser {
     // What follows the expression or the type whose nodes start at `first`.
     // `isInParentheses` says whether it is in parentheses.
     package void postfixes(in NodeIndex first, bool isInParentheses) {
-        import snakebite.frontends.syntax.functions: functionSuffix;
+        import snakebite.frontends.syntax.functions:
+            functionSuffix, startsFunctionType;
 
         while (true) {
             with (Token.Kind) switch (token.kind) {
@@ -1945,11 +2193,7 @@ package(snakebite.frontends) struct Parser {
                 case parenOpen:
                     if (!isInParentheses && isPointerOrArray(first))
                         return fail;
-                    const call =
-                        _nodes.startLate(first, Node.ofKind(Node.Kind.call));
-                    arguments;
-                    _nodes.endLate(call);
-                    noteExpression(first);
+                    callSuffix(first);
                     break;
                 case dot:
                     failIfType(first);
@@ -1977,16 +2221,24 @@ package(snakebite.frontends) struct Parser {
                 case power:
                     missing("the operator `^^`");
                 default:
-                    if (token == Keyword.delegate_)
-                        missing("the type of a delegate");
-                    if (token != Keyword.function_)
+                    if (!startsFunctionType(token))
                         return;
-                    noteType(first);
+                    // First, because it stops where a property of the type
+                    // follows, which makes it an expression.
                     functionSuffix(this, first);
+                    noteType(first);
                     break;
             }
             isInParentheses = false;
         }
+    }
+
+    // The `(...)` after the function whose nodes start at `first`.
+    private void callSuffix(in NodeIndex first) {
+        const call = _nodes.startLate(first, Node.ofKind(Node.Kind.call));
+        arguments;
+        _nodes.endLate(call);
+        noteExpression(first);
     }
 
     // Stops at the `.` of `a[][b].c`, whose nodes start at `first`, in a text
@@ -2236,11 +2488,16 @@ package(snakebite.frontends) struct Parser {
     private void parentheses() {
         const position = token.start;
         // `(T*).init`.
-        const possible = PossibleType(_nodes.next, /*isInParentheses*/ true);
+        const first = _nodes.next;
+        const possible = PossibleType(first, /*isInParentheses*/ true);
         const outer = _possibleType.setUntilEnd(possible);
         advance;
+        const isTypeof = token == Keyword.typeof_;
         const isComma = nested!expression;
         expect(Token.Kind.parenClose);
+        // `(T).name` is a property of a type.
+        if (isTypeof && token == Token.Kind.dot && !isInvalid)
+            _nodes.noteType(first);
         if (_possibleType._isType && token == Token.Kind.parenOpen)
             missing("a call of a type in parentheses");
         const isStep = token == Token.Kind.increment
@@ -2256,6 +2513,7 @@ package(snakebite.frontends) struct Parser {
                 position,
                 "a comma expression in parentheses",
             );
+        _nodes.noteParentheses(first);
     }
 
     private void arrayLiteral() {
@@ -2331,7 +2589,7 @@ package(snakebite.frontends) struct Parser {
     private void keywordExpression() {
         with (Keyword) switch (token.keyword) {
             case true_, false_:
-                _nodes.add(Node.ofBoolean(token == Keyword.true_), token.start);
+                addBoolean(token == Keyword.true_, token.start);
                 advance;
                 return;
             // No expression starts with these.
@@ -2343,6 +2601,9 @@ package(snakebite.frontends) struct Parser {
                 return;
             case this_:
                 addThis(this);
+                return;
+            case super_:
+                superExpression(this);
                 return;
             case ref_:
                 if (!startsLiteral(this))
@@ -2436,7 +2697,9 @@ private bool startsNoType(in Token token) @safe @nogc nothrow pure {
             return true;
         case identifier:
             return token == Keyword.is_ || token == Keyword.null_
-                || token == Keyword.true_ || token == Keyword.false_;
+                || token == Keyword.true_ || token == Keyword.false_
+                || token == Keyword.new_ || token == Keyword.super_
+                || token == Keyword.typeid_;
         default:
             return false;
     }

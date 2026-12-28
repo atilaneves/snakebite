@@ -7,7 +7,9 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, textOfBits;
 import snakebite.frontends.rules.typenames: nameOfOtherType;
-import snakebite.frontends.rules.typetable: isAggregate, TypeTable;
+import snakebite.frontends.rules.typetable:
+    hasMembers, isClassOrInterface, Type, TypeTable;
+import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType;
 import std.typecons: nullable, Nullable;
@@ -34,11 +36,48 @@ package Meaning hasMember(Lookup)(
         || (base.isSymbol && !isFunctionSymbol(elaboration, base));
     if (!isPlain)
         scope_.notImplemented(node, "whether this has a member");
+    if (base.isType && elaboration.kindOf(base.type).isClassOrInterface) {
+        const known = hasOfObject(elaboration, base.type, identifier.get);
+        if (!known.isNull)
+            return Meaning.ofBool(known.get);
+    }
     // An error in the member is an answer.
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
     const member =
         memberNamed(elaboration, scope_, node, base, identifier.get);
     return Meaning.ofBool(member.isValid);
+}
+
+
+// Whether the class or the interface `type` has the member `identifier` that
+// dmd finds by its own rule: a word that each object starts with, or a
+// function that makes or ends an object, which a base class can also have.
+// Null for another name.
+private Nullable!bool hasOfObject(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber identifier,
+) {
+    import snakebite.frontends.rules.aggregates: declares;
+    import snakebite.frontends.rules.classes: firstOfClasses;
+
+    bool isDeclared(in IdentifierNumber name) {
+        return !elaboration
+            .firstOfClasses!(each => declares(elaboration, each, name))(type)
+            .isNull;
+    }
+
+    with (Identifiers.WellKnown) switch (identifier.value) {
+        case __vptr_.value, __monitor_.value:
+            return true.nullable;
+        case __ctor_.value, __dtor_.value:
+            return isDeclared(identifier).nullable;
+        // The one that ends an object with all its fields.
+        case __xdtor_.value:
+            return isDeclared(__dtor_).nullable;
+        default:
+            return Nullable!bool.init;
+    }
 }
 
 
@@ -101,9 +140,11 @@ package Meaning memberNames(Lookup)(
                 elaboration.hold(nameMeaning(elaboration, name));
             return elaboration.ofSequence(elaboration.heldFrom(held.first));
         }
-        case basic, pointer, dynamicArray, staticArray, associativeArray:
+        case basic, pointer, delegate_, dynamicArray, staticArray,
+                associativeArray:
             return Meaning.invalid;
-        case class_, functionLiteral, function_, parameter, placeholder:
+        case class_, interface_, functionLiteral, function_, parameter,
+                placeholder:
             scope_.notImplemented(node, "the members of this type");
     }
 }
@@ -135,7 +176,7 @@ package Meaning declaredName(Lookup)(
         case type: {
             const type = meaning.type;
             const kind = elaboration.kindOf(type);
-            if (kind != TypeTable.Kind.enum_ && !kind.isAggregate) {
+            if (kind != TypeTable.Kind.enum_ && !kind.hasMembers) {
                 const isKnown = kind != TypeTable.Kind.functionLiteral
                     && kind != TypeTable.Kind.function_
                     && kind != TypeTable.Kind.placeholder;
@@ -149,7 +190,8 @@ package Meaning declaredName(Lookup)(
             const own = elaboration.variableAt(meaning.variable);
             return nameMeaning(elaboration, own.name);
         }
-        case value, sequence, function_, local, runtime, runtimeOfEnum,
+        case value, sequence, function_, local, runtime, runtimeSlice,
+                runtimeOfEnum,
                 container, module_:
             scope_.notImplemented(node, "the name of this");
     }

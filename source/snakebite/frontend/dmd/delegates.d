@@ -30,13 +30,10 @@ public bool isCtfeVariable(Declaration variable) {
 
 
 // Whether `function_` needs a heap-allocated closure rather than living in
-// its caller's own activation frame, as dmd's own escape analysis already
-// decided (`FuncDeclaration.needsClosure`, `funcsem.d`): its address was
-// taken by something that can escape the function that declared it, or one
-// of its own nested functions does. Both backends ask dmd this same
-// question before deciding whether a captured variable's storage is a
-// frame slot or a slot in a heap block, so it is asked here once rather
-// than reimplemented per backend.
+// its caller's own activation frame. dmd also says so itself
+// (`requiresClosure`) for the functions between a variable and the function
+// that uses it. For the others the rule is the one that the two frontends
+// share.
 //
 // `closureVars`, the variables the analysis walks, are collected by
 // `functionSemantic3` (body semantic), so the answer is only trustworthy
@@ -44,10 +41,59 @@ public bool isCtfeVariable(Declaration variable) {
 // module, reached through a delegate) would otherwise answer `false` to
 // one backend and, once analysed, `true` to the other.
 public bool functionNeedsClosure(FuncDeclaration function_) {
-    import dmd.funcsem: needsClosure;
+    import snakebite.language.context.closure: needsClosure;
 
     runSemantic3(function_);
-    return function_.needsClosure();
+    if (function_.requiresClosure)
+        return true;
+    // `auto`: the rule can tell it something.
+    auto facts = ClosureFacts(function_);
+    return needsClosure(facts);
+}
+
+
+// What `needsClosure` asks about the function `_outer`.
+private struct ClosureFacts {
+    private FuncDeclaration _outer;
+
+    public FuncDeclaration[] users() {
+        import dmd.id: Id;
+
+        FuncDeclaration[] result;
+        foreach (variable; _outer.closureVars)
+            foreach (user; variable.nestedrefs)
+                // The outer function itself calls its contracts.
+                if (user.ident != Id.require && user.ident != Id.ensure)
+                    result ~= user;
+        return result;
+    }
+
+    public FuncDeclaration[] outwardFrom(FuncDeclaration function_) {
+        import dmd.dsymbolsem: toParentP;
+
+        FuncDeclaration[] result;
+        for (Dsymbol each = function_; each !is null && each !is _outer;
+                each = each.toParentP(_outer))
+            if (auto found = each.isFuncDeclaration)
+                result ~= found;
+        return result;
+    }
+
+    public FuncDeclaration[] callersOf(FuncDeclaration function_) {
+        return function_.siblingCallers[];
+    }
+
+    public bool isMember(FuncDeclaration function_) {
+        return function_.isThis() !is null;
+    }
+
+    public bool hasAddressTaken(FuncDeclaration function_) {
+        return function_.tookAddressOf != 0;
+    }
+
+    // dmd did it for itself: it sets `requiresClosure`.
+    public void requireFrom(FuncDeclaration) {
+    }
 }
 
 // Runs `function_`'s body semantic, which sets `vthis`, `closureVars` and

@@ -30,6 +30,10 @@ package struct TemplateScope {
         // The level of the innermost `mixin template` that the text is in, or
         // 0. A name from outside it has the meaning of the place of the mixin.
         package uint mixinLevel;
+        // The level of the innermost class or interface whose members the text
+        // is in, or 0. A base class can have a name before the text outside the
+        // class has it.
+        private uint classLevel;
         // The place of the first name of the innermost block.
         private Place blockStart = Place(0);
         // How many mixins the text could use when it went into the template or
@@ -138,6 +142,7 @@ package struct TemplateScope {
             record.form == Template.Form.mixinTemplate
                 ? record.level
                 : _position.mixinLevel,
+            record.hasClassMembers ? record.level : _position.classLevel,
             _names.next,
             numMixins,
         );
@@ -261,12 +266,16 @@ package struct TemplateScope {
         @nogc
     {
         const outer = _position;
+        const level = outer.level + 1;
         _position = Position(
             template_,
-            outer.level + 1,
+            level,
             /*numSlots*/ 0,
             isFunction,
             outer.mixinLevel,
+            _syntax.template_(template_).hasClassMembers
+                ? level
+                : outer.classLevel,
             _names.next,
             _mixins.length,
         );
@@ -326,8 +335,8 @@ package struct TemplateScope {
     }
 
     // Whether only the rules can know what `identifier` means, which `find`
-    // finds as `name` or does not find: a mixin can hide it, or a mixin has the
-    // text.
+    // finds as `name` or does not find: a mixin or a base class can hide it, or
+    // a mixin has the text.
     //
     // A mixin in a block hides the parameters of the template and the names of
     // the blocks around that one.
@@ -335,8 +344,11 @@ package struct TemplateScope {
         in IdentifierNumber identifier,
         in Nullable!TemplateName name,
     ) const @nogc {
-        const isOutside = _position.mixinLevel != 0
-            && (name.isNull || name.get.level < _position.mixinLevel);
+        import std.algorithm.comparison: max;
+
+        const level = max(_position.mixinLevel, _position.classLevel);
+        const isOutside =
+            level != 0 && (name.isNull || name.get.level < level);
         if (isOutside || (!name.isNull && name.get.isAhead))
             return true;
         if (_mixins.length == 0)

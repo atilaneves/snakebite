@@ -38,8 +38,10 @@ private struct NativeType(Lookup) {
                 return _elaboration.isFunctionPointer(_type)
                     ? ValueKind.functionPointer
                     : ValueKind.pointer;
-            case associativeArray, class_:
+            case associativeArray, class_, interface_:
                 return ValueKind.pointer;
+            case delegate_:
+                return ValueKind.delegate_;
             case dynamicArray:
                 return ValueKind.slice;
             case staticArray:
@@ -173,7 +175,7 @@ package Value promoted(Reading)(
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
         case basic:
             break;
-        case pointer:
+        case pointer, class_, interface_:
             return value;
         case struct_, union_:
             return hasLifetime(reading, value.type)
@@ -182,7 +184,7 @@ package Value promoted(Reading)(
         // D refuses them, also a string literal.
         case dynamicArray, staticArray:
             return reading.invalid;
-        case associativeArray, enum_, class_, functionLiteral, function_,
+        case associativeArray, enum_, functionLiteral, function_, delegate_,
                 parameter, placeholder:
             stopAtPromoted(reading, argument);
     }
@@ -396,6 +398,37 @@ private const(char)[] nameOf(Lookup)(
 }
 
 
+// How to call the function that an object has in the place of the function
+// `index` in its virtual table.
+package DeclaredFunction.TableCall tableCallOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const function_ = elaboration.functionAt(index);
+    if (function_.tableCall.plan is null) {
+        elaboration.functionAt(index).tableCall = DeclaredFunction.TableCall(
+            elaboration.planOf(nativeSignatureOf(elaboration, function_)),
+            elaboration.signatureOf(
+                elaboration.scopeOf(function_.instance),
+                function_,
+            ),
+        );
+    }
+    return elaboration.functionAt(index).tableCall;
+}
+
+
+// How native code calls the declared function with no more arguments than it
+// has parameters.
+private NativeSignature nativeSignatureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredFunction function_,
+) {
+    const given = GivenArguments(/*first*/ 0, function_.numParameters);
+    return nativeSignatureOf(elaboration, function_, given);
+}
+
+
 // How native code calls the declared function with the arguments `given`.
 private NativeSignature nativeSignatureOf(Lookup)(
     ref Elaboration!Lookup elaboration,
@@ -536,10 +569,6 @@ package Address addressOf(Lookup)(
     }
     return elaboration.addressOfGuest(
         function_.code,
-        nativeSignatureOf(
-            elaboration,
-            function_,
-            GivenArguments(/*first*/ 0, function_.numParameters),
-        ),
+        nativeSignatureOf(elaboration, function_),
     );
 }
