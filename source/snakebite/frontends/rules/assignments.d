@@ -76,14 +76,15 @@ package Value targetOf(Reading)(
                 return target;
             break;
         }
-        case integer, boolean, comma, andAnd, orOr, not, postfixStep:
+        case integer, boolean, comma, andAnd, orOr, not, postfixStep, super_,
+                new_, typeid_:
             break;
         case name, lateName, slot, dot, moduleScope, index, slice, instance,
                 call, null_, floating_, string_, dollar, functionLiteral,
                 missing, addressOf, dereference, arrayLiteral, is_, traits,
-                typeid_, fileName, lineNumber, new_, basicType, obsoleteType,
-                namedArgument, qualified, pointer, functionType, parameterType,
-                typeof_, vector: {
+                fileName, lineNumber, basicType, obsoleteType, namedArgument,
+                qualified, pointer, functionType, parameterType, typeof_,
+                vector: {
             reading.target = node;
             reading.assigned = assigned;
             const target = valueOperand(reading, node);
@@ -126,10 +127,10 @@ package Value targetOf(Reading)(
                 gotoCase, label, foreach_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
-                successor, aggregate, field, template_, templateParameter,
-                aliasAssign, staticVariable, staticIf, staticForeach,
-                staticAssert, assert_, fullImport, message, expansion,
-                templateMixin, scopeGuard, tryFinally:
+                successor, aggregate, bases, field, template_,
+                templateParameter, aliasAssign, staticVariable, staticIf,
+                staticForeach, staticAssert, assert_, fullImport, message,
+                expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }

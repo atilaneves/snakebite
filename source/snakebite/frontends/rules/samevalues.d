@@ -101,10 +101,11 @@ private Nullable!NamedConstant namedAt(Lookup)(
                 prefixStep, postfixStep, cast_, call, addressOf, dereference,
                 dot, index, slice, arrayLiteral, namedArgument, qualified,
                 pointer, functionType, parameterType, typeof_, vector, alias_,
-                enumConstant, enumType, enumMember, successor, aggregate, field,
-                template_, templateParameter, aliasAssign, staticVariable,
-                staticIf, staticForeach, staticAssert, assert_, lateName,
-                mixedPart, expansion, templateMixin, scopeGuard, tryFinally:
+                enumConstant, enumType, enumMember, successor, aggregate, bases,
+                super_, field, template_, templateParameter, aliasAssign,
+                staticVariable, staticIf, staticForeach, staticAssert, assert_,
+                lateName, mixedPart, expansion, templateMixin, scopeGuard,
+                tryFinally:
             return Nullable!NamedConstant.init;
     }
 }
@@ -195,10 +196,10 @@ private Nullable!NamedConstant namedByInstance(Lookup)(
             return NamedConstant(instance.module_, index).nullable;
         case alias_:
             return namedAt(elaboration, instance, template_.value);
-        case functionTemplate, function_, literal, members, mixinTemplate,
-                mixedStatements, mixedDeclarations:
+        case functionTemplate, function_, literal, members, classMembers,
+                mixinTemplate, mixedStatements, mixedDeclarations:
             return Nullable!NamedConstant.init;
-        case block, struct_, union_:
+        case block, struct_, union_, class_, interface_:
             return template_.eponymousSlot.isNone
                 ? Nullable!NamedConstant.init
                 : namedBySlot(

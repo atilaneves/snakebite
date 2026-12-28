@@ -27,11 +27,14 @@ package(snakebite) struct Identifiers {
         "max_10_exp", "max_exp", "min", "min_10_exp", "min_exp",
         "im", "min_normal", "nan", "offsetof", "ptr", "re", "sizeof",
         "stringof", "tupleof", "values",
-        "allMembers", "compiles", "derivedMembers", "getAliasThis",
-        "getAttributes", "getMember", "hasCopyConstructor", "hasMember",
+        "allMembers", "classInstanceSize", "compiles", "derivedMembers",
+        "getAliasThis",
+        "getAttributes", "getLinkage", "getMember", "hasCopyConstructor",
+        "hasMember",
         "hasPostblit", "identifier", "initSymbol", "isAbstractClass",
         "isAbstractFunction", "isArithmetic", "isAssociativeArray",
-        "isCopyable", "isDisabled", "isFinalClass", "isFinalFunction",
+        "isCOMClass", "isCopyable", "isDisabled", "isFinalClass",
+        "isFinalFunction",
         "isFloating", "isIntegral", "isLazy", "isNested", "isOut",
         "isOverrideFunction", "isPOD", "isRef", "isSame", "isScalar",
         "isStaticArray", "isStaticFunction", "isTemplate", "isUnsigned",
@@ -48,6 +51,8 @@ package(snakebite) struct Identifiers {
         "crt_destructor", "LDC_intrinsic",
         // The names that dmd gives to `this(...)`, `~this()` and `this(this)`.
         "__ctor", "__dtor", "__postblit",
+        // Other members that dmd gives an object.
+        "__vptr", "__monitor", "__xdtor",
         // The functions of a struct that an operator calls.
         "opApply", "opApplyReverse", "opAssign", "opBinary", "opBinaryRight",
         "opCall", "opCast", "opCmp", "opDispatch", "opDollar", "opEquals",
@@ -95,6 +100,23 @@ package(snakebite) struct Identifiers {
     ) @safe @nogc nothrow pure {
         return identifier.value >= WellKnown.opApply_.value
             && identifier.value <= WellKnown.opUnaryRight_.value;
+    }
+
+    // Whether dmd gives this name to a function that makes or ends a value.
+    package(snakebite.frontends) static bool isOfLifetime(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
+        return identifier == WellKnown.__ctor_
+            || identifier == WellKnown.__dtor_;
+    }
+
+    // Whether dmd gives this name to a member that each object of a class has.
+    package(snakebite.frontends) static bool isMadeInObject(
+        in IdentifierNumber identifier,
+    ) @safe @nogc nothrow pure {
+        return identifier == WellKnown.__vptr_
+            || identifier == WellKnown.__monitor_
+            || identifier == WellKnown.__xdtor_;
     }
 
     @disable this(this);

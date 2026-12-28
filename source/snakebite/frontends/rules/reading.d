@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.downcasts: Downcast;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.jumps: Visible;
@@ -85,6 +86,10 @@ package struct FieldsSet {
     private bool _hasHalt;
     // The code before the place has a label, a `case` or a `default`.
     private bool _hasLabel;
+    // Whether each branch of the code before the place has such an `assert`. In
+    // a loop or a `switch`, one that possibly never runs counts too. dmd has
+    // this apart from the state of the fields (`callSuper` and `fieldinit`).
+    private bool _isHalted;
 
     package bool has(in uint field) const @safe @nogc nothrow pure
     in (field < maxNumFields)
@@ -109,6 +114,11 @@ package struct FieldsSet {
 
     package void addHalt() @safe @nogc nothrow pure {
         _hasHalt = true;
+        _isHalted = true;
+    }
+
+    package bool isHalted() const @safe @nogc nothrow pure {
+        return _isHalted;
     }
 
     package void addLabel() @safe @nogc nothrow pure {
@@ -125,9 +135,18 @@ package struct FieldsSet {
         return _fields == 0;
     }
 
-    // What the code after two paths, this one and `other`, has: dmd takes the
-    // path that gets there (`mergeFieldInit`).
+    // What the code after two paths, this one and `other`, has.
     package FieldsSet joined(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it gets what `mergeCallSuper` of dmd gives.
+        auto result = pathAfter(other);
+        result._isHalted = _isHalted && other._isHalted;
+        return result;
+    }
+
+    // dmd takes the path that gets to the code after both (`mergeFieldInit`).
+    private FieldsSet pathAfter(in FieldsSet other) const
         @safe @nogc nothrow pure
     {
         if (this == other)
@@ -286,6 +305,11 @@ package struct Reading(Lookup, Writer) {
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
     package bool isOfConstructor;
+    // Whether the constructor has a call of another one: `this(a)` or
+    // `super(a)`.
+    package bool callsConstructor;
+    // Whether the code before the position has a `return`, on any path.
+    package bool hasReturn;
     // The first of the locals that belong to the function or to the function
     // literal. Those before it belong to the functions around it.
     package LocalIndex firstOwn;
@@ -320,6 +344,8 @@ package struct Reading(Lookup, Writer) {
     private Nullable!uint _firstUnreached;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
+    // The casts to a derived class that the code has.
+    package Downcast[] downcasts;
     // The first parameter or variable of the function in `Elaboration.lives`.
     package uint firstLive;
     // The first one there that ends with the full expression.
@@ -875,10 +901,28 @@ package struct Reading(Lookup, Writer) {
     // independent code that dmd makes for a program. A `__gshared` variable
     // needs none.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
+        return assignsOrCallsSince(mark)
+            || _numThreadAddresses != mark._numThreadAddresses;
+    }
+
+    // Whether the code since `mark` has an assignment or a call, also one that
+    // the source does not show. dmd writes no code for an unused expression
+    // that has none.
+    package bool assignsOrCallsSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numHidden != mark._numHidden
-            || _numThreadAddresses != mark._numThreadAddresses;
+            || _numHidden != mark._numHidden;
+    }
+
+    // As above, but false where dmd can know that the call has no effect or
+    // where the call is the one of `__tls_get_addr`.
+    package bool certainlyRunsOnceSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return runsOnceSince(mark) && _numPureCalls == mark._numPureCalls
+            && _numThreadAddresses == mark._numThreadAddresses;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {

@@ -967,14 +967,15 @@ private Meaning resultOf(Lookup)(
             );
         case alias_:
             return aliasedMeaning(elaboration, scope_, template_.value);
-        case block, struct_, union_:
+        case block, struct_, union_, class_, interface_:
             return memberOfBlock(elaboration, scope_);
         case mixinTemplate:
             readBlock(elaboration, scope_);
             return Meaning(instance);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
-        case literal, members, mixedStatements, mixedDeclarations:
+        case literal, members, classMembers, mixedStatements,
+                mixedDeclarations:
             internalFailure(text(template_.form, " has no name"));
             return Meaning.invalid;
     }

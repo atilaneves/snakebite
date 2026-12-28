@@ -437,7 +437,7 @@ private bool isRunTime(Reading)(ref Reading reading, in NodeIndex written) {
             return isPartRunTime(reading.parts!CastParts(node).operand);
         case dereference, unary, addressOf:
             return isPartRunTime(reading.firstChild(node));
-        case call, new_, assign, prefixStep, postfixStep:
+        case call, new_, assign, prefixStep, postfixStep, super_:
             return true;
         // `parts.first` is this when the source leaves it out.
         case absent:
@@ -453,7 +453,7 @@ private bool isRunTime(Reading)(ref Reading reading, in NodeIndex written) {
                 default_, gotoCase, label, foreach_, return_, plainName, with_,
                 typeKeyword, templateRecord, importedName, fullImport, message,
                 foreachForm, variableRecord, alias_, enumConstant, enumType,
-                enumMember, successor, aggregate, field, template_,
+                enumMember, successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, expansion, templateMixin,
                 scopeGuard, tryFinally:
@@ -508,7 +508,8 @@ private void checkOperand(Reading)(
             return;
         case pointer, associativeArray:
             return;
-        case class_, functionLiteral, function_, parameter, placeholder:
+        case class_, interface_, functionLiteral, function_, parameter,
+                placeholder:
             stop;
     }
 }

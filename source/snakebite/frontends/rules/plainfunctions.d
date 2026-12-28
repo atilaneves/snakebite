@@ -269,7 +269,7 @@ package bool canBeCovariant(Lookup)(
         final switch (kind) with (TypeTable.Kind) {
             case struct_, union_:
                 return a.type.unqualified == b.type.unqualified;
-            case pointer, dynamicArray, class_:
+            case pointer, dynamicArray, class_, interface_:
                 return true;
             case basic, enum_, staticArray, associativeArray, functionLiteral,
                     function_, parameter, placeholder:

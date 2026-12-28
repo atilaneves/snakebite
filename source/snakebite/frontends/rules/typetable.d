@@ -151,6 +151,7 @@ package Qualifiers combined(in Qualifiers outer, in Qualifiers inner)
 }
 
 
+// Whether a value of a type of `kind` has fields in it.
 package bool isAggregate(in TypeTable.Kind kind) @safe @nogc nothrow pure {
     return kind == TypeTable.Kind.struct_ || kind == TypeTable.Kind.union_;
 }
@@ -163,12 +164,25 @@ package bool isArray(in TypeTable.Kind kind) @safe @nogc nothrow pure {
 }
 
 
+// Whether a type of `kind` is a class or an interface.
+package bool isClassOrInterface(in TypeTable.Kind kind)
+    @safe @nogc nothrow pure
+{
+    return kind == TypeTable.Kind.class_ || kind == TypeTable.Kind.interface_;
+}
+
+
+// Whether a type of `kind` has members that its declaration gives it.
+package bool hasMembers(in TypeTable.Kind kind) @safe @nogc nothrow pure {
+    return kind.isAggregate || kind.isClassOrInterface;
+}
+
+
 // Whether a type of `kind` is one that a declaration gives a name to.
 package bool isDeclaredByName(in TypeTable.Kind kind)
     @safe @nogc nothrow pure
 {
-    return kind == TypeTable.Kind.enum_ || kind == TypeTable.Kind.class_
-        || kind.isAggregate;
+    return kind == TypeTable.Kind.enum_ || kind.hasMembers;
 }
 
 
@@ -190,9 +204,9 @@ package(snakebite.frontends) struct TypeTable {
         enum_,
         struct_,
         union_,
-        // The rules know only the name and the bases of a class: a value is a
-        // reference.
+        // A value of each of these two is a reference to an object.
         class_,
+        interface_,
         // The type of a function literal. Nothing is known of it but that it
         // is a type.
         functionLiteral,
@@ -326,8 +340,8 @@ package(snakebite.frontends) struct TypeTable {
         // `auto`: what is in it gets the qualifiers.
         auto entry = _entries[type.index];
         final switch (entry._kind) with (Kind) {
-            case basic, enum_, struct_, union_, class_, functionLiteral,
-                    placeholder:
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, placeholder:
                 return type.withQualifiers(all);
             // A pointer to a function can be `const`, and its function not.
             case function_, parameter:
@@ -376,8 +390,8 @@ package(snakebite.frontends) struct TypeTable {
     // `key`: what is in a key does not change.
     private Type storedKeyOf(in Type key) {
         final switch (kindOf(key)) with (Kind) {
-            case basic, struct_, union_, class_, functionLiteral, function_,
-                    parameter, placeholder:
+            case basic, struct_, union_, class_, interface_, functionLiteral,
+                    function_, parameter, placeholder:
                 return key;
             case enum_: {
                 // dmd looks through the enum for elements that can change.
@@ -403,8 +417,8 @@ package(snakebite.frontends) struct TypeTable {
     // that is not `immutable`.
     private bool hasMutableNext(in Type type) {
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, class_, functionLiteral,
-                    function_, parameter, placeholder:
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return false;
             case pointer, dynamicArray, staticArray, associativeArray:
                 return !(nextOf(type).qualifiers & Qualifiers.immutable_);
@@ -517,8 +531,8 @@ package(snakebite.frontends) struct TypeTable {
     // Whether `inout` is in what `type` is made of with `[]` or `*`.
     private bool hasInnerInout(in Type type) {
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, class_, functionLiteral,
-                    function_, parameter, placeholder:
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return false;
             case pointer, dynamicArray, staticArray, associativeArray:
                 return hasInout(nextOf(type));
@@ -540,8 +554,8 @@ package(snakebite.frontends) struct TypeTable {
             )
             : type.qualifiers;
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, class_, functionLiteral,
-                    function_, parameter, placeholder:
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return type.withQualifiers(own);
             case pointer:
                 return qualified(
@@ -576,8 +590,8 @@ package(snakebite.frontends) struct TypeTable {
             return type;
         const own = cast(Qualifiers) (type.qualifiers & ~removed);
         final switch (kindOf(type)) with (Kind) {
-            case basic, enum_, struct_, union_, class_, functionLiteral,
-                    function_, parameter, placeholder:
+            case basic, enum_, struct_, union_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return type.withQualifiers(own);
             case pointer:
                 const next = without(nextOf(type), removed);

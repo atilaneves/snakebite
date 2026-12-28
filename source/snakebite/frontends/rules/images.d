@@ -73,7 +73,7 @@ private void copyImage(Lookup)(
                 bytes,
                 image,
             );
-        case pointer, class_:
+        case pointer, associativeArray, class_, interface_:
             if (loadUnsigned(bytes.ptr, size_t.sizeof) != 0)
                 scope_.notImplemented(
                     node,
@@ -144,8 +144,7 @@ private void copyImage(Lookup)(
                 node,
                 "a `union` that a function gives at compile time",
             );
-        case associativeArray, functionLiteral, function_, parameter,
-                placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             import snakebite.failure.report: internalFailure;
 
             internalFailure(noValueOf(elaboration.kindOf(type)));
@@ -323,7 +322,7 @@ private TypedValue ofImage(Lookup)(
             const word = loadUnsigned(image.ptr, image.length);
             return TypedValue(type, word.normalised(type.basic));
         }
-        case pointer, class_:
+        case pointer, associativeArray, class_, interface_:
             return TypedValue(type);
         case dynamicArray: {
             const word =
@@ -342,8 +341,7 @@ private TypedValue ofImage(Lookup)(
             const value = ofImage(elaboration, scope_, values, image);
             return TypedValue(type, value.bits);
         }
-        case associativeArray, functionLiteral, function_, parameter,
-                placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             internalFailure(noValueOf(elaboration.kindOf(type)));
             return TypedValue.init;
     }
@@ -403,6 +401,7 @@ package void storeTexts(Reading)(
     in size_t place,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
+    import snakebite.frontends.rules.layouts: innermost;
     import snakebite.frontends.rules.value: Value;
     import std.algorithm.searching: all;
 
@@ -414,11 +413,19 @@ package void storeTexts(Reading)(
         if (part.isBasic)
             return;
         const text = textIn(image[start .. $]);
-        if (!text.isNone)
-            reading.store(
-                Value.ofText(text, part),
-                CodeWriter.placeAfter(place, start),
+        if (text.isNone)
+            return;
+        const element = reading.elaboration.nextOf(part);
+        // The text has the image of each element, and not what a program has.
+        if (hasOwnForm(*reading.elaboration, reading.source, element))
+            reading.elaboration.notImplementedAt(
+                innermost(reading.elaboration.types, type),
+                "a field that starts with an array of such elements",
             );
+        reading.store(
+            Value.ofText(text, part),
+            CodeWriter.placeAfter(place, start),
+        );
     }
     eachPart(
         *reading.elaboration,
@@ -427,6 +434,21 @@ package void storeTexts(Reading)(
         /*start*/ 0,
         &storeText,
     );
+}
+
+
+// Whether a value of `type` has a part that an image has in a form of its own.
+package bool hasOwnForm(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Type type,
+) {
+    bool isFound;
+    void find(in Type part, in size_t start) {
+        isFound = true;
+    }
+    eachPart(elaboration, scope_, type, /*start*/ 0, &find);
+    return isFound;
 }
 
 
@@ -458,8 +480,8 @@ private void eachPart(Lookup, Visit)(
     const values = elaboration.valuesOf(type);
     const kind = elaboration.kindOf(values);
     final switch (kind) with (TypeTable.Kind) {
-        case basic, pointer, associativeArray, enum_, class_, functionLiteral,
-                function_, parameter, placeholder:
+        case basic, pointer, associativeArray, enum_, class_, interface_,
+                functionLiteral, function_, parameter, placeholder:
             return;
         case dynamicArray:
             return visit(values, start);

@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
     AggregateParts, FunctionAttributes, Node, ParameterUse, Qualifiers, SlotUse,
-    Template, TemplateName;
+    Template, aggregateAs, TemplateName, TypeKeyword;
 import snakebite.frontends.syntax.token: Keyword, Token;
 import snakebite.frontends.syntax.types: aliased, checkQualifiers;
 
@@ -107,9 +107,18 @@ private void bindLaterNames(
             || node.kind == Node.Kind.aggregate
             || node.kind == Node.Kind.enumType;
         if (isInner) {
+            const inside = insideScope(parser, index);
+            // The bases of a class are not in the scope of its members.
             bindLaterNames(
                 parser,
                 parser.firstChild(index),
+                inside,
+                depth,
+                canRepeat,
+            );
+            bindLaterNames(
+                parser,
+                inside,
                 node.end,
                 depth + isScope(parser, index),
                 /*canRepeat*/ true,
@@ -131,6 +140,15 @@ private bool isScope(ref Parser parser, in NodeIndex index) @safe {
     return kind == Node.Kind.template_
         || (kind == Node.Kind.aggregate
             && !parser.isAbsent(parser.parts!AggregateParts(index).record));
+}
+
+
+// The first node of the declaration at `index` that is in the scope of what it
+// declares.
+private NodeIndex insideScope(ref Parser parser, in NodeIndex index) @safe {
+    return parser.node(index).kind == Node.Kind.aggregate
+        ? parser.parts!AggregateParts(index).record
+        : parser.firstChild(index);
 }
 
 
@@ -192,9 +210,11 @@ private void delayNames(
     while (index != end) {
         const node = parser.node(index);
         if (isScope(parser, index)) {
+            const inside = insideScope(parser, index);
+            delayNames(parser, parser.firstChild(index), inside, depth);
             delayNames(
                 parser,
-                parser.firstChild(index),
+                inside,
                 node.end,
                 depth + 1,
             );
@@ -469,6 +489,8 @@ package TemplateIndex templateDeclaration(
     in NameIndex name,
     in imported!"std.typecons".Nullable!uint typeStart,
 ) @safe {
+    import snakebite.frontends.syntax.declarations: bases;
+
     const template_ = addTemplate(parser, form, name);
     parser.add(Node.ofRecord(template_), parser.token.start);
     const outer = parser.enterTemplate(template_);
@@ -491,14 +513,18 @@ package TemplateIndex templateDeclaration(
         parser.absent;
     }
     record.type = parser.nextNode;
-    if (typeStart.isNull)
+    if (record.isClassOrInterface) {
+        bases(parser, form.aggregateAs!TypeKeyword);
+        if (parser.token == Keyword.if_)
+            parser.missing("a constraint after the bases of a class");
+    } else if (typeStart.isNull)
         parser.absent;
     else
         parser.typeAt(typeStart.get);
 
     if (hasBlock) {
         if (record.isAggregate && parser.token == Token.Kind.semicolon)
-            parser.missing("a struct with no body");
+            parser.missing("a type with no body");
         record.block = templateBlock(parser);
     } else {
         // `enum f(T)(T a) {}` is a function.

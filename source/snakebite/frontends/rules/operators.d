@@ -461,6 +461,8 @@ private Value resultOfOthers(Reading)(
             return pointerArithmetic(reading, node, operands);
         case Family.comparison: {
             const words = wordsOf(reading, node, operands);
+            if (reading.isInvalid)
+                return Value.init;
             return words.isNull
                 ? comparisonOfOthers(reading, node, operands)
                 : .comparison(reading, operator, words.get);
@@ -488,7 +490,7 @@ private bool hasEnum(Reading)(ref Reading reading, in Operands operands) {
 
 
 // The addresses that `operands` are, as integers, for the comparison at `node`,
-// or null when they are no pointers.
+// or null when they are no addresses or when D refuses the comparison.
 package Nullable!Operands wordsOf(Reading)(
     ref Reading reading,
     in NodeIndex node,
@@ -496,26 +498,45 @@ package Nullable!Operands wordsOf(Reading)(
 ) {
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.pointers:
-        asWord, canPointToText, isPointerOrNull;
+        asWord, canPointToText, isAddress, isPointerOrNull;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    if (!isPointerOrNull(reading, operands.left)
-            || !isPointerOrNull(reading, operands.right))
-        return Nullable!Operands.init;
+    const operator = reading.node(node).operator;
+    const arePointers = isPointerOrNull(reading, operands.left)
+        && isPointerOrNull(reading, operands.right);
+    if (!arePointers) {
+        const areAddresses = isAddress(reading, operands.left)
+            && isAddress(reading, operands.right);
+        if (!areAddresses)
+            return Nullable!Operands.init;
+        const areEqual = operator == Operator.equal
+            || operator == Operator.notEqual;
+        const hasNull = operands.left.type.isAny(BasicType.null_)
+            || operands.right.type.isAny(BasicType.null_);
+        // Such a comparison of two objects calls a function of theirs.
+        if (!operator.isIdentity) {
+            if (areEqual && hasNull)
+                reading.invalid;
+            else
+                reading.notImplemented(node, "a comparison of two objects");
+            return Nullable!Operands.init;
+        }
+    }
     const left = operands.left.type;
     const right = operands.right.type;
     if (conversionOf(*elaboration, left, right) == Match.none
             && conversionOf(*elaboration, right, left) == Match.none)
         reading.notImplemented(node, "a comparison of these pointers");
+    if (!arePointers)
+        return objectWords(reading, node, operands).nullable;
     if (!operands.left.isConstant && !operands.right.isConstant)
         reading.addComparison(
             node,
             canPointToText(*elaboration, left)
                 || canPointToText(*elaboration, right),
         );
-    const operator = reading.node(node).operator;
     // Two addresses have an order at compile time only in one array.
     if (operator.isOrder)
         stopNext(reading, node, StoppedOperation.pointerOrder);
@@ -535,6 +556,36 @@ package Nullable!Operands wordsOf(Reading)(
     const second = reading.settled(operands.right);
     guardPointers(reading, first, second);
     return Operands(first.asWord, second.asWord).nullable;
+}
+
+
+// As `wordsOf`, for two operands of which one is an object. D converts the one
+// of a derived class to the class of the other one.
+private Operands objectWords(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands operands,
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
+    import snakebite.frontends.rules.downcasts: asObjectOf;
+    import snakebite.frontends.rules.pointers: asWord;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    Value wordOf(in Value value, in Type other) {
+        const isOfDerived = elaboration.kindOf(value.type).isClassOrInterface
+            && elaboration.kindOf(other).isClassOrInterface
+            && isSameOrBase(*elaboration, other, value.type);
+        const object = isOfDerived
+            ? asObjectOf(reading, value, other, node)
+            : value;
+        return reading.settled(object).asWord;
+    }
+    return Operands(
+        wordOf(operands.left, operands.right.type),
+        wordOf(operands.right, operands.left.type),
+    );
 }
 
 

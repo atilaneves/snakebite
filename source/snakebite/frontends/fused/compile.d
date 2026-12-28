@@ -255,10 +255,17 @@ private struct Compilation {
     ) {
         import snakebite.native.address: Target;
 
-        _plans.store.callbacks.register(code, signature);
-        return Address(Target.Kind.functionWord, code);
+        // The program can store the pointer in data that native code reads, so
+        // its value is the entry that native code calls, as for the dmd
+        // frontend (`StaticWorld.callableAddress`).
+        // `auto`: the store changes the bridge.
+        auto callbacks = _plans.store.callbacks;
+        callbacks.register(code, signature);
+        return Address(Target.Kind.callbackEntry, callbacks.entryOf(code));
     }
 
+    // The parameters of `function_` as a call finds them. That of an object is
+    // no part of it.
     package(snakebite.frontends) auto signatureOf(
         ref Elaboration!Compilation elaboration,
         in Scope scope_,
@@ -267,7 +274,8 @@ private struct Compilation {
         import snakebite.frontends.rules.nativecalls: shapeOf;
 
         _shapes.truncate(0);
-        foreach (parameter; elaboration.parametersOf(function_))
+        const parameters = elaboration.parametersOf(function_);
+        foreach (parameter; parameters[function_.hasObject .. $])
             _shapes.put(shapeOf(elaboration, scope_, parameter));
         return _program.signatureOf(_shapes.items);
     }
@@ -284,9 +292,18 @@ private struct Compilation {
 
         HostCallLayout layout;
         layout.name = nameOf(elaboration, function_);
-        layout.parameters = _hostArguments.take(function_.numParameters);
         const scope_ = elaboration.scopeOf(function_.instance);
-        foreach (i, parameter; elaboration.parametersOf(function_))
+        const parameters = elaboration.parametersOf(function_);
+        if (function_.hasObject) {
+            layout.hasHiddenThis = true;
+            layout.hiddenThis = HostCallLayout.Argument.of(
+                parameters[0].offset,
+                TypeFacts.pointer,
+            );
+        }
+        layout.parameters = _hostArguments
+            .take(function_.numParameters - function_.hasObject);
+        foreach (i, parameter; parameters[function_.hasObject .. $])
             layout.parameters[i] = HostCallLayout.Argument.of(
                 parameter.offset,
                 factsOf(elaboration, scope_, parameter),

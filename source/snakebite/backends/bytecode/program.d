@@ -43,6 +43,20 @@ public struct Program {
         store = StaticStore(() => heapNew!TlsSlots(planStore), recordsAddresses);
     }
 
+    // The program gets its dependency image after the compile (`useImage`).
+    public void expectImage() @safe @nogc nothrow pure {
+        plans.expectImage;
+    }
+
+    // Gives a compiled program that expects one its dependency image `image`,
+    // or null for none, before the program runs. The owner must outlive this.
+    public void useImage(const(DependencyImage)* image) {
+        import snakebite.start.data: dependencyModulesOf;
+
+        plans.useImage(image);
+        startData.dependencyModules = dependencyModulesOf(image);
+    }
+
     // The memory of a program that a load made; a compile to RAM takes
     // none.
     @setBy("loadProgram")
@@ -138,7 +152,7 @@ public struct Program {
             auto word = wordAt(*function_, reloc.place);
             if (word is null)
                 return "a relocation has no place";
-            *word = plans.wordOfName(reloc.target);
+            plans.putWord(word, reloc.target);
         }
         function_.relocs = null;
         foreach (ref site; function_.callSites)

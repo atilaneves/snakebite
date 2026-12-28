@@ -221,11 +221,11 @@ private void readReturns(Reading)(
                 null_, floating_, string_, dollar, functionLiteral, addressOf,
                 dereference, moduleScope, dot, instance, index, slice,
                 arrayLiteral, is_, traits, basicType, obsoleteType, qualified,
-                pointer, functionType, parameterType, typeof_, vector, lateName,
-                mixedPart, parameter, plainName, typeid_, fileName, lineNumber,
-                new_:
+                pointer, functionType, parameterType, typeof_, vector, super_,
+                new_, typeid_, lateName, mixedPart, fileName, lineNumber,
+                parameter, plainName:
             break;
-        case typeKeyword, templateRecord, enumMember, successor, field,
+        case typeKeyword, templateRecord, enumMember, bases, successor, field,
                 templateParameter, aliasAssign, namedArgument:
             internalFailure(text(kind, " is not in a statement"));
     }

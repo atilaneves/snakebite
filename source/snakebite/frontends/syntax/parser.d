@@ -68,6 +68,7 @@ private struct FirstBranch {
 package(snakebite.frontends) struct Parser {
     @safe:
 
+    import snakebite.frontends.syntax.classes: superExpression;
     import snakebite.frontends.syntax.compiletime:
         isExpression, traitsExpression;
     import snakebite.frontends.syntax.functions:
@@ -134,9 +135,9 @@ package(snakebite.frontends) struct Parser {
         _tokens = TokenReader(syntax, identifiers);
     }
 
-    // Whether the members of the struct that the text is in are private from
-    // the position on.
-    package bool areMembersPrivate;
+    // The visibility of the members of the type that the text is in, from the
+    // position on.
+    package Visibility memberVisibility;
 
     // The visibility that the text around the position gives each declaration of
     // the module, or null when nothing says one.
@@ -176,9 +177,14 @@ package(snakebite.frontends) struct Parser {
         return _templates.isInTemplate;
     }
 
-    // Whether the text is in a struct or a union, and in no function of it.
+    // Whether the text is in a type, and in no function of it.
     package bool isInMembers() const {
         return isInTemplate && ownTemplate.hasMembers;
+    }
+
+    // Whether that type is a class or an interface.
+    package bool isInClassMembers() const {
+        return isInTemplate && ownTemplate.hasClassMembers;
     }
 
     package TemplateScope.Position templatePosition() const {
@@ -581,6 +587,10 @@ package(snakebite.frontends) struct Parser {
         return _conditionalLevel.setUntilEnd(templatePosition.level);
     }
 
+    package void addBoolean(in bool value, in uint position) {
+        _nodes.add(Node.ofBoolean(value), position);
+    }
+
     // Goes over an identifier that the source declares or refers to; returns
     // its number.
     package IdentifierNumber identifier() {
@@ -745,14 +755,14 @@ package(snakebite.frontends) struct Parser {
             case assert_: return assertStatement;
             case version_, debug_: return versionStatement(place);
             case true_, false_, cast_, is_, null_, __traits_, ref_, this_,
-                    typeid_, new_:
+                    super_, new_, typeid_:
                 return expressionStatement(place);
             case import_:
                 if (peek == Token.Kind.parenOpen)
                     missing("an `import` expression");
                 return declarationIn(place);
-            case alias_, enum_, template_, static_, struct_, union_,
-                    __gshared_:
+            case alias_, enum_, template_, static_, struct_, union_, class_,
+                    interface_, __gshared_:
                 return declarationIn(place);
             case pragma_:
                 if (isMessage(this))
@@ -1981,8 +1991,10 @@ package(snakebite.frontends) struct Parser {
                         missing("the type of a delegate");
                     if (token != Keyword.function_)
                         return;
-                    noteType(first);
+                    // First, because it stops where a property of the type
+                    // follows, which makes it an expression.
                     functionSuffix(this, first);
+                    noteType(first);
                     break;
             }
             isInParentheses = false;
@@ -2331,7 +2343,7 @@ package(snakebite.frontends) struct Parser {
     private void keywordExpression() {
         with (Keyword) switch (token.keyword) {
             case true_, false_:
-                _nodes.add(Node.ofBoolean(token == Keyword.true_), token.start);
+                addBoolean(token == Keyword.true_, token.start);
                 advance;
                 return;
             // No expression starts with these.
@@ -2343,6 +2355,9 @@ package(snakebite.frontends) struct Parser {
                 return;
             case this_:
                 addThis(this);
+                return;
+            case super_:
+                superExpression(this);
                 return;
             case ref_:
                 if (!startsLiteral(this))
@@ -2436,7 +2451,9 @@ private bool startsNoType(in Token token) @safe @nogc nothrow pure {
             return true;
         case identifier:
             return token == Keyword.is_ || token == Keyword.null_
-                || token == Keyword.true_ || token == Keyword.false_;
+                || token == Keyword.true_ || token == Keyword.false_
+                || token == Keyword.new_ || token == Keyword.super_
+                || token == Keyword.typeid_;
         default:
             return false;
     }
