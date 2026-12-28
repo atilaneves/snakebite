@@ -509,9 +509,11 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
 }
 
 
-// Whether D permits a `return` here. dmd prints a message for one in a guard
-// for a failure, and goes on.
+// D forbids a `return` from a contract. dmd prints a message for one in a
+// guard for a failure, and goes on.
 private bool canReturn(Reading)(ref Reading reading) {
+    if (reading.isOfPrecondition)
+        return false;
     if (!reading.hasUnwinding)
         return true;
     return !reading.unwinding.isInCleanup;

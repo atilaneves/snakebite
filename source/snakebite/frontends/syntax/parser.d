@@ -377,6 +377,45 @@ package(snakebite.frontends) struct Parser {
         return isInvalid ? BlockIndex.init : _syntax.addBlock(Block(start));
     }
 
+    // The contracts belong to the same lazy range as the function body.
+    package BlockIndex passFunctionWithPreconditions() {
+        const start = token.start;
+        functionPreconditions!false;
+        if (isInvalid)
+            return BlockIndex.init;
+        skipBlock;
+        return isInvalid ? BlockIndex.init : _syntax.addBlock(Block(start));
+    }
+
+    // The preconditions and the body have distinct scopes and entry points.
+    package void readFunctionWithPreconditions() {
+        const clauses = open(Node.Kind.compound);
+        functionPreconditions!true;
+        close(clauses);
+        if (!isInvalid)
+            compoundStatement(Scoping.afterBlock);
+    }
+
+    private void functionPreconditions(bool readsStatements)() {
+        while (accept(Keyword.in_)) {
+            if (token != Token.Kind.braceOpen)
+                return missingAtToken("an expression precondition");
+            static if (readsStatements)
+                compoundStatement(Scoping.inBlock);
+            else
+                skipBlock;
+            if (isInvalid)
+                return;
+        }
+        if (token == Keyword.out_)
+            return missingAtToken("a postcondition");
+        if (!accept(Keyword.do_) && token.isName
+                && _syntax.textOf(token) == "body")
+            advance;
+        if (token != Token.Kind.braceOpen)
+            missingAtToken("the body of a function after its preconditions");
+    }
+
     // Reads the type at the byte `start`, and goes back to the position.
     package void typeAt(in uint start) {
         if (isInvalid)

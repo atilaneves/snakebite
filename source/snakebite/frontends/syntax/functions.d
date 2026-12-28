@@ -365,6 +365,8 @@ package bool startsFunction(ref Parser parser) @safe {
         token = lexer.next;
     }
     while (token != Token.Kind.braceOpen) {
+        if (token == Keyword.in_)
+            return lexer.next == Token.Kind.braceOpen;
         if (token == Token.Kind.at_) {
             token = lexer.next;
             if (!lexer.skipAttribute(token))
@@ -614,6 +616,8 @@ package TemplateIndex functionAfterName(
         record.constraint = parser.nextNode;
         parser.absent;
     }
+    if (parser.token == Keyword.in_ && isInsideFunction(parser, record.outer))
+        parser.missingAtToken("a contract of a declaration in a function");
     record.block = functionBlock(parser);
     // Without a body, nothing says what it returns. D permits that only for a
     // template.
@@ -626,6 +630,19 @@ package TemplateIndex functionAfterName(
     finish(parser);
     parser.leaveTemplate(outer);
     return template_;
+}
+
+
+// A change to the body of a function can add a declaration that dmd checks
+// even when the fused frontend does not read that declaration's body.
+private bool isInsideFunction(ref Parser parser, TemplateIndex outer) @safe {
+    while (!outer.isNone) {
+        const declaration = parser.template_(outer);
+        if (declaration.isFunction)
+            return true;
+        outer = declaration.outer;
+    }
+    return false;
 }
 
 
@@ -666,6 +683,8 @@ private void bindTemplateParameters(ref Parser parser, in NodeIndex first)
 // The body of a function, which is only passed over, or none when there is a
 // `;` in its place.
 private BlockIndex functionBlock(ref Parser parser) @safe {
+    if (parser.token == Keyword.in_)
+        return parser.passFunctionWithPreconditions;
     with (Token.Kind) switch (parser.token.kind) {
         case braceOpen:
             return templateBlock(parser);

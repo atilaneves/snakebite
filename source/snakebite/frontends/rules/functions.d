@@ -1136,6 +1136,7 @@ private bool readBody(Reading)(
     in FunctionIndex index,
     in imported!"snakebite.frontends.rules.closures".UsesMark uses,
 ) {
+    import snakebite.frontends.rules.classes: isVirtual;
     import snakebite.frontends.rules.closures: settleClosure;
     import snakebite.frontends.rules.constructors:
         checkFieldsSet, isInConstructor, startWithBase;
@@ -1143,7 +1144,7 @@ private bool readBody(Reading)(
     import snakebite.frontends.rules.jumps: endJumps;
     import snakebite.frontends.rules.lifetimes: begin, StoredValue;
     import snakebite.frontends.rules.parametertypes: bindSequences;
-    import snakebite.frontends.rules.statements: statement;
+    import snakebite.frontends.rules.statements: Flow, statement;
     import snakebite.native.value: TypeFacts;
 
     // `auto`: the rules change it.
@@ -1177,7 +1178,7 @@ private bool readBody(Reading)(
     const start = reading.source.template_(template_).calledWith;
     scope(exit) {
         reading.dropLives(reading.firstLive);
-        reading.endFunction;
+        reading.endControlFlow;
     }
     // The first parameter ends first.
     foreach_reverse (parameter; elaboration.parametersOf(function_))
@@ -1190,7 +1191,24 @@ private bool readBody(Reading)(
     beginOut(reading, function_);
     if (elaboration.hasDip1000)
         noteScope(reading, function_);
-    reading.body_ = reading.source.bodyOf(template_);
+    const parsedBody = reading.source.bodyOf(template_);
+    const hasPreconditions = reading.node(parsedBody).hasPreconditions;
+    Flow preconditionFlow;
+    if (hasPreconditions) {
+        const preconditions = reading.firstChild(parsedBody);
+        if (function_.hasObject && isVirtual(reading.source, template_))
+            reading.notImplemented(
+                preconditions,
+                "contracts of a virtual method",
+            );
+        preconditionFlow = statement(reading, preconditions);
+        endJumps(reading);
+        reading.endControlFlow;
+        if (reading.isInvalid)
+            return false;
+        reading.body_ = reading.source.after(preconditions);
+    } else
+        reading.body_ = parsedBody;
     reading.isOfConstructor = isInConstructor(reading);
 
     const startOfBody = reading.position;
@@ -1217,6 +1235,10 @@ private bool readBody(Reading)(
             elaboration.lineOf(reading.source, name),
         );
         flow.possible.falls = false;
+    }
+    if (hasPreconditions) {
+        preconditionFlow.follow(flow);
+        flow = preconditionFlow;
     }
     const throwing = throwingOfBody(reading, flow);
     checkCopies(reading, reading.body_, throwing, ends);

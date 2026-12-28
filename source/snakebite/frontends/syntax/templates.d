@@ -36,8 +36,15 @@ package(snakebite.frontends) Validity parseTemplateBody(
         literalBody(parser);
     else {
         parser.startBlock(record.block);
-        const body_ = parser.open(Node.Kind.compound);
-        if (record.isFunction)
+        const hasPreconditions =
+            record.isFunction && parser.token == Keyword.in_;
+        const node = hasPreconditions
+            ? Node.ofBodyWithPreconditions
+            : Node.ofKind(Node.Kind.compound);
+        const body_ = parser.open(node);
+        if (hasPreconditions)
+            parser.readFunctionWithPreconditions;
+        else if (record.isFunction)
             parser.statementsUntilClose;
         else if (record.isAggregate)
             aggregateOfTemplate(parser, record);
