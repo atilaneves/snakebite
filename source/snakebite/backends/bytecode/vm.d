@@ -26,7 +26,8 @@ import snakebite.builtin.call: BuiltinCall;
 import snakebite.stack.hostcall: HostCallLayout;
 import snakebite.failure.halt: HaltAction, isHalt;
 import snakebite.failure.inflight:
-    catchMatches, ExceptionsInFlight, GuestCall, InFlight, isLost, Taker;
+    catchMatches, ExceptionsInFlight, GuestCall, InFlight, isLost,
+    runForHost, Taker;
 import snakebite.native.arguments: CallArguments;
 import snakebite.ffi.load: callDirectWords, Load, loadWidth, loadWord;
 import snakebite.native.value: TypeFacts;
@@ -1400,7 +1401,10 @@ public struct Vm {
         initializeWindow(&function_, frame.base, &_frames);
         countCallIfOn(&function_);
         auto pc = function_.instructions.ptr;
-        dispatch(pc, frame.base, returnPlace, &function_, &_frames, &this);
+        const isOutermost = _frames.backendEntry is null;
+        runForHost(isOutermost, () {
+            dispatch(pc, frame.base, returnPlace, &function_, &_frames, &this);
+        });
     }
 }
 
@@ -1971,12 +1975,12 @@ private void cleanupSince(
     // Only a destructor that throws pays for the exceptions in flight.
     // `scope`: it lives as long as the frame.
     scope destroy = (in size_t siteIndex) {
-        try
-            destroyTemporary(&active.callSites[siteIndex], active, frames);
-        catch (Throwable thrown)
-            endWithThrow(thrown, mark, active, frames);
+        destroyTemporary(&active.callSites[siteIndex], active, frames);
     };
-    frames.finishCleanups(mark, destroy);
+    try
+        frames.finishCleanupsUntilThrow(mark, destroy);
+    catch (Throwable thrown)
+        endWithThrow(thrown, mark, active, frames);
 }
 
 

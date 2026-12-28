@@ -5,6 +5,7 @@ private:
 
 
 import object: Throwable, TypeInfo_Class;
+import snakebite.failure.druntimelist: Entry;
 import snakebite.failure.halt: abortProcess, haltProcess;
 
 
@@ -38,8 +39,9 @@ public struct Taker {
 }
 
 
-// An exception from the `throw` until a `catch` takes it. The code that
-// unwinds holds it, and `ExceptionsInFlight` too.
+// What an unwinder of guest code knows of an exception, from the `throw` until
+// a `catch` takes it. The code that unwinds holds it. The exception and the
+// `catch` that it is for are in its entry in the list of druntime.
 public struct InFlight {
     private enum State {
         unwinding,
@@ -49,24 +51,24 @@ public struct InFlight {
         // Another exception came out of a cleanup that this one ran, so no
         // code unwinds it any more. Druntime keeps it in the list.
         abandoned,
-        // Another exception joined it. No `catch` takes it any more.
+        // Another exception joined it. No `catch` takes it any more, and
+        // druntime has its entry back.
         lost,
     }
 
-    private Throwable _object;
-    // What the unwinder of compiled D keeps: a join does not change it.
-    private Taker _taker;
-    // What the entry in the list of druntime says about the `catch`: the
-    // function that has it, and the class that it names. A join changes it.
-    private const(void)* _entryFunction;
-    private TypeInfo_Class _entryType;
-    private InFlight* _next;
+    private Entry* _entry;
+    // The call that takes it. A join changes the entry, and not this.
+    private GuestCall _taker;
     private State _state;
     // Whether the unwinding got to the call that takes it.
     private bool _isAtTaker;
 
     public Throwable object() @safe @nogc nothrow pure {
-        return _object;
+        return _entry.object;
+    }
+
+    private static InFlight* of(Entry* entry) @trusted @nogc nothrow pure {
+        return cast(InFlight*) entry.unwinding.private_1;
     }
 
     // The unwinding gets to code of `call`. When it was in the call that takes
@@ -75,7 +77,7 @@ public struct InFlight {
     // of compiled D ends the process then. A cleanup of the call that takes it
     // still runs, and an exception out of that cleanup goes on in its place.
     private void arrive(in GuestCall call) {
-        const isAtTaker = _taker.call !is GuestCall.init && _taker.call is call;
+        const isAtTaker = _taker !is GuestCall.init && _taker is call;
         if (_isAtTaker && !isAtTaker)
             abortProcess;
         _isAtTaker = isAtTaker;
@@ -83,23 +85,49 @@ public struct InFlight {
 }
 
 
+// Runs `guestCode`, which host code calls. `isOutermost` says that no other guest
+// code is on this native stack. The exceptions in flight of host code are then
+// not of the program: the unwinder of the host, which a backend throws through,
+// would write one in `bypassedException` of an `Error` of the program.
+public void runForHost(GuestCode)(
+    in bool isOutermost,
+    scope GuestCode guestCode,
+) {
+    import snakebite.failure.druntimelist: HostExceptions;
+
+    if (!isOutermost)
+        return guestCode();
+
+    Throwable thrown;
+    {
+        const host = HostExceptions.putAway;
+        try
+            guestCode();
+        catch (Throwable each)
+            thrown = each;
+    }
+    if (thrown !is null)
+        throw thrown;
+}
+
+
 // The exceptions in flight on one native stack, the last one first. More than
 // one is in flight when a cleanup that an exception runs throws too.
 //
-// Compiled D keeps the same list (`rt.dwarfeh` of druntime), and what it does
-// with two exceptions follows from the list alone. Its unwinder reads the
-// tables of native code, so it cannot unwind guest code; the rules are here one
-// time for the backends. They include the results that nobody planned: an
-// exception that joins another one takes it away from the cleanup that still
-// runs for it.
+// The list is the one of druntime. What compiled D does with two exceptions
+// follows from it and from the loop that joins them, which druntime has only
+// inside its unwinder. That one reads the tables of native code, so it cannot
+// unwind guest code, and the loop is here one time for the backends (ADR-0004).
+// It includes the results that nobody planned: an exception that joins another
+// one takes it away from the cleanup that still runs for it.
 //
-// Druntime has one list for each thread, and a Fiber that starts or stops puts
-// its own list there. A backend has one state for each native stack, which is a
-// thread or a Fiber (ADR-0006), and this list is a part of that state.
+// A backend has one state for each native stack, which is a thread or a Fiber
+// (ADR-0006), and this list is a part of that state.
 public struct ExceptionsInFlight {
+    import snakebite.failure.druntimelist: DruntimeList;
     import snakebite.host.threads: heapDelete, heapNew;
 
-    private InFlight* _last;
+    private DruntimeList _list;
 
     @disable this(this);
 
@@ -117,21 +145,26 @@ public struct ExceptionsInFlight {
             scope TypeInfo_Class delegate(in void* function_),
         ) takerOf,
     ) {
-        for (auto each = _last; each !is null; each = each._next)
+        for (auto entry = _list.first; entry !is null; entry = entry.next) {
+            // `auto`: a `const` pointer is no `InFlight*`.
+            auto each = InFlight.of(entry);
             if (each._state == InFlight.State.leaving
-                    && each._object is thrown) {
+                    && entry.object is thrown) {
                 each._state = InFlight.State.unwinding;
                 return each;
             }
+        }
         forgetLeft;
         // `auto`: a `const` pointer is no `InFlight*`.
         auto flight = heapNew!InFlight;
-        flight._object = thrown;
-        flight._next = _last;
-        _last = flight;
-        flight._taker = takerOf(function_ => classIn(flight, function_));
-        flight._entryFunction = flight._taker.call.function_;
-        flight._entryType = flight._taker.type;
+        auto entry = _list.add(thrown);
+        entry.unwinding.private_1 = cast(size_t) flight;
+        flight._entry = entry;
+        // `auto`: a `const` class has no `TypeInfo_Class` that can change.
+        auto taker = takerOf(function_ => classIn(flight, function_));
+        flight._taker = taker.call;
+        entry.function_ = taker.call.function_;
+        entry.caughtClass = taker.type;
         return flight;
     }
 
@@ -142,19 +175,12 @@ public struct ExceptionsInFlight {
         return classIn(flight, call.function_);
     }
 
-    // The class that a `catch` in `function_` has to match for `flight`. An
-    // exception that comes out of a cleanup of `function_` counts as the one
-    // that ran the cleanup (`getClassInfo` of `rt.dwarfeh`).
-    private TypeInfo_Class classIn(InFlight* flight, in void* function_) {
-        // `auto`: a `const` object has no `TypeInfo_Class` that can change.
-        auto object = flight._object;
-        for (auto each = flight._next; each !is null; each = each._next) {
-            if (each._entryFunction !is function_)
-                break;
-            if (!isError(object) || isError(each._object))
-                object = each._object;
-        }
-        return typeid(object);
+    // The class that a `catch` in `function_` has to match for `flight`.
+    private static TypeInfo_Class classIn(
+        InFlight* flight,
+        in void* function_,
+    ) {
+        return DruntimeList.classToMatch(flight._entry, function_);
     }
 
     // The clause of a `try` of `call` that runs for `flight`. The first clause
@@ -186,32 +212,31 @@ public struct ExceptionsInFlight {
         TypeInfo_Class type,
     ) {
         const(void)* current = function_;
-        InFlight* last = flight; // Not `auto`, so that it is no `const` one.
+        auto last = flight._entry; // Not `const`: it goes to the next one.
         bool isBypassed;
-        while (last._next !is null) {
-            auto before = last._next; // Not `const`: `last` gets it.
-            if (isError(last._object) && !isError(before._object)) {
-                current = before._entryFunction;
+        while (last.next !is null) {
+            auto before = last.next; // Not `const`: `last` gets it.
+            if (isError(last.object) && !isError(before.object)) {
+                current = before.function_;
                 last = before;
                 isBypassed = true;
                 continue;
             }
-            if (before._entryFunction !is current)
+            if (before.function_ !is current)
                 break;
-            last._object =
-                Throwable.chainTogether(before._object, last._object);
-            if (before._entryType !is type && !isBypassed) {
-                type = before._entryType;
-                last._entryFunction = function_;
-                last._entryType = type;
+            last.object = Throwable.chainTogether(before.object, last.object);
+            if (before.caughtClass !is type && !isBypassed) {
+                type = before.caughtClass;
+                last.function_ = function_;
+                last.caughtClass = type;
             }
             loseAfter(last);
         }
         if (isBypassed) {
             // `isError` says that it is one, and only an `Error` has the field.
-            auto error = cast(Error) flight._object;
-            error.bypassedException = flight._next._object;
-            loseAfter(flight);
+            auto error = cast(Error) flight.object;
+            error.bypassedException = flight._entry.next.object;
+            loseAfter(flight._entry);
         }
         return type;
     }
@@ -220,10 +245,10 @@ public struct ExceptionsInFlight {
     public Throwable take(InFlight* flight) {
         // As `__dmd_begin_catch`: an exception that nobody unwinds any more
         // can be in front of it.
-        if (flight !is _last)
+        if (flight._entry !is _list.first)
             abortProcess;
-        auto object = flight._object; // Not `const`: guest code gets it.
-        _last = flight._next;
+        auto object = flight.object; // Not `const`: guest code gets it.
+        _list.removeFirst;
         heapDelete(flight);
         return object;
     }
@@ -231,7 +256,7 @@ public struct ExceptionsInFlight {
     // `flight` goes on, through host code, to more code of the same call.
     public Throwable handOn(InFlight* flight) {
         flight._state = InFlight.State.leaving;
-        return flight._object;
+        return flight.object;
     }
 
     // `thrown` leaves a guest function for the host code that called it.
@@ -290,8 +315,8 @@ public struct ExceptionsInFlight {
 
     // A halt ends the code that unwinds.
     private void clear() {
-        while (_last !is null)
-            loseFirst(_last);
+        while (_list.first !is null)
+            loseFirst;
     }
 
     private void abandon(InFlight* flight) {
@@ -303,31 +328,41 @@ public struct ExceptionsInFlight {
 
     // Host code took these, so guest code does not see them again.
     private void forgetLeft() {
-        for (auto place = &_last; *place !is null;)
-            if ((*place)._state == InFlight.State.leaving)
-                loseFirst(*place);
+        while (_list.first !is null && hasLeft(_list.first))
+            loseFirst;
+        for (auto entry = _list.first; entry !is null;)
+            if (entry.next !is null && hasLeft(entry.next))
+                loseAfter(entry);
             else
-                place = &(*place)._next;
+                entry = entry.next;
     }
 
-    private void loseAfter(InFlight* flight) {
-        loseFirst(flight._next);
+    private static bool hasLeft(Entry* entry) {
+        return InFlight.of(entry)._state == InFlight.State.leaving;
     }
 
-    // Takes the exception at `place` out of the list. The code that unwinds it,
-    // if there is one, finds that when its cleanup ends.
-    private void loseFirst(ref InFlight* place) {
-        auto lost = place; // Not `const`: it changes or is released.
-        place = lost._next;
-        if (lost._state == InFlight.State.unwinding)
-            lost._state = InFlight.State.lost;
+    private void loseFirst() {
+        noteLost(InFlight.of(_list.first));
+        _list.removeFirst;
+    }
+
+    private static void loseAfter(Entry* entry) {
+        noteLost(InFlight.of(entry.next));
+        DruntimeList.removeAfter(entry);
+    }
+
+    // `flight` goes out of the list. The code that unwinds it, if there is any,
+    // finds that when its cleanup ends.
+    private static void noteLost(InFlight* flight) {
+        if (flight._state == InFlight.State.unwinding)
+            flight._state = InFlight.State.lost;
         else
-            heapDelete(lost);
+            heapDelete(flight);
     }
 }
 
 
-// The rules of druntime ask for the class of the object, as here.
+// The loop of druntime asks for the class of the object, as here.
 private bool isError(in Throwable object) @safe @nogc nothrow pure {
     return cast(const(Error)) object !is null;
 }

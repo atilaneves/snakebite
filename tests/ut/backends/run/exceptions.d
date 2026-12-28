@@ -730,23 +730,17 @@ static foreach (backend; Matrix!(
 
 // --- exceptions that meet ----------------------------------------------------
 
-// When an exception out of a cleanup goes on in place of another one, native
-// code keeps the first one in the list of its thread. A later exception of the
-// test runner on that thread must not meet it, so each program has its own
-// thread.
-
 // An `Error` out of a `finally` goes on in place of the first one, so the
 // handler for its class runs.
 static foreach (backend; Matrix!(
     Omit!(Ctfe, Because.inexpressible,
-        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+        "dmd's CTFE stops with: array index 0 is out of bounds"),
 )) {
     @("errorOfFinallyRunsHandlerOfItsClass." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
             import core.exception: RangeError;
-            import core.thread: Thread;
 
             void index(int[] values, size_t position) { values[position] = 1; }
 
@@ -762,14 +756,10 @@ static foreach (backend; Matrix!(
 
             void main() {
                 string log;
-                auto thread = new Thread({
-                    try
-                        run(log);
-                    catch (Error)
-                        log ~= "outside";
-                });
-                thread.start;
-                thread.join;
+                try
+                    run(log);
+                catch (Error)
+                    log ~= "outside";
                 assert(log == "range");
             }
         });
@@ -781,14 +771,12 @@ static foreach (backend; Matrix!(
 // two functions do not join.
 static foreach (backend; Matrix!(
     Omit!(Ctfe, Because.inexpressible,
-        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+        "dmd's CTFE joins the two exceptions"),
 )) {
     @("exceptionForAnotherFunctionDoesNotJoin." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
-            import core.thread: Thread;
-
             class First: Exception { this() { super("first"); } }
             class Second: Exception { this() { super("second"); } }
 
@@ -804,14 +792,10 @@ static foreach (backend; Matrix!(
 
             void main() {
                 string log;
-                auto thread = new Thread({
-                    try
-                        run(log);
-                    catch (First)
-                        log ~= "outside";
-                });
-                thread.start;
-                thread.join;
+                try
+                    run(log);
+                catch (First)
+                    log ~= "outside";
                 assert(log == "alone");
             }
         });
@@ -825,14 +809,13 @@ static foreach (backend; Matrix!(
 // exception that passes `run` joins it.
 static foreach (backend; Matrix!(
     Omit!(Ctfe, Because.inexpressible,
-        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+        "dmd's CTFE stops with: static variable `values` cannot be read at compile time"),
 )) {
     @("exceptionThatNoHandlerTookJoinsTheNextOne." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
             import core.exception: RangeError;
-            import core.thread: Thread;
 
             int[2] values;
 
@@ -852,15 +835,11 @@ static foreach (backend; Matrix!(
 
             void main() {
                 string log;
-                auto thread = new Thread({
-                    foreach (x; [3, 4, 4])
-                        try
-                            run(x);
-                        catch (Throwable thrown)
-                            log ~= thrown.msg ~ " ";
-                });
-                thread.start;
-                thread.join;
+                foreach (x; [3, 4, 4])
+                    try
+                        run(x);
+                    catch (Throwable thrown)
+                        log ~= thrown.msg ~ " ";
                 assert(log == "check check later ");
             }
         });
@@ -874,14 +853,12 @@ static foreach (backend; Matrix!(
 // before that. What it throws goes on.
 static foreach (backend; Matrix!(
     Omit!(Ctfe, Because.inexpressible,
-        "CTFE cannot read the static data of `Fiber` and `Thread`"),
+        "dmd's CTFE stops with: array index 0 is out of bounds"),
 )) {
     @("finallyRunsBeforeExceptionLeavesItsFunction." ~ backend.stringof)
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
-            import core.thread: Thread;
-
             class First: Exception { this() { super("first"); } }
             class Failure: Error { this() { super("failure"); } }
 
@@ -928,14 +905,10 @@ static foreach (backend; Matrix!(
 
             void main() {
                 string log;
-                auto thread = new Thread({
-                    try
-                        run(true, log);
-                    catch (Error)
-                        log ~= "error";
-                });
-                thread.start;
-                thread.join;
+                try
+                    run(true, log);
+                catch (Error)
+                    log ~= "error";
                 assert(log == "exit caught finally exit finally exit finally error");
             }
         });
@@ -944,7 +917,7 @@ static foreach (backend; Matrix!(
 
 
 // Each Fiber has its own exceptions in flight: the one of the Fiber that waits
-// does not meet the ones of the thread.
+// does not meet the ones of `main`.
 static foreach (backend; Matrix!(
     Omit!(Ctfe, Because.inexpressible,
         "CTFE cannot read the static data of `Fiber` and `Thread`"),
@@ -953,7 +926,7 @@ static foreach (backend; Matrix!(
     @Tags(backend.stringof)
     unittest {
         0.shouldBeStatusOf!(backend, q{
-            import core.thread: Fiber, Thread;
+            import core.thread: Fiber;
 
             class First: Exception { this() { super("first"); } }
             class Second: Exception { this() { super("second"); } }
@@ -984,15 +957,11 @@ static foreach (backend; Matrix!(
                     catch (First)
                         other ~= "outside";
                 });
-                auto thread = new Thread({
-                    fiber.call;
-                    try
-                        run({ fiber.call; }, own);
-                    catch (First)
-                        own ~= "outside";
-                });
-                thread.start;
-                thread.join;
+                fiber.call;
+                try
+                    run({ fiber.call; }, own);
+                catch (First)
+                    own ~= "outside";
                 assert(fiber.state == Fiber.State.TERM);
                 assert(own == "alone");
                 assert(other == "alone");
@@ -1046,19 +1015,49 @@ static foreach (backend; Matrix!(
                     catch (First)
                         other ~= "outside";
                 });
-                auto second = new Thread({
-                    thread.start;
-                    started.wait;
-                    try
-                        run({ resumed.notify; thread.join; }, own);
-                    catch (First)
-                        own ~= "outside";
-                });
-                second.start;
-                second.join;
+                thread.start;
+                started.wait;
+                try
+                    run({ resumed.notify; thread.join; }, own);
+                catch (First)
+                    own ~= "outside";
                 assert(own == "alone");
                 assert(other == "alone");
             }
         });
+    }
+}
+
+
+// Host code that runs a guest function in a cleanup has an exception in flight
+// itself. It is not one of the guest, so the `Error` of the guest does not go on
+// in its place. Compiled D has one list for both, so this has no `Native`.
+static foreach (backend; AliasSeq!(Interpreter, Bytecode, LoadedBytecode)) {
+    @("exceptionOfTheHostIsNotInFlightInTheGuest." ~ backend.stringof)
+    @Tags(backend.stringof)
+    unittest {
+        bool hasRun; // A failure of the check joins the exception of the host.
+
+        void runInCleanup() {
+            scope(exit) {
+                0.shouldBeStatusOf!(backend, q{
+                    class Failure: Error { this() { super("failure"); } }
+
+                    void fail() { throw new Failure; }
+
+                    void main() {
+                        try
+                            fail;
+                        catch (Failure failure)
+                            assert(failure.bypassedException is null);
+                    }
+                });
+                hasRun = true;
+            }
+            throw new Exception("host");
+        }
+
+        runInCleanup.shouldThrowWithMessage("host");
+        hasRun.should == true;
     }
 }

@@ -263,7 +263,8 @@ import snakebite.language.control.unwinding:
 import snakebite.ffi.names: Linked;
 import snakebite.language.storage.lifetime: AggregateInitPlan;
 import snakebite.failure.inflight:
-    catchMatches, ExceptionsInFlight, GuestCall, InFlight, isLost, Taker;
+    catchMatches, ExceptionsInFlight, GuestCall, InFlight, isLost,
+    runForHost, Taker;
 import snakebite.language.control.cases: SwitchPlan, switchPlan, selectCase,
     gotoCaseTarget, gotoDefaultTarget;
 import snakebite.backends.interpreter.temporarylifetime: TemporaryLifetime;
@@ -985,21 +986,23 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
 
         // Only the first entry on a native stack has no guest frame around it.
         const isOutermost = _innermostFrame is null;
-        try
-            _temporaries.withTemporaryLifetime({
-                bindHostArguments(
-                    declaredArguments, frame.base, layout, shape);
-                auto arguments = argumentSlots(frame.base, layout);
-                _temporaries.withNestedCall(layout.retainsTemporaries, {
-                    executeRaw(
-                        function_, returnPlace, frame.base, layout,
-                        null, arguments.values.ptr,
-                        arguments.values.length, true,
-                    );
+        runForHost(isOutermost, () {
+            try
+                _temporaries.withTemporaryLifetime({
+                    bindHostArguments(
+                        declaredArguments, frame.base, layout, shape);
+                    auto arguments = argumentSlots(frame.base, layout);
+                    _temporaries.withNestedCall(layout.retainsTemporaries, {
+                        executeRaw(
+                            function_, returnPlace, frame.base, layout,
+                            null, arguments.values.ptr,
+                            arguments.values.length, true,
+                        );
+                    });
                 });
-            });
-        catch (Throwable thrown)
-            throw _inFlight.leave(thrown, flightOf(thrown), isOutermost);
+            catch (Throwable thrown)
+                throw _inFlight.leave(thrown, flightOf(thrown), isOutermost);
+        });
     }
 
     extern(D) private void bindHostArguments(

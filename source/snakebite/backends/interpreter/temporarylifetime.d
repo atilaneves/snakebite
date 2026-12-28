@@ -37,7 +37,6 @@ public struct TemporaryLifetime {
     }
 
     private struct ExpressionState {
-        Expression root;
         size_t mark;
         size_t stackMark;
         size_t floor;
@@ -150,7 +149,7 @@ public struct TemporaryLifetime {
         _expressions.run(
             position,
             cast(const(void)*) root,
-            { beginExpression(root); },
+            { beginExpression; },
             {
                 try
                     action();
@@ -159,7 +158,7 @@ public struct TemporaryLifetime {
                     throw thrown;
                 }
             },
-            { endExpression; },
+            { endExpression(root); },
         );
     }
 
@@ -357,12 +356,11 @@ public struct TemporaryLifetime {
         return (address + mask) & ~mask;
     }
 
-    private void beginExpression(Expression root) {
+    private void beginExpression() {
         if (_expressionDepth == _expressionStates.length)
             _expressionStates.push(ExpressionState.init);
 
         auto state = &_expressionStates[_expressionDepth++];
-        state.root = root;
         state.mark = _temporaries.length;
         state.stackMark = _stack.mark;
         state.floor = _floor;
@@ -382,25 +380,24 @@ public struct TemporaryLifetime {
         endValues(root, mark, pending);
     }
 
-    private void endExpression() {
+    private void endExpression(Expression root) {
         assert(_expressionDepth != 0);
-        // `auto`: dmd takes the root as mutable.
-        auto state = _expressionStates[--_expressionDepth];
+        const state = _expressionStates[--_expressionDepth];
         scope(exit) _floor = state.floor;
         // The storage must be released even if a DMD-provided destructor
         // expression throws while unwinding this full expression.
         scope(exit) releaseStorage(state.mark);
 
         // Only a destructor that throws pays for the exceptions in flight.
-        _stack.finish(state.stackMark, (in size_t payload) {
-            try
+        try
+            _stack.finishUntilThrow(state.stackMark, (in size_t payload) {
                 _destroy(_temporaries[payload].edtor);
-            catch (Throwable thrown) {
-                // As in `endThrown`: it is not in flight in the host.
-                endValues(state.root, state.stackMark, thrown);
-                throw thrown;
-            }
-        });
+            });
+        catch (Throwable thrown) {
+            // As in `endThrown`: it is not in flight in the host.
+            endValues(root, state.stackMark, thrown);
+            throw thrown;
+        }
     }
 
     // Destroys the values from `mark` on of the full expression `root`, which
