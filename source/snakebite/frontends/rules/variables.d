@@ -116,6 +116,7 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     ref Meaning initial,
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.elaboration: Reads;
     import snakebite.frontends.rules.checking: ofValue;
     import snakebite.frontends.rules.expressions:
         anyOperand, implicitlyConverted;
@@ -130,8 +131,10 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     }
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
+    // DMD reads an inferred static initializer in a condition scope.
+    const inside = scope_.reading(Reads.whatDecides);
     // `auto`: as `outside`.
-    auto reading = outside.reading(scope_);
+    auto reading = outside.reading(inside);
     const value = anyOperand(reading, parts.initializer);
     if (reading.isInvalid || value.type.isAny(BasicType.void_))
         return Nullable!Type.init;

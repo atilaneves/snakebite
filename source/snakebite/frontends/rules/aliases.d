@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.analysisorder: DeclarationSite;
 import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.typetable:
     hasMembers, isAggregate, Type, TypeTable;
@@ -20,8 +21,9 @@ package Meaning aliasedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex written,
+    DeclarationSite* target = null,
 ) {
-    import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import snakebite.frontends.rules.compiletime: isName;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.traits: isRefusedName;
@@ -31,17 +33,17 @@ package Meaning aliasedMeaning(Lookup)(
         return Meaning.invalid;
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.dot)
-        return aliasedMember(elaboration, scope_, node);
+        return aliasedMember(elaboration, scope_, node, target);
     if (kind == Node.Kind.qualified) {
         // dmd drops the qualifier of a name that is no type.
         const named = scope_.firstChild(node);
         const inner = isName(scope_.node(named).kind)
-            ? aliasedMeaning(elaboration, scope_, named)
+            ? aliasedMeaning(elaboration, scope_, named, target)
             : Meaning.unset;
         if (inner.isValid && !inner.isType && !inner.isSequence)
             return inner;
     }
-    const meaning = meaningOf(elaboration, scope_, node);
+    const meaning = aliasedNameAt(elaboration, scope_, node, target);
     if (meaning.isRuntime)
         scope_.notImplemented(node, "an alias of this value");
     if (isRefusedName(elaboration, scope_, meaning, node))
@@ -63,6 +65,38 @@ package Meaning aliasedMeaning(Lookup)(
 }
 
 
+private Meaning aliasedNameAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    DeclarationSite* target,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.modulenames: propertyOfModule;
+    import snakebite.frontends.rules.names: globalMeaning, moduleMeaningAt, NameRead;
+
+    if (target is null || !scope_.instance.isNone)
+        return meaningOf(elaboration, scope_, node);
+    const item = scope_.node(node);
+    if (item.kind == Node.Kind.name)
+        return moduleMeaningAt(
+            elaboration,
+            scope_,
+            item.name,
+            scope_.positionOf(node),
+            NameRead.lookup,
+            target,
+        );
+    if (item.kind == Node.Kind.moduleScope) {
+        const property = propertyOfModule(elaboration, scope_, node);
+        return property == Meaning.unset
+            ? globalMeaning(elaboration, scope_, scope_.firstChild(node), target)
+            : property;
+    }
+    return meaningOf(elaboration, scope_, node);
+}
+
+
 // As `aliasedMeaning`, for `a.b` at `node`. D reads the names of such a path as
 // those of declarations, where a variable stands for its type: `alias a = s.b`
 // is `alias a = S.b`. From a constant or a property on, the path is an
@@ -72,12 +106,13 @@ private Meaning aliasedMember(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    DeclarationSite* target,
 ) {
     import snakebite.frontends.rules.compiletime: isPlainFunction;
 
     const baseNode = scope_.firstChild(node);
     const base = partOfPath(elaboration, scope_, baseNode);
-    const member = memberOfPath(elaboration, scope_, node, base);
+    const member = memberOfPath(elaboration, scope_, node, base, target);
     if (member == Meaning.unset || member.isRuntime)
         return Meaning.invalid;
     const isFunction = member.isFunction
@@ -167,7 +202,9 @@ private Meaning memberOfPath(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     in Meaning base,
+    DeclarationSite* target = null,
 ) {
+    import snakebite.frontends.rules.names: memberOfModule;
     import snakebite.frontends.rules.properties: isOfEachType, memberNamed;
     import snakebite.frontends.syntax.representation: DotParts;
 
@@ -176,6 +213,8 @@ private Meaning memberOfPath(Lookup)(
     if (!base.isValid)
         return base;
     const name = scope_.identifierAt(scope_.parts!DotParts(node).name);
+    if (base.isModule)
+        return memberOfModule(elaboration, scope_, node, base, name, target);
     const own = typeOfPart(elaboration, base);
     if (own.isNull) {
         const member = memberNamed(elaboration, scope_, node, base, name);

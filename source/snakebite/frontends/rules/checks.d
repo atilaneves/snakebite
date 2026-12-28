@@ -417,12 +417,18 @@ private bool isValidStaticIf(Declarations, Lookup)(
     import snakebite.frontends.rules.compiletime: staticCondition;
     import snakebite.frontends.rules.mixins: waitingPartAt;
     import std.algorithm.iteration: filter;
+    import std.typecons: nullable;
 
     const parts = scope_.parts!StaticIfParts(node);
-    const truth = staticCondition(elaboration, scope_, parts.condition);
+    const first = scope_.conditionAt(node);
+    const state = scope_.condition(first).state;
+    const wasRead = state == Condition.State.taken
+        || state == Condition.State.left;
+    const truth = wasRead
+        ? nullable(state == Condition.State.taken)
+        : staticCondition(elaboration, scope_, parts.condition);
     if (truth.isNull)
         return false;
-    const first = scope_.conditionAt(node);
     const taken = truth.get ? first : ConditionIndex(first.value + 1);
     elaboration.decide(scope_.module_, first, truth.get);
     elaboration.endWaiting(
@@ -810,7 +816,8 @@ private bool isValidNow(Lookup)(
     import snakebite.frontends.rules.aggregates: isValidAggregate;
     import snakebite.frontends.rules.declarations: hasValidParameters;
     import snakebite.frontends.rules.enums: hasValidMembers;
-    import snakebite.frontends.rules.names: checkMissingName, moduleMeaningAt;
+    import snakebite.frontends.rules.names:
+        checkMissingName, moduleMeaningAt, NameRead;
     import snakebite.frontends.rules.variables: isValidVariable;
     import std.conv: text;
 
@@ -825,6 +832,7 @@ private bool isValidNow(Lookup)(
         scope_,
         declaration.name,
         declaration.start,
+        NameRead.resolve,
     );
     if (!meaning.isValid) {
         if (kind == Node.Kind.importedName)

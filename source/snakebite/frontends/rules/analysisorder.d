@@ -6,8 +6,9 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.importedmodules: isAdded;
+import snakebite.frontends.rules.names: Found;
 import snakebite.frontends.syntax.numbers:
-    DeclarationIndex, ImportIndex, ModuleIndex;
+    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex, ModuleIndex;
 import std.algorithm.searching: any;
 import std.typecons: Nullable;
 
@@ -47,6 +48,34 @@ package struct AnalysisProgress {
     // A null position means that an event could not be analysed.
     private Nullable!uint[ModuleIndex] _position;
     private bool[DeclarationSite] _early;
+    private Search[ModuleIndex] _searches;
+
+    // A module keeps the last search, including a miss. Searches with other
+    // flags replace it and adding a member invalidates it.
+    private struct Search {
+        private IdentifierNumber _name;
+        private Found _found;
+    }
+
+    package const(Found)* cachedSearch(
+        in ModuleIndex module_,
+        in IdentifierNumber name,
+    ) const {
+        const search = module_ in _searches;
+        return search !is null && search._name == name ? &search._found : null;
+    }
+
+    package void cacheSearch(
+        in ModuleIndex module_,
+        in IdentifierNumber name,
+        in Found found,
+    ) {
+        _searches[module_] = Search(name, found);
+    }
+
+    package void clearSearch(in ModuleIndex module_) {
+        _searches.remove(module_);
+    }
 
     package bool completed(in ModuleIndex module_) const
         @safe @nogc nothrow pure
@@ -276,7 +305,8 @@ package void analyseImportedModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
 ) {
-    if (elaboration.analysisPlace.module_.isNone)
+    const place = elaboration.analysisPlace;
+    if (place.module_.isNone || place.completed(module_))
         return;
     // `auto`: the module can advance the first pass.
     auto progress = progressAtUse(elaboration, ReadOrder.atImport);
@@ -298,6 +328,7 @@ package void applyingSelectiveImport(Lookup)(
     // `auto`: the duration of the lookup gives it a target.
     auto place = elaboration.analysisPlace;
     place.progress = new AnalysisProgress;
+    place.progress._position[place.module_] = Nullable!uint(place.position);
     place.progress._position[module_] =
         Nullable!uint(AnalysisProgress.endOfModule);
     elaboration.analysisPlace = place;
@@ -306,7 +337,7 @@ package void applyingSelectiveImport(Lookup)(
 
 // The place of a use can be known before Fused reads the use. Reconstruct the
 // first pass to that place with the same rules used for an import.
-private AnalysisProgress* progressAtUse(Lookup)(
+package AnalysisProgress* progressAtUse(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ReadOrder read = ReadOrder.atName,
 ) {
@@ -360,7 +391,7 @@ private Advance advanceModule(Lookup)(
     in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
     in AnalysisPlace use,
 ) {
-    import snakebite.frontends.rules.names: isActive;
+    import snakebite.frontends.rules.names: ConditionRead, isActive;
     import snakebite.frontends.syntax.representation: Condition;
     import std.algorithm.comparison: min;
 
@@ -390,6 +421,7 @@ private Advance advanceModule(Lookup)(
             ? end
             : scope_.source.placeInFile(scope_.import_(imports.front).start);
         const next = min(end, nextDeclaration, nextCondition, nextImport);
+        const atInsertion = next != progress._position[module_].get;
         progress._position[module_] = Nullable!uint(next);
         if (next == end)
             return hasUse ? Advance.atUse : Advance.complete;
@@ -398,27 +430,32 @@ private Advance advanceModule(Lookup)(
             const index = conditions.front;
             conditions.popFront;
             const item = scope_.condition(index);
-            if (item.state == Condition.State.waiting)
-                return Advance.uncertain;
             if (item.isElse)
                 continue;
-            const taken = isActive(elaboration, scope_, index);
-            if (!conditions.empty) {
-                const other = scope_.condition(conditions.front);
-                if (other.isElse && other.start == item.start
-                        && scope_.condition(index).state != Condition.State.unknown)
-                    elaboration.setState(
-                        module_,
-                        conditions.front,
-                        taken ? Condition.State.left : Condition.State.taken,
-                    );
-            }
+            const taken =
+                isActive(elaboration, scope_, index, ConditionRead.declaration);
+            const hasElse = !conditions.empty
+                && scope_.condition(conditions.front).isElse
+                && scope_.condition(conditions.front).start == item.start;
+            const other = hasElse ? conditions.front : ConditionIndex.init;
+            if (hasElse
+                    && scope_.condition(index).state != Condition.State.unknown)
+                elaboration.setState(
+                    module_,
+                    other,
+                    taken ? Condition.State.left : Condition.State.taken,
+                );
+            const inserted = taken ? index : other;
+            if (!inserted.isNone && addsMember(scope_, inserted))
+                progress.clearSearch(module_);
         } else if (next == nextImport) {
             const index = imports.front;
             imports.popFront;
             const item = scope_.import_(index);
             if (item.isLocal || !isActive(elaboration, scope_, item.condition))
                 continue;
+            if (atInsertion && scope_.source.isMixed(item.start))
+                progress.clearSearch(module_);
             const imported = elaboration.moduleAt(
                 elaboration.pathOf(module_, index),
             );
@@ -434,10 +471,27 @@ private Advance advanceModule(Lookup)(
             if (item.isLocal || !item.import_.isNone
                     || !isActive(elaboration, scope_, item.condition))
                 continue;
+            if (atInsertion && scope_.source.isMixed(item.start))
+                progress.clearSearch(module_);
             if (!advanceDeclaration(elaboration, scope_, index))
                 return Advance.uncertain;
         }
     }
+}
+
+
+// A branch adds its own declarations. A nested conditional adds its
+// declarations when DMD reaches that condition.
+private bool addsMember(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in ConditionIndex index,
+) @safe {
+    return scope_.declarationIndices.any!(declaration =>
+            !scope_.declaration(declaration).isLocal
+            && scope_.declaration(declaration).condition == index)
+        || scope_.importIndices.any!(import_ =>
+            !scope_.import_(import_).isLocal
+            && scope_.import_(import_).condition == index);
 }
 
 

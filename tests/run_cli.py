@@ -11129,6 +11129,96 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 80, id="ambiguous_name_does_not_read_the_next_import",
         ),
+        pytest.param(
+            {
+                "lib/ma.d": "import mb; import mc;\n" + ASK,
+                "lib/mb.d": "public import md : aa;\n",
+                "lib/mc.d": "static import md; alias target = md.aa;\n"
+                "alias aa = .target;\n",
+                "lib/md.d": "immutable int aa = 1;\n",
+            },
+            "v", 2, id="ordinary_and_selective_alias_name_one_declaration",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = is(typeof(mc.aa)) ? 2 : 1;\n"
+                    "import mc;\n"
+                ),
+                "lib/mc.d": "public import md;\n",
+                "lib/md.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 1, id="conditional_member_keeps_a_failed_reexport_search",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": "import ma;\nprivate int aa;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\n"
+                    "import mb; import mc;\n"
+                ),
+                "lib/mc.d": "private int aa;\n",
+            },
+            "v", 84, id="ambiguous_typeof_applies_first_declarations_protection",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": "import ma;\npublic import md;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 2 : 0);\n"
+                    "import mb; import mc;\n"
+                ),
+                "lib/mc.d": "import md : aa;\n",
+                "lib/md.d": "immutable int aa = 1;\n",
+            },
+            "v", 81, id="two_routes_keep_the_more_visible_binding",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "const result = 80\n"
+                    "    + ((is(typeof(mb.aa)) || is(typeof(aa))) ? 1 : 0)\n"
+                    "    + ((is(typeof(mc.aa)) && is(typeof(aa))) ? 2 : 0);\n"
+                    "enum v = result;\nimport mb; import mc;\n"
+                ),
+                "lib/mb.d": "import ma;\nprivate int aa;\n",
+                "lib/mc.d": "enum aa = 1;\n",
+                "app/a.d": "import mb;\n",
+            },
+            "v", 81, id="inferred_constant_skips_an_unused_lookup",
+        ),
+        pytest.param(
+            {
+                "app/mb.d": "import ma;\npublic import md : aa;\n",
+                "app/mc.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+                "lib/md.d": "public import me : aa;\n",
+                "lib/me.d": "enum int aa = 1;\n",
+                "lib/ma.d": (
+                    "enum first = is(typeof(mb.aa));\nimport mb;\n"
+                    "enum v = 80 + (is(typeof(aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+            },
+            "v", 86, id="qualification_adds_members_to_an_unentered_root",
+        ),
+        pytest.param(
+            {
+                "app/mb.d": 'import ma;\nmixin("public import md : aa;");\n',
+                "lib/md.d": "enum aa = 1;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mb;\n"
+                ),
+            },
+            "v", 86, id="mixin_invalidates_a_failed_search_in_its_module",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(
@@ -11144,8 +11234,8 @@ def test_name_uses_dmd_declaration_order(
         f"int main() {{ return {expression}; }}\n",
     )
     if runner == "native":
-        sources = sorted(str(path) for path in (tmp_path / "app").glob("*.d"))
-        result = run_native(tmp_path, ["-Ilib"], sources)
+        sources = sorted(str(path) for path in (tmp_path / "app").rglob("*.d"))
+        result = run_native(tmp_path, ["-Iapp", "-Ilib"], sources)
     else:
         option = (
             "--frontend=fused" if runner == "fused" else f"--backend={runner}"
