@@ -96,7 +96,7 @@ private Meaning namedMeaning(Lookup)(
 ) {
     import snakebite.frontends.rules.classes: baseOf;
 
-    if (keyword == TypeKeyword.enum_)
+    if (keyword == TypeKeyword.enum_ || keyword == TypeKeyword.delegate_)
         return Meaning(elaboration.nextOf(type));
     if (keyword != TypeKeyword.super_)
         return Meaning(type);
@@ -204,7 +204,7 @@ private void checkReadAgain(Lookup)(
                 part = elaboration.nextOf(part);
                 break;
             case basic, enum_, struct_, union_, class_, interface_,
-                    functionLiteral, function_, parameter, placeholder:
+                    functionLiteral, function_, delegate_, parameter, placeholder:
                 return;
         }
     }
@@ -460,9 +460,10 @@ private bool isOfKind(Lookup)(
             return (type.qualifiers & Qualifiers.inout_) != 0;
         case function_:
             return kind == TypeTable.Kind.function_;
-        // This frontend stops at the type of a delegate and at a type that is a
-        // vector. A type is no module.
-        case delegate_, return_, parameters, module_, package_, vector:
+        case delegate_:
+            return kind == TypeTable.Kind.delegate_;
+        // The frontend stops at a vector. A type is no module or package.
+        case return_, parameters, module_, package_, vector:
             return false;
     }
 }

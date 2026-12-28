@@ -508,8 +508,8 @@ private void checkOperand(Reading)(
             return;
         case pointer, associativeArray:
             return;
-        case class_, interface_, functionLiteral, function_, parameter,
-                placeholder:
+        case class_, interface_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             stop;
     }
 }

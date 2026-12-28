@@ -96,8 +96,8 @@ private bool canBeOperand(Reading)(ref Reading reading, in Operands operands) {
                 // It stops at a member that is not a field.
                 demandFields(*reading.elaboration, type);
                 return false;
-            case basic, pointer, enum_, class_, interface_, functionLiteral,
-                    function_, parameter, placeholder:
+            case basic, pointer, delegate_, enum_, class_, interface_,
+                    functionLiteral, function_, parameter, placeholder:
                 return true;
         }
     }
@@ -268,7 +268,8 @@ private Nullable!bool canBeCondition(Reading)(
                 : Nullable!bool.init;
         case enum_:
             return canBeCondition(reading, elaboration.valuesOf(type));
-        case dynamicArray, associativeArray, pointer, class_, interface_:
+        case dynamicArray, associativeArray, pointer, delegate_, class_,
+                interface_:
             return true.nullable;
         case staticArray:
             return false.nullable;

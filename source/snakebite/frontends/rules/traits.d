@@ -945,7 +945,8 @@ package bool startsAsZero(Lookup)(
                 && type.basic != BasicType.dchar_
                 && type.basic != BasicType.null_
                 && type.basic != BasicType.noreturn_;
-        case pointer, dynamicArray, associativeArray, class_, interface_:
+        case pointer, delegate_, dynamicArray, associativeArray, class_,
+                interface_:
             return true;
         case staticArray: {
             // dmd reads an enum in an array as the type of its values, also

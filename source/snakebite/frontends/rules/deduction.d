@@ -341,7 +341,7 @@ private bool canLoseQualifiers(Lookup)(
         case associativeArray:
             return false;
         case struct_, union_, class_, interface_, functionLiteral, function_,
-                parameter, placeholder:
+                delegate_, parameter, placeholder:
             scope_.notImplemented(node, "a copy of this argument");
     }
 }
@@ -473,7 +473,7 @@ private void checkArgument(Lookup)(
             const next = elaboration.nextOf(type);
             return checkArgument(elaboration, scope_, node, next);
         case basic, pointer, dynamicArray, enum_, struct_, union_, class_,
-                interface_, functionLiteral, function_, parameter:
+                interface_, functionLiteral, function_, delegate_, parameter:
             return;
     }
 }
@@ -505,7 +505,8 @@ private Match withType(Lookup)(
                 final switch (elaboration.kindOf(base)) {
                     // As for two basic types.
                     case basic, struct_, union_, class_, interface_,
-                            functionLiteral, function_, parameter, placeholder:
+                            functionLiteral, function_, delegate_, parameter,
+                            placeholder:
                         return Match.exact;
                     // dmd compares the elements of the values, which are the
                     // same, when there is an `inout`.
@@ -556,7 +557,7 @@ private Match withType(Lookup)(
                 );
             break;
         case struct_, union_, class_, interface_, functionLiteral, function_,
-                parameter, placeholder:
+                delegate_, parameter, placeholder:
             break;
     }
     return conversionOf(elaboration, type, wanted);
@@ -952,8 +953,8 @@ private bool isMadeTwice(Lookup)(
         case basic, enum_, struct_, union_, class_, interface_, functionLiteral,
                 placeholder:
             return false;
-        case pointer, dynamicArray, staticArray, associativeArray, function_,
-                parameter:
+        case pointer, delegate_, dynamicArray, staticArray, associativeArray,
+                function_, parameter:
             break;
     }
     if (isString(elaboration, type))

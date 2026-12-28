@@ -10,11 +10,12 @@ import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable:
-    isDeclaredByName, Type, TypeTable;
+    combined, isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, isFloating, isIntegerOrVoid,
-    IsParts, Node, OperandParts, Qualifiers, SliceParts, Template;
+    IsParts, makesContainerType, Node, OperandParts, Qualifiers, SliceParts,
+    Template;
 import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
@@ -50,6 +51,7 @@ private Meaning anyMeaningOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.failure.report: internalFailure;
+    import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
     import snakebite.frontends.rules.checking: checkedMeaning, readMeaning;
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
@@ -103,7 +105,16 @@ private Meaning anyMeaningOf(Lookup)(
         case basicType:
             return Meaning(Type(item.type));
         case qualified: {
-            const child = scope_.firstChild(node);
+            // D applies adjacent qualifiers together before it merges the
+            // type. A named alias already has a type that D merged.
+            // `auto`: the loop combines the qualifiers.
+            auto qualifiers = item.qualifiers;
+            // `auto`: the loop moves it past the qualifiers.
+            auto child = scope_.firstChild(node);
+            while (scope_.node(child).kind == Node.Kind.qualified) {
+                qualifiers = combined(qualifiers, scope_.node(child).qualifiers);
+                child = scope_.firstChild(child);
+            }
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
             const written = meaningOf(elaboration, scope_, child);
@@ -114,13 +125,14 @@ private Meaning anyMeaningOf(Lookup)(
                 return written;
             const inner = asOneMeaning(elaboration, scope_, written, child);
             checkTables(scope_, node);
-            if (inner.isType)
-                return Meaning(
-                    elaboration.qualified(inner.type, item.qualifiers),
-                );
+            if (inner.isType) {
+                const type = elaboration.qualified(inner.type, qualifiers);
+                checkDelegateOrder(elaboration, scope_, node, type);
+                return Meaning(type);
+            }
             // dmd accepts some of these, such as `const(void[int]*)`, although
             // it refuses `void[int]*`.
-            if (hasNext(scope_.node(child).kind))
+            if (scope_.node(child).kind.makesContainerType)
                 scope_.notImplemented(
                     node,
                     "a qualifier on a type that is not valid",
@@ -263,13 +275,6 @@ private Meaning stringMeaning(Lookup)(
     const bits = hasSuffix ? bitsOf(text) | keptTypeBit : bitsOf(text);
     const type = stringTypeOf(elaboration, element);
     return elaboration.ofValue(TypedValue(type, bits));
-}
-
-
-// Whether a node of the kind `kind` can make a type from another type.
-private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
-    return kind == Node.Kind.pointer || kind == Node.Kind.slice
-        || kind == Node.Kind.index;
 }
 
 
@@ -513,7 +518,8 @@ private bool isOfMembers(Lookup)(
             return true;
         case dynamicArray, staticArray, associativeArray, enum_:
             return isOfMembers(elaboration, elaboration.nextOf(type));
-        case basic, pointer, functionLiteral, function_, parameter, placeholder:
+        case basic, pointer, functionLiteral, function_, delegate_, parameter,
+                placeholder:
             return false;
     }
 }
@@ -903,8 +909,8 @@ private bool isMeasured(Lookup)(
             return !elaboration.isBeingRead(element);
         case enum_:
             return isMeasured(elaboration, elaboration.nextOf(element));
-        case pointer, dynamicArray, staticArray, associativeArray, class_,
-                interface_:
+        case pointer, delegate_, dynamicArray, staticArray, associativeArray,
+                class_, interface_:
             return true;
         case functionLiteral, function_, parameter, placeholder:
             return false;
@@ -1037,7 +1043,7 @@ private bool canBeDereferenced(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return type.basic == BasicType.null_;
-        case dynamicArray, staticArray, associativeArray:
+        case delegate_, dynamicArray, staticArray, associativeArray:
             return false;
         case enum_:
             return canBeDereferenced(elaboration, elaboration.nextOf(type));

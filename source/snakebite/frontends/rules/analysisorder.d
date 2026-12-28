@@ -4,9 +4,10 @@ module snakebite.frontends.rules.analysisorder;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, ImportIndex, ModuleIndex;
+    ConditionIndex, ImportIndex, ModuleIndex, NodeIndex;
 
 
 // Where the check of the declarations of the program is. dmd analyses a module
@@ -52,6 +53,30 @@ package void checkIsAnalysed(Lookup)(
             position,
             "a use that the compile can read before this declaration",
         );
+}
+
+
+// D can keep a delegate's signature from an earlier declaration whose type
+// the fused frontend has not read. The root declaration check supplies the
+// order. An imported module has no such check.
+package void checkDelegateOrder(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Type type,
+) {
+    const place = elaboration.analysisPlace;
+    if (scope_.module_ == place.module_
+            || !elaboration.dependsOnDelegateOrder(type))
+        return;
+    if (!elaboration.isRoot(scope_.module_))
+        scope_.notImplemented(
+            node,
+            "the order of a qualified delegate type in an imported module",
+        );
+    checkIsAnalysed(
+        elaboration, place.module_, scope_.module_, scope_.positionOf(node),
+    );
 }
 
 

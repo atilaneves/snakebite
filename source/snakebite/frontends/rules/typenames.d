@@ -102,7 +102,7 @@ private string unqualifiedName(Lookup)(
                 return elaboration
                     .spellingOf(nameOfDeclared(elaboration, type)).idup;
             scope_.notImplemented(node, "the name of a type of an instance");
-        case functionLiteral, function_, parameter, placeholder:
+        case functionLiteral, function_, delegate_, parameter, placeholder:
             scope_.notImplemented(node, nameOfOtherType);
     }
 }

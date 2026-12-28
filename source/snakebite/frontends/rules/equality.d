@@ -99,7 +99,7 @@ private bool hasPointer(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic, functionLiteral, function_, parameter, placeholder:
             return false;
-        case pointer, class_, interface_:
+        case pointer, delegate_, class_, interface_:
             return true;
         case dynamicArray, associativeArray: {
             const element = elaboration.nextOf(type);
@@ -157,7 +157,7 @@ private bool canCompare(Reading)(
             return !isOrder && isNumber(elaboration.nextOf(left))
                 && isNumber(elaboration.keyOf(left));
         case pointer, staticArray, enum_, struct_, union_, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return false;
     }
 }
@@ -335,7 +335,7 @@ private bool isMemory(Lookup)(
         case enum_:
             return isMemory(elaboration, elaboration.nextOf(inner));
         case dynamicArray, staticArray, associativeArray, class_, interface_,
-                functionLiteral, function_, parameter, placeholder:
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return false;
     }
 }
@@ -367,7 +367,8 @@ private bool isOneValue(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
             return !type.basic.isFloating;
-        case pointer, functionLiteral, function_, parameter, placeholder:
+        case pointer, functionLiteral, function_, delegate_, parameter,
+                placeholder:
             return true;
         case dynamicArray, associativeArray, class_, interface_:
             return false;
@@ -403,8 +404,8 @@ private size_t fieldEqual(Reading)(
     const isTrivial = true;
     const kind = reading.elaboration.kindOf(fields.left.type);
     final switch (kind) with (TypeTable.Kind) {
-        case basic, pointer, enum_, functionLiteral, function_, parameter,
-                placeholder:
+        case basic, pointer, enum_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             return numbersEqual(reading, fields, isTrivial);
         case dynamicArray, staticArray, struct_, union_:
             return partsEqual(reading, node, fields, isTrivial);

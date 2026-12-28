@@ -479,9 +479,9 @@ private Nullable!Type partType(Reading)(
                 with (TypeTable.Kind) {
             case pointer, dynamicArray, staticArray:
                 return elaboration.nextOf(container.get).nullable;
-            case basic, functionLiteral, function_, parameter, placeholder,
-                    associativeArray, enum_, struct_, union_, class_,
-                    interface_:
+            case basic, functionLiteral, function_, delegate_, parameter,
+                    placeholder, associativeArray, enum_, struct_, union_,
+                    class_, interface_:
                 return Nullable!Type.init;
         }
     }

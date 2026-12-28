@@ -880,7 +880,7 @@ private AttributeOwner ofType(Lookup)(
             return AttributeOwner(own, own.attributesOf(declaration));
         }
         case basic, pointer, dynamicArray, staticArray, associativeArray,
-                functionLiteral, function_:
+                functionLiteral, function_, delegate_:
             return AttributeOwner.init;
         case parameter, placeholder:
             scope_.notImplemented(node, "the attributes of this type");

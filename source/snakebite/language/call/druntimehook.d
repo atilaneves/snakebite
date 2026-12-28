@@ -62,6 +62,7 @@ public enum ObjectMember {
     TypeInfo_Const,
     TypeInfo_Enum,
     TypeInfo_Function,
+    TypeInfo_Delegate,
     TypeInfo_Inout,
     TypeInfo_Interface,
     TypeInfo_Invariant,

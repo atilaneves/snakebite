@@ -86,7 +86,8 @@ private bool isNull(Lookup)(
     in Value value,
 ) {
     final switch (elaboration.kindOf(value.type)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray, class_, interface_:
+        case pointer, delegate_, dynamicArray, associativeArray, class_,
+                interface_:
             return value.isConstant;
         case basic:
             return value.type.isAny(BasicType.null_);
@@ -238,7 +239,8 @@ private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
         return withMerged(left, right).found;
     const other = left.isAny(BasicType.null_) ? right : left;
     final switch (types.kindOf(other)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray, class_, interface_:
+        case pointer, delegate_, dynamicArray, associativeArray, class_,
+                interface_:
             return other.found;
         case basic, staticArray, enum_, struct_, union_, functionLiteral,
                 function_, parameter, placeholder:

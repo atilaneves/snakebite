@@ -40,6 +40,8 @@ private struct NativeType(Lookup) {
                     : ValueKind.pointer;
             case associativeArray, class_, interface_:
                 return ValueKind.pointer;
+            case delegate_:
+                return ValueKind.delegate_;
             case dynamicArray:
                 return ValueKind.slice;
             case staticArray:
@@ -182,8 +184,8 @@ package Value promoted(Reading)(
         // D refuses them, also a string literal.
         case dynamicArray, staticArray:
             return reading.invalid;
-        case associativeArray, enum_, functionLiteral, function_, parameter,
-                placeholder:
+        case associativeArray, enum_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             stopAtPromoted(reading, argument);
     }
     final switch (value.basic) with (BasicType) {
