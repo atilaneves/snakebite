@@ -10823,6 +10823,49 @@ def test_members_of_a_struct_have_a_name_in_the_program(
         assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_member_reflection_visits_active_branches_in_source_order(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        struct S {
+            int first;
+            void overloaded(int) {}
+            version (all) {
+                unittest {}
+                version (none) {
+                    int hidden;
+                } else {
+                    int middle;
+                }
+            } else {
+                int otherHidden;
+            }
+            void overloaded(string) {}
+            int last;
+        }
+        alias All = __traits(allMembers, S);
+        alias Own = __traits(derivedMembers, S);
+        static assert(All.length == 4);
+        static assert(All[0] == "first" && All[1] == "overloaded");
+        static assert(All[2] == "middle" && All[3] == "last");
+        static assert(Own.length == All.length);
+        static assert(Own[0] == All[0] && Own[1] == All[1]);
+        static assert(Own[2] == All[2] && Own[3] == All[3]);
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 # dmd counts some names while it parses, first those of the root modules. So each
 # of these changes the name of the class in the imported module, also when
 # nothing uses the function that has it.
