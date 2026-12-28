@@ -687,6 +687,7 @@ package Value conditionalValue(Reading)(
         return Value.init;
     }
 
+    stopAtAssignmentOfTwoTypes(reading, first, second, node);
     if (first.type != second.type && Operands(first, second).areFloating) {
         const common = commonType(first.basic, second.basic);
         const both = storedArms(
@@ -882,19 +883,23 @@ private Assignment assignmentOfArm(in ref Value arm, in BasicType type)
 }
 
 
-// Stops at a `?:` whose arms are values of one kind but have two types, such as
-// `int` and `const int`, when one is an assignment: which arm D then casts, so
-// that D does not see the assignment, is not implemented.
+// Stops at a `?:` whose arms have two types when one is an assignment and D
+// possibly casts it, so that D does not see the assignment. That is the case
+// for an arm with qualifiers or of an enum, and for one beside such an arm.
 package void stopAtAssignmentOfTwoTypes(Reading)(
     ref Reading reading,
     in ref Value first,
     in ref Value second,
     in NodeIndex node,
 ) {
+    if (first.type == second.type)
+        return;
+    const isPlain = first.basic != second.basic
+        && first.type == Type(first.basic)
+        && second.type == Type(second.basic);
     const isAssignment = first.assignment != Assignment.none
         || second.assignment != Assignment.none;
-    if (isAssignment && first.type != second.type
-            && first.basic == second.basic)
+    if (isAssignment && !isPlain)
         reading.notImplemented(
             node,
             "a `?:` with an assignment and arms of two types",
