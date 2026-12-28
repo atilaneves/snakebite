@@ -31,13 +31,26 @@ public struct LinkArguments {
     // The inputs of a build generator also include response files and the
     // directories where a link argument can find a new library.
     public this(
-        in string[] native, in string directory, ref string[] generatorInputs,
+        in string[] native,
+        in string directory,
+        ref string[] generatorInputs,
+        in string executableDirectory,
     ) @safe {
-        readArguments(native, directory, generatorInputs);
+        readArguments(native, directory, generatorInputs, executableDirectory);
+    }
+
+    // The dependency libraries and other link arguments can both give the
+    // image code that can refer to the root program.
+    public bool linksCode(in bool hasDependencyLibraries)
+            const @safe pure nothrow @nogc {
+        return hasDependencyLibraries || decideSymbols;
     }
 
     private void readArguments(
-        in string[] native, in string directory, ref string[] generatorInputs,
+        in string[] native,
+        in string directory,
+        ref string[] generatorInputs,
+        in string executableDirectory = null,
     ) @safe {
         import std.algorithm.searching: canFind, findSplit, startsWith;
         import std.path: buildNormalizedPath;
@@ -60,13 +73,13 @@ public struct LinkArguments {
             const name = parts[0].startsWith("--")
                 ? parts[0][1 .. $]
                 : parts[0];
-            const joinedLoaderValue = name.startsWith("-z") && name.length > 2;
-            const option = joinedLoaderValue ? "-z" : name;
+            const joinedValue = name.length > 2 && name.startsWith("-z", "-R");
+            const option = joinedValue ? name[0 .. 2] : name;
             // The value of an option is after `=` or is the next argument.
-            const hasNext = !joinedLoaderValue && parts[1].length == 0
+            const hasNext = !joinedValue && parts[1].length == 0
                 && index + 1 < expanded.length && optionsWithValue.canFind(option);
-            const value = joinedLoaderValue
-                ? name[2 .. $]
+            const value = joinedValue
+                ? word[2 .. $]
                 : (hasNext ? forLinker(expanded[index + 1]) : parts[2]);
             if (hasNext)
                 ++index;
@@ -74,12 +87,26 @@ public struct LinkArguments {
                 continue;
             if (option == "-init")
                 initializer = value;
-            arguments ~= argument;
-            if (hasNext)
-                arguments ~= expanded[index];
-            decideSymbols = decideSymbols || !isOnlySetting(option);
+            const valueFile = existingPath(value, directory);
+            // With a file argument, -R gives the linker symbols to resolve.
+            const readsSymbols = option == "-R" && valueFile.length != 0;
+            const loaderPath = option == "-rpath" || (option == "-R" && !readsSymbols)
+                ? withExecutableOrigin(value, executableDirectory)
+                : value;
+            if (hasNext) {
+                const pathArgument = loaderPath == value
+                    ? expanded[index] : "-L=" ~ loaderPath;
+                arguments ~= argument;
+                arguments ~= pathArgument;
+            } else if (loaderPath != value) {
+                const prefix = joinedValue ? option : parts[0] ~ "=";
+                arguments ~= "-L=" ~ prefix ~ loaderPath;
+            } else
+                arguments ~= argument;
+            decideSymbols = decideSymbols || readsSymbols || !isOnlySetting(option);
             addFile(word, directory);
-            addFile(value, directory);
+            if (valueFile.length)
+                files ~= valueFile;
             if (option == "-L" || option == "-library-path")
                 searchDirectories ~= projectPath(value, directory);
             else if (word.startsWith("-L"))
@@ -105,6 +132,40 @@ public struct LinkArguments {
     private void addFile(in string word, in string directory) @safe {
         if (const path = existingPath(word, directory))
             files ~= path;
+    }
+}
+
+
+// A dependency image can be loaded from a private path. The project's
+// runtime search path still uses the directory of its native executable.
+private string withExecutableOrigin(string value, in string directory)
+        @safe pure {
+    import std.algorithm.searching: find, startsWith;
+    import std.array: Appender;
+    import std.ascii: isAlphaNum;
+
+    if (!directory.length)
+        return value;
+    enum plain = "$ORIGIN";
+    enum braced = "${ORIGIN}";
+    Appender!string result;
+    for (;;) {
+        const token = value.find('$');
+        if (!token.length)
+            return result[].length ? result[] ~ value : value;
+        result.put(value[0 .. $ - token.length]);
+        if (token.startsWith(braced)) {
+            result.put(directory);
+            value = token[braced.length .. $];
+        } else if (token.startsWith(plain) && (token.length == plain.length
+                || !(token[plain.length].isAlphaNum
+                    || token[plain.length] == '_'))) {
+            result.put(directory);
+            value = token[plain.length .. $];
+        } else {
+            result.put('$');
+            value = token[1 .. $];
+        }
     }
 }
 
@@ -270,5 +331,5 @@ private bool isOnlySetting(in string option) @safe pure {
     import std.algorithm.searching: canFind, startsWith;
 
     return searchPaths.canFind(option) || librarySettings.canFind(option)
-        || option.startsWith("-L", "-R/");
+        || option.startsWith("-L");
 }

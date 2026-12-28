@@ -32,6 +32,7 @@ public struct ImageNeeds {
 public ImageNeeds imageNeeds(
     imported!"snakebite.program".Program program,
     in Flag!"withLinkedSymbols" withLinkedSymbols,
+    in Flag!"withRootExports" withRootExports = No.withRootExports,
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
 
@@ -41,7 +42,7 @@ public ImageNeeds imageNeeds(
         foreach (module_; program.rootModules)
             module_.accept(collector);
         needs = ImageNeeds(collector.source, collector.linkedSymbols,
-            withLinkedSymbols ? rootExportsOf(program) : null);
+            withRootExports ? rootExportsOf(program) : null);
     });
     return needs;
 }

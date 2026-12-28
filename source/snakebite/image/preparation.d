@@ -70,8 +70,11 @@ public ProjectImageCache.Prepared prepareImage(
             loader(recorded.get.image), recorded.get.inputs.keys);
 
     directory.mkdirRecurse;
-    // A link that only takes the named inputs can check its identity first.
-    string destination = build.decidesSymbols ? null : identity.pathIn(directory);
+    // The stamp record also names the provider, if the linker selected one.
+    // After a miss, link again when the image could need that file.
+    const canSelectProvider = build.linksCode && source.rootExports.length != 0;
+    string destination = build.decidesSymbols || canSelectProvider
+        ? null : identity.pathIn(directory);
     if (!destination.length || !destination.isWritten) {
         const staging = directory.buildPath(text("build-", randomUUID));
         staging.mkdirRecurse;
@@ -241,6 +244,26 @@ public struct ImageBuild {
     private string[] _linkerFiles;
     private LinkArguments _linkArguments;
 
+    public this(
+        in string compiler,
+        in string[] importPaths,
+        in string[] stringImportPaths,
+        in string[] compilerArguments,
+        in string[] linkerFiles,
+        in string[] linkerArguments,
+        in Optimise optimise,
+    ) {
+        this(
+            compiler,
+            importPaths,
+            stringImportPaths,
+            compilerArguments,
+            linkerFiles,
+            LinkArguments(linkerArguments),
+            optimise,
+        );
+    }
+
     // `linkerFiles` are the libraries of the D dependencies. The image takes
     // each member of them, so that the first use of another function of a
     // dependency does not need another image. `linkerArguments` are the other
@@ -251,7 +274,7 @@ public struct ImageBuild {
         in string[] stringImportPaths,
         in string[] compilerArguments,
         in string[] linkerFiles,
-        in string[] linkerArguments,
+        LinkArguments linkerArguments,
         in Optimise optimise,
     ) {
         import std.algorithm.iteration: map;
@@ -328,14 +351,14 @@ public struct ImageBuild {
             else
                 _dependencyFlags ~= path;
         }
-        _linkArguments = LinkArguments(linkerArguments);
+        _linkArguments = linkerArguments;
         _linkerFiles ~= _linkArguments.files;
     }
 
     // Whether the link can give the program code, so that it needs an image
     // also when no template instance does.
     public bool linksCode() const @safe pure nothrow @nogc {
-        return _dependencyFlags.length || _linkArguments.decideSymbols;
+        return _linkArguments.linksCode(_dependencyFlags.length != 0);
     }
 
     // Whether the arguments of the native link can decide what a symbol of
@@ -386,7 +409,7 @@ public struct ImageBuild {
         const provider = staging.buildPath(providerName);
         const companion = providerPath(destination);
         // Ninja must see an output even when the linker selects no root.
-        if (makeDependencies.length && decidesSymbols && !provider.exists)
+        if (makeDependencies.length && linksCode && !provider.exists)
             provider.write(null);
         if (provider.exists)
             rename(provider, companion);
@@ -413,6 +436,7 @@ public struct ImageBuild {
         in string staging,
     ) const {
         import std.algorithm.iteration: joiner, map, uniq;
+        import std.algorithm.searching: any;
         import std.algorithm.sorting: sort;
         import std.array: array;
         import std.file: write;
@@ -422,7 +446,8 @@ public struct ImageBuild {
         import snakebite.image.rootexports: RootExport;
         import snakebite.image.rootexports: activationName;
 
-        if (commands.compileSymbols.length == 0) {
+        if (!commands.compileSymbols.length
+                && !(linksCode && sources.any!(source => source.rootExports.length != 0))) {
             runCompiler("linking", commands.link);
             return;
         }
@@ -445,9 +470,11 @@ public struct ImageBuild {
         RootExport[] exports;
         string[] arguments = commands.link.dup;
         for (;;) {
-            staging.buildPath(symbolsSourceName)
-                .write(linkedSymbolsModule(symbols));
-            runCompiler("compilation", commands.compileSymbols);
+            if (commands.compileSymbols.length) {
+                staging.buildPath(symbolsSourceName)
+                    .write(linkedSymbolsModule(symbols));
+                runCompiler("compilation", commands.compileSymbols);
+            }
             const linked = compilerResult(arguments ~ reportUndefined);
             if (linked.status == 0)
                 return;

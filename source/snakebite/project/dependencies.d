@@ -63,16 +63,32 @@ prepareStartupDependencies(
 // Whether a program of `sources` can call code that is not D source, so that it
 // needs an image also when no template instance needs one.
 public bool linksCode(in SourceSet sources) @safe {
-    return sources.linkerFiles.length != 0 || sources.decidesSymbols;
+    return sources.linkArguments.linksCode(sources.linkerFiles.length != 0);
 }
 
 
 // Whether the arguments of the native link of `sources` can decide what a
 // symbol of the program means.
 public bool decidesSymbols(in SourceSet sources) @safe {
+    return sources.linkArguments.decideSymbols;
+}
+
+
+public imported!"snakebite.image.linkarguments".LinkArguments linkArguments(
+    in SourceSet sources, in string directory, ref string[] generatorInputs,
+) @safe {
     import snakebite.image.linkarguments: LinkArguments;
 
-    return LinkArguments(sources.linkerFlags).decideSymbols;
+    return LinkArguments(sources.linkerFlags, directory, generatorInputs,
+        sources.dependencies.executableDirectory);
+}
+
+
+private imported!"snakebite.image.linkarguments".LinkArguments linkArguments(
+    in SourceSet sources, in string directory = null,
+) @safe {
+    string[] generatorInputs;
+    return sources.linkArguments(directory, generatorInputs);
 }
 
 
@@ -88,11 +104,11 @@ private struct Analysis {
 
 
 // The image source of `program`: what the image of a project entry needs
-// from the root code, in the module of `sourceModuleName`. The caller says if
-// the linker needs the linked symbols (`decidesSymbols`).
+// from the root code, in the module of `sourceModuleName`.
 public imported!"snakebite.image.preparation".ImageSource imageSource(
     imported!"snakebite.program".Program program,
     in imported!"std.typecons".Flag!"withLinkedSymbols" withLinkedSymbols,
+    in imported!"std.typecons".Flag!"withRootExports" withRootExports,
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
     import snakebite.image.preparation: ImageSource;
@@ -100,7 +116,7 @@ public imported!"snakebite.image.preparation".ImageSource imageSource(
 
     ImageSource source;
     withCompilerLock({
-        const needs = imageNeeds(program, withLinkedSymbols);
+        const needs = imageNeeds(program, withLinkedSymbols, withRootExports);
         source = ImageSource(
             sourceModuleName(program),
             defersStartup(program),
@@ -164,7 +180,7 @@ private struct Preparation {
             sources.stringImportPaths,
             sources.flags.compilerArguments,
             sources.linkerFiles,
-            sources.linkerFlags,
+            sources.linkArguments(directory),
             optimise,
         );
         _mode = mode;
@@ -272,7 +288,8 @@ private struct Preparation {
 
         const withLinkedSymbols =
             cast(Flag!"withLinkedSymbols") _build.decidesSymbols;
-        const needs = imageNeeds(program, withLinkedSymbols);
+        const withRootExports = cast(Flag!"withRootExports") _build.linksCode;
+        const needs = imageNeeds(program, withLinkedSymbols, withRootExports);
         const source = ImageSource(
             ImageSource.soleModuleName,
             defersStartOf(program),
