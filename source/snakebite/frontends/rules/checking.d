@@ -133,12 +133,14 @@ package Meaning convertedMeaning(Lookup)(
 
 // What the expression at `node` means as a value of `type`, when D converts it
 // with no cast. dmd converts the expression as it is written: `cast(ubyte) 200`
-// converts to `byte`, and 200 does not.
+// converts to `byte`, and 200 does not. When `isFieldInitializer` is true,
+// the array literals in the expression give the initial data of a field.
 package Meaning convertedMeaningAt(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Type type,
+    in bool isFieldInitializer = false,
 ) {
     import snakebite.frontends.rules.arrayconstants: arrayMeaningAs;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
@@ -156,17 +158,25 @@ package Meaning convertedMeaningAt(Lookup)(
             node,
             Meaning.invalid,
             type,
+            isFieldInitializer,
         );
     // D gives a literal the type that its use needs.
     if (item.kind == Node.Kind.arrayLiteral) {
         const kind = elaboration.kindOf(type);
-        // It is no string for dmd, and a `~` with it has another type.
-        if (kind == TypeTable.Kind.dynamicArray
+        // A field stores the elements. With a constant, D can use the
+        // literal for a later conversion or a `~`.
+        if (!isFieldInitializer && kind == TypeTable.Kind.dynamicArray
                 && elaboration.nextOf(type).isCharacter)
             scope_.notImplemented(node, "a string from an array literal");
         if (kind == TypeTable.Kind.dynamicArray
                 || kind == TypeTable.Kind.staticArray)
-            return arrayMeaningAs(elaboration, scope_, node, type);
+            return arrayMeaningAs(
+                elaboration,
+                scope_,
+                node,
+                type,
+                isFieldInitializer,
+            );
     }
     const wanted = Nullable!Type(type);
     // A `&&`, `||` or `!` converts as its value does.

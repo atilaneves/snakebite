@@ -1369,6 +1369,7 @@ package Meaning initialOf(Lookup)(
         scope_,
         field.initializer,
         field.type,
+        /*isFieldInitializer*/ true,
     );
 }
 

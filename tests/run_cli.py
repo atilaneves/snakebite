@@ -10538,6 +10538,34 @@ def test_concatenation_keeps_shared_slice_qualification(tmp_path: Path) -> None:
     assert guest_lines(fused) == guest_lines(native)
 
 
+def test_concatenation_reads_character_array_field_initializers(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        r"""
+        module app;
+        struct First { char[] letters = ['a']; }
+        class Second { char[] letters = ['b']; }
+        immutable First first;
+        auto readFirst(string suffix) { return first.letters ~ suffix; }
+        auto readSecond(Second second, string suffix) {
+            return second.letters ~ suffix;
+        }
+        void main() {
+            assert(readFirst("x") == "ax");
+            assert(readSecond(new Second, "y") == "by");
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

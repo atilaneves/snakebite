@@ -55,12 +55,14 @@ package Meaning arrayMeaning(Lookup)(
 
 
 // What the array literal at `node` means as one of `type`, a dynamic or a
-// static array.
+// static array. When `isFieldInitializer` is true, the elements also give
+// the initial data of the field.
 package Meaning arrayMeaningAs(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
     in Type type,
+    in bool isFieldInitializer = false,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaningAt;
     import snakebite.frontends.rules.images: ofElements;
@@ -81,8 +83,13 @@ package Meaning arrayMeaningAs(Lookup)(
     auto image = new ubyte[length * size];
     size_t start;
     foreach (child; scope_.children(node)) {
-        const meaning =
-            convertedMeaningAt(elaboration, scope_, child, element);
+        const meaning = convertedMeaningAt(
+            elaboration,
+            scope_,
+            child,
+            element,
+            isFieldInitializer,
+        );
         if (!meaning.isValue)
             return Meaning.invalid;
         const value = elaboration.valueOf(meaning);
