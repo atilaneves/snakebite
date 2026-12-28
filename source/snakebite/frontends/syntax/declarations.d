@@ -6,15 +6,15 @@ private:
 
 import snakebite.frontends.syntax.functions: AttributesOf;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.members: IsStatic, members;
+import snakebite.frontends.syntax.members: IsClassOrInterface, members;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, GroupIndex, IdentifierNumber,
     ImportIndex, MemberSlot, NameIndex, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation:
-    Declaration, EnumConstantParts, ForeachUse, FunctionAttributes,
-    IsSyntaxKnown, Node, StaticVariableParts, Template, TemplateName,
-    TemplateParts, TypeKeyword, Visibility;
+    aggregateAs, Declaration, EnumConstantParts, ForeachUse,
+    FunctionAttributes, IsSyntaxKnown, Node, StaticVariableParts, Template,
+    TemplateName, TemplateParts, TypeKeyword, Visibility;
 import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.templates:
     addName, declaredSlot, endOfDeclaration, newSlot, templateDeclaration;
@@ -29,6 +29,8 @@ package(snakebite.frontends) Validity parseDeclaration(
     ref Parser parser,
     in DeclarationIndex index,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
+
     const start = parser.declaration(index).start;
     parser.outerAttributes =
         attributesOf(parser, parser.declaration(index).group);
@@ -48,6 +50,7 @@ package(snakebite.frontends) Validity parseDeclaration(
             parser.missingAt(node);
         parser.setNode(each, node);
     }
+    readPassedAttributes(parser, /*numBefore*/ 0);
     return parser.validity;
 }
 
@@ -57,6 +60,7 @@ private FunctionAttributes attributesOf(
     ref Parser parser,
     in GroupIndex group,
 ) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
     import snakebite.frontends.syntax.functions: attributesOfGroup;
 
     if (group.isNone)
@@ -64,9 +68,10 @@ private FunctionAttributes attributesOf(
     const known = parser.group(group);
     if (!known.attributes.isNull)
         return known.attributes.get;
-    const outer = attributesOf(parser, known.outer);
+    parser.outerAttributes = attributesOf(parser, known.outer);
     parser.moveTo(known.start);
-    const attributes = attributesOfGroup(parser).within(outer);
+    const attributes = attributesOfGroup(parser).within(parser.outerAttributes);
+    readPassedAttributes(parser, /*numBefore*/ 0);
     parser.setAttributes(group, attributes);
     return attributes;
 }
@@ -105,9 +110,9 @@ package void moduleDeclaration(
     ref Parser parser,
     in IsBranch isBranch = IsBranch.no,
 ) @safe {
-    import snakebite.frontends.syntax.functions: sourceAttribute;
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
     import snakebite.frontends.syntax.mixins:
-        readsMixedText, templateMixin;
+        readsMixedText, startsTemplateMixin, templateMixin;
     import snakebite.frontends.syntax.moduleblocks:
         moduleBlock, moduleStaticForeach, moduleStaticIf, moduleVersion;
 
@@ -139,7 +144,7 @@ package void moduleDeclaration(
     }
     const outer = parser.outerAttributes;
     parser.ownVisibility.nullify;
-    parser.sourceAttributes.truncate(0);
+    const numPassed = parser.numPassedAttributes;
     const of = moduleMember(parser);
     const visibility = parser.ownVisibility.isNull
         ? parser.outerVisibility
@@ -157,22 +162,11 @@ package void moduleDeclaration(
         return;
     }
     if (of == AttributesOf.nextDeclaration) {
-        if (parser.sourceAttributes.length != 0)
-            parser.missing("a mixin with an attribute of the source");
         // What the mixin declares gets the attributes too.
         const aroundMixin = parser.outerVisibility.setUntilEnd(visibility);
         moduleDeclaration(parser);
         parser.outerAttributes = outer;
-        return;
-    }
-    if (parser.sourceAttributes.length != 0 && !parser.isInvalid) {
-        const next = parser.token.start;
-        foreach (attribute; parser.sourceAttributes.items)
-            sourceAttribute(parser, attribute);
-        if (!parser.isInvalid)
-            parser.moveTo(next);
-        // Only a `unittest` has them.
-        return;
+        return readPassedAttributes(parser, numPassed);
     }
     if (parser.isInvalid)
         return;
@@ -185,6 +179,7 @@ package void moduleDeclaration(
                 declared,
                 visibility,
             );
+    readPassedAttributes(parser, numPassed);
 }
 
 
@@ -287,12 +282,15 @@ private bool readVersion(ref Parser parser, in bool isDebug) @safe {
     parser.advance;
     const kind = kindOf(isDebug);
     const isDefined = parser.hasVersion(kind, token.identifier);
-    // dmd reads the functions after all definitions.
-    if (!isDefined && !parser.isInTemplate && !parser.isDiscarded)
+    // dmd reads the functions after all definitions, and also the members of a
+    // type, which this parser reads now.
+    const isInMembers = parser.isInMembers;
+    const isReadNow = isInMembers || !parser.isInTemplate;
+    if (!isDefined && isReadNow && !parser.isDiscarded)
         parser.useAbsentVersion(
             kind,
             token.identifier,
-            /*isInStaticIf*/ !parser.moduleCondition.isNone,
+            /*isReadLater*/ isInMembers || !parser.moduleCondition.isNone,
         );
     return isDefined;
 }
@@ -308,64 +306,16 @@ package Versions.Kind kindOf(in bool isDebug) @safe @nogc nothrow pure {
 private AttributesOf moduleMember(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionOrVariables;
 
-    if (namedDeclaration(parser))
+    if (knownDeclaration(parser))
         return AttributesOf.oneDeclaration;
     const outer = parser.outerAttributes;
     const of = functionOrVariables(parser);
     if (of != AttributesOf.nextDeclaration)
         return of;
-    if (!namedDeclaration(parser))
+    if (!knownDeclaration(parser))
         return AttributesOf.nextDeclaration;
     parser.outerAttributes = outer;
     return AttributesOf.oneDeclaration;
-}
-
-
-// As `knownDeclaration`, but it stops at one that a module can have and that
-// this frontend does not have.
-private bool namedDeclaration(ref Parser parser) @safe {
-    if (parser.token == Keyword.interface_)
-        parser.missingAtToken("this declaration");
-    if (parser.token != Keyword.class_)
-        return knownDeclaration(parser);
-    classDeclaration(parser);
-    return true;
-}
-
-
-// A class. This frontend reads only its name and its bases.
-private void classDeclaration(ref Parser parser) @safe {
-    const class_ = parser.open(Node.Kind.aggregate);
-    const keywordPosition = parser.token.start;
-    parser.advance;
-    const next = parser.peek;
-    if (!parser.token.isName
-            || (next != Token.Kind.braceOpen && next != Token.Kind.colon))
-        return missingInstead(parser, class_, "this form of a class");
-    const name = parser.plainName;
-    parser.add(Node.ofTypeKeyword(TypeKeyword.class_), keywordPosition);
-    parser.absent;
-    const bases = parser.open(Node.Kind.compound);
-    if (parser.accept(Token.Kind.colon))
-        do
-            parser.wholeType;
-        while (parser.accept(Token.Kind.comma));
-    parser.close(bases);
-    if (!parser.isInvalid) {
-        if (parser.token != Token.Kind.braceOpen)
-            return parser.fail;
-        parser.skipBlock;
-    }
-    setSlot(parser, class_, name);
-    parser.close(class_);
-}
-
-
-// Whether a mixin of a template is at the position, and not a declaration of a
-// template or a mixin of a text.
-private bool startsTemplateMixin(ref Parser parser) @safe {
-    return parser.token == Keyword.mixin_ && parser.peek != Keyword.template_
-        && parser.peek != Token.Kind.parenOpen;
 }
 
 
@@ -387,8 +337,8 @@ private NodeIndex nameNodeOf(ref Parser parser, in NodeIndex node) @safe {
 }
 
 
-// An alias, a constant, an enum, a struct, a union or a template. False, with
-// nothing read, for another declaration.
+// An alias, a constant, an enum, a struct, a union, a class, an interface or a
+// template. False, with nothing read, for another declaration.
 private bool knownDeclaration(ref Parser parser) @safe {
     if (parser.token == Keyword.alias_)
         aliasDeclaration(parser);
@@ -399,15 +349,21 @@ private bool knownDeclaration(ref Parser parser) @safe {
                 && parser.peek == Keyword.template_))
         blockTemplate(parser);
     else if (startsAggregate(parser.token))
-        aggregate(parser, IsStatic.no);
+        aggregate(parser, FunctionAttributes.init);
     else
         return false;
     return true;
 }
 
 
-private bool startsAggregate(in Token token) @safe @nogc nothrow pure {
-    return token == Keyword.struct_ || token == Keyword.union_;
+package bool startsAggregate(in Token token) @safe @nogc nothrow pure {
+    return token == Keyword.struct_ || token == Keyword.union_
+        || startsClass(token);
+}
+
+
+package bool startsClass(in Token token) @safe @nogc nothrow pure {
+    return token == Keyword.class_ || token == Keyword.interface_;
 }
 
 
@@ -431,13 +387,24 @@ package void declarationsUntilEnd(ref Parser parser) @safe {
 }
 
 
-// One declaration of a template, of a function or of a struct.
+// One declaration of a template, of a function or of a struct, with its
+// attributes after it.
 package void declaration(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes: readPassedAttributes;
+
+    const numPassed = parser.numPassedAttributes;
+    withoutPassed(parser);
+    readPassedAttributes(parser, numPassed);
+}
+
+
+// As `declaration`, without the attributes that the parser only goes past.
+private void withoutPassed(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions:
         functionOrVariables, startsFunction;
     import snakebite.frontends.syntax.members: memberDeclaration;
     import snakebite.frontends.syntax.mixins:
-        readsMixedText, templateMixin;
+        readsMixedText, startsTemplateMixin, templateMixin;
 
     if (parser.isInMembers)
         return memberDeclaration(parser);
@@ -466,14 +433,25 @@ package void declaration(ref Parser parser) @safe {
         templateMixin(parser);
         return;
     }
-    if (!isInFunction && startsFunction(parser))
+    if (startsFunction(parser))
         return memberFunction(parser);
     // The mixin can be in a function.
     if (parser.templatePosition.mixinLevel != 0 && !isInFunction
             && parser.startsVariables)
         return parser.variables;
 
-    functionOrVariables(parser);
+    const outer = parser.outerAttributes;
+    const firstSlot = parser.templatePosition.numSlots;
+    const aroundThis =
+        parser.ownVisibility.setUntilEnd(Nullable!Visibility.init);
+    if (functionOrVariables(parser) == AttributesOf.nextDeclaration) {
+        if (!commonDeclaration(parser))
+            parser.missing("this declaration with an attribute");
+        parser.outerAttributes = outer;
+    }
+    // The rules stop when another module uses the name.
+    if (parser.hasLimitedVisibility)
+        parser.makePrivate(firstSlot);
 }
 
 
@@ -492,8 +470,8 @@ private void someDeclaration(ref Parser parser) @safe {
 }
 
 
-// A function in the block of a template.
-private void memberFunction(ref Parser parser) @safe {
+// A function in the block of a template or in a function.
+package void memberFunction(ref Parser parser) @safe {
     import snakebite.frontends.syntax.functions: functionOrVariables;
 
     const node = parser.nextNode;
@@ -503,8 +481,17 @@ private void memberFunction(ref Parser parser) @safe {
         return;
     const template_ =
         parser.node(parser.parts!TemplateParts(node).record).template_;
-    setSlot(parser, node, parser.template_(template_).name);
-    parser.chainToLast(template_);
+    const record = parser.template_(template_);
+    setSlot(parser, node, record.name, TemplateName.Kind.numbered);
+    if (parser.isInvalid)
+        return;
+    if (!parser.templatePosition.isFunction)
+        return parser.chainToLast(template_);
+    // The function can call itself.
+    parser.showSlot(
+        parser.node(node).memberSlot,
+        parser.positionOf(record.nameNode),
+    );
 }
 
 
@@ -521,7 +508,8 @@ package bool commonDeclaration(ref Parser parser) @safe {
             staticAssert(parser);
         else if (startsAggregate(next)) {
             parser.advance;
-            aggregate(parser, IsStatic.yes);
+            const FunctionAttributes static_ = { isStatic: true };
+            aggregate(parser, static_);
         } else
             return false;
         return true;
@@ -547,29 +535,38 @@ package bool commonDeclaration(ref Parser parser) @safe {
 }
 
 
-// A condition on a `version` or a `debug` in a template or a struct, whose
-// declarations are those of the scope.
+// A condition on a `version` or a `debug` in a template or in a type.
 private void versionOfScope(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.skimmer: skipDeclaration;
-
+    const start = parser.token.start;
     const isDebug = parser.token == Keyword.debug_;
+    // The file of a library has no error in the branch that the program does
+    // not have, but it can have something that this frontend does not know.
+    if (parser.isImported)
+        return takenBranch(parser, isDebug);
+    // As a `static if` whose condition is `true` or `false`.
+    const staticIf = parser.open(Node.Kind.staticIf);
     parser.advance;
+    // D permits a definition only in a module.
     if (parser.token == Token.Kind.assign)
         return parser.fail;
+    parser.addBoolean(versionCondition(parser, isDebug), start);
+    conditional(parser, staticIf);
+}
+
+
+// Goes over a condition on a `version`, or on a `debug` when `isDebug`. The
+// declarations of the branch that the program has are those of the scope.
+private void takenBranch(ref Parser parser, in bool isDebug) @safe {
+    import snakebite.frontends.syntax.skimmer: skipDeclaration;
+
+    parser.advance;
     const isTaken = versionCondition(parser, isDebug);
     parser.branches((in isElse) {
-        const isInScope = isTaken != isElse;
         const isBlock = parser.token == Token.Kind.braceOpen;
         if (parser.token == Token.Kind.colon
                 || parser.token == Token.Kind.semicolon)
             parser.missing("this branch of a `version` or a `debug`");
-        if (!isInScope) {
-            // The file of a library has no error.
-            if (!parser.isImported)
-                parser.missing(
-                    "a `version` or a `debug` that a template or a struct " ~
-                        "does not have",
-                );
+        if (isTaken == isElse) {
             if (isBlock)
                 parser.skipBlock;
             else {
@@ -582,11 +579,11 @@ private void versionOfScope(ref Parser parser) @safe {
             return declaration(parser);
         const braces = parser.enterBraces;
         const attributes = parser.outerAttributes;
-        const arePrivate = parser.areMembersPrivate;
+        const visibility = parser.memberVisibility;
         parser.advance;
         declarationsUntilClose(parser);
         parser.outerAttributes = attributes;
-        parser.areMembersPrivate = arePrivate;
+        parser.memberVisibility = visibility;
     });
 }
 
@@ -600,10 +597,10 @@ private void blockOrDeclaration(ref Parser parser) @safe {
     if (parser.accept(Token.Kind.braceOpen)) {
         // The attributes with a `:` in it end with it.
         const attributes = parser.outerAttributes;
-        const arePrivate = parser.areMembersPrivate;
+        const visibility = parser.memberVisibility;
         declarationsUntilClose(parser);
         parser.outerAttributes = attributes;
-        parser.areMembersPrivate = arePrivate;
+        parser.memberVisibility = visibility;
     } else {
         const first = parser.nextNode;
         someDeclaration(parser);
@@ -632,6 +629,12 @@ package NodeIndex openAfterTwoKeywords(
 private void staticIf(ref Parser parser) @safe {
     const staticIf = openAfterTwoKeywords(parser, Node.Kind.staticIf);
     conditionInParentheses(parser);
+    conditional(parser, staticIf);
+}
+
+
+// The branches of the condition whose node, at `node`, is open.
+private void conditional(ref Parser parser, in NodeIndex node) @safe {
     const position = parser.templatePosition;
     const hasElse = parser.branchesOfStaticIf(position, {
         const outer = parser.enterConditional;
@@ -639,7 +642,7 @@ private void staticIf(ref Parser parser) @safe {
     });
     if (!hasElse)
         parser.absent;
-    parser.close(staticIf);
+    parser.close(node);
 }
 
 
@@ -732,7 +735,7 @@ private MemberSlot loopSlot(ref Parser parser, in IdentifierNumber name)
     if (!around.isNull
             && around.get.level == parser.templatePosition.level)
         parser.missing("a second declaration of this name in a function");
-    return newSlot(parser, name);
+    return newSlot(parser, name, TemplateName.Kind.loopVariable);
 }
 
 
@@ -859,8 +862,9 @@ private void setSlot(
     if (!parser.isInTemplate || parser.isInvalid)
         return;
     const identifier = parser.identifierOf(name);
-    if (parser.isInMembers && Identifiers.isOperator(identifier))
-        parser.missing("an operator of a struct");
+    if (parser.isInMembers && Identifiers.isOperator(identifier)
+            && identifier != Identifiers.WellKnown.opDollar_)
+        parser.missing("an operator of a type");
     const slot = declaredSlot(parser, identifier, kindInFunction);
     if (!parser.isInvalid)
         parser.setMemberSlot(node, slot);
@@ -927,7 +931,7 @@ private void templateAfterName(
     declaration.becomeTemplate;
     parser.setNode(node, declaration);
     parser.close(node);
-    setSlot(parser, node, name);
+    setSlot(parser, node, name, TemplateName.Kind.numbered);
     if (!parser.isInTemplate || parser.isInvalid)
         return;
 
@@ -946,8 +950,24 @@ private void blockTemplate(ref Parser parser) @safe {
 }
 
 
+// Adds a parent for the declaration at the position, which gets the attributes
+// around it.
+private NodeIndex openWithAttributes(
+    ref Parser parser,
+    in Node.Kind kind,
+    in FunctionAttributes attributes = FunctionAttributes.init,
+) @safe {
+    const node = parser.open(kind);
+    const last = attributes.lastUserAttribute.isNone
+        ? parser.outerAttributes.lastUserAttribute
+        : attributes.lastUserAttribute;
+    parser.setAttributes(node, last);
+    return node;
+}
+
+
 // Whether the `enum` at the position is a type and not a constant.
-private bool startsEnumType(ref Parser parser) @safe {
+package bool startsEnumType(ref Parser parser) @safe {
     // `auto`: `next` moves it.
     auto lexer = parser.lexerAfterToken;
     const first = lexer.next;
@@ -964,7 +984,7 @@ private void enumDeclaration(ref Parser parser) @safe {
 
     if (startsEnumType(parser))
         return enumType(parser);
-    const enum_ = parser.open(Node.Kind.enumConstant);
+    const enum_ = openWithAttributes(parser, Node.Kind.enumConstant);
     parser.advance;
     // dmd permits some of them only, by rules for each combination.
     if (hasBareQualifier(parser) || parser.token == Token.Kind.at_)
@@ -998,7 +1018,7 @@ private void enumDeclaration(ref Parser parser) @safe {
         return missingInstead(parser, enum_, "a constant with no value");
     parser.expect(Token.Kind.assign);
     parser.wholeAssignment;
-    setSlot(parser, enum_, name);
+    setSlot(parser, enum_, name, TemplateName.Kind.numbered);
     endOfDeclaration(parser);
     parser.close(enum_);
 }
@@ -1009,7 +1029,7 @@ private void enumType(ref Parser parser) @safe {
 
     if (!parser.peek.isName)
         return enumWithNoName(parser);
-    const enum_ = parser.open(Node.Kind.enumType);
+    const enum_ = openWithAttributes(parser, Node.Kind.enumType);
     parser.advance;
     const name = parser.plainName;
     if (parser.accept(Token.Kind.colon)) {
@@ -1019,25 +1039,36 @@ private void enumType(ref Parser parser) @safe {
         parser.wholeType;
     } else
         parser.absent;
-    if (parser.token == Token.Kind.semicolon)
-        parser.missing(emptyEnum);
+    if (parser.token == Token.Kind.semicolon) {
+        setSlot(parser, enum_, name, TemplateName.Kind.numbered);
+        parser.close(enum_);
+        return parser.advance;
+    }
     parser.expect(Token.Kind.braceOpen);
+    // dmd refuses it, but not in a template that nothing asks for.
+    if (parser.token == Token.Kind.braceClose)
+        parser.missing("an enum with no member in its braces");
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
     parser.expect(Token.Kind.braceClose);
-    setSlot(parser, enum_, name);
+    setSlot(parser, enum_, name, TemplateName.Kind.numbered);
     parser.close(enum_);
 }
-
-
-package(snakebite.frontends) enum emptyEnum = "an enum with no members";
 
 
 // `enum { a, b }`: each member is a constant of its own.
 private void enumWithNoName(ref Parser parser) @safe {
     import snakebite.frontends.syntax.types: hasBareQualifier;
 
-    const first = parser.open(Node.Kind.enumConstant);
+    const around = parser.outerAttributes;
+    // dmd gives the other attributes to what comes after the enum in a group
+    // of a user attribute too: `@a: @safe enum { b } void f() {}`.
+    const isLeaving = !around.lastUserAttribute.isNone
+        && around.withoutUserAttributes != FunctionAttributes.init;
+    if (isLeaving)
+        parser.missing("an enum with no name and with these attributes");
+    const numPassed = parser.numPassedAttributes;
+    const first = parser.open(Node.ofMemberOfEnum);
     parser.advance;
     const hasBase = parser.accept(Token.Kind.colon);
     if (hasBase) {
@@ -1048,6 +1079,7 @@ private void enumWithNoName(ref Parser parser) @safe {
         parser.wholeType;
     }
     parser.expect(Token.Kind.braceOpen);
+    attributesOfMember(parser, first);
     const isTyped = startsWithType(parser);
     if (hasBase && isTyped)
         parser.missing("a type of the first member of an enum with a type");
@@ -1071,6 +1103,31 @@ private void enumWithNoName(ref Parser parser) @safe {
     parser.expect(Token.Kind.braceClose);
     if (parser.templatePosition.isFunction && usesLaterName(parser, first))
         parser.missing("an enum member in the value of one before it");
+    if (parser.numPassedAttributes != numPassed)
+        checkNamesInAttributes(parser, first, numPassed);
+}
+
+
+// Stops when an attribute of a member of the enum whose first one is at `first`
+// names a member of it: dmd refuses that in most cases, as a circular
+// reference. The parser went past `numPassed` attributes before the enum.
+private void checkNamesInAttributes(
+    ref Parser parser,
+    in NodeIndex first,
+    in uint numPassed,
+) @safe {
+    import snakebite.frontends.syntax.attributes: hasPassedName;
+
+    if (parser.isInvalid)
+        return;
+    bool isMember(in IdentifierNumber name) {
+        foreach (member; parser.nodesFrom(first))
+            if (parser.identifierOf(nameAt(parser, member)) == name)
+                return true;
+        return false;
+    }
+    if (hasPassedName!isMember(parser, numPassed))
+        parser.missing("an enum member in the attribute of one");
 }
 
 
@@ -1082,7 +1139,8 @@ private IdentifierNumber laterMember(
     in IdentifierNumber before,
     in IdentifierNumber base,
 ) @safe {
-    const member = parser.open(Node.Kind.enumConstant);
+    const member = parser.open(Node.ofMemberOfEnum);
+    attributesOfMember(parser, member);
     const position = parser.token.start;
     const isTyped = startsWithType(parser);
     const hasValue = isTyped || parser.peek == Token.Kind.assign;
@@ -1105,10 +1163,34 @@ private IdentifierNumber laterMember(
 }
 
 
+// Goes past the attributes at the position, of the member at `member` of an enum
+// with no name.
+private void attributesOfMember(ref Parser parser, in NodeIndex member) @safe {
+    import snakebite.frontends.syntax.attributes: passUserAttribute;
+
+    FunctionAttributes own;
+    while (startsUserAttribute(parser)) {
+        parser.advance;
+        passUserAttribute(parser, own, Node.AttributeForm.ofEnumMember);
+    }
+    const all = own.within(parser.outerAttributes);
+    parser.setAttributes(member, all.lastUserAttribute);
+}
+
+
+private bool startsUserAttribute(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.functions: isKnownAttribute;
+
+    if (parser.token != Token.Kind.at_)
+        return false;
+    if (isKnownAttribute(parser.peek))
+        parser.missing("this attribute of an enum member");
+    return true;
+}
+
+
 // Whether the member of an enum at the position has a type of its own.
 private bool startsWithType(ref Parser parser) @safe {
-    if (parser.token == Token.Kind.at_)
-        parser.missing("an attribute of an enum member");
     const next = parser.peek;
     return !parser.token.isName || (next != Token.Kind.assign
         && next != Token.Kind.comma && next != Token.Kind.braceClose);
@@ -1178,7 +1260,13 @@ private bool usesLaterName(ref Parser parser, in NodeIndex first) @safe {
 
 
 private void enumMember(ref Parser parser) @safe {
+    import snakebite.frontends.syntax.attributes:
+        passOwnAttributes, readPassedAttributes;
+
     const member = parser.open(Node.Kind.enumMember);
+    const numPassed = parser.numPassedAttributes;
+    if (startsUserAttribute(parser))
+        passOwnAttributes(parser, Node.AttributeForm.ofEnumMember);
     if (!parser.token.isName)
         parser.missing("this form of an enum member");
     parser.plainName;
@@ -1186,57 +1274,126 @@ private void enumMember(ref Parser parser) @safe {
         parser.wholeAssignment;
     else
         parser.absent;
+    const hasAttributes = parser.numPassedAttributes != numPassed;
+    readPassedAttributes(parser, numPassed);
     parser.close(member);
+    if (hasAttributes) {
+        // `auto`: it gets what the text says.
+        auto node = parser.node(member);
+        node.setUserAttributes;
+        parser.setNode(member, node);
+    }
     if (parser.token != Token.Kind.braceClose)
         parser.expect(Token.Kind.comma);
 }
 
 
-private void aggregate(ref Parser parser, in IsStatic isStatic) @safe {
-    const aggregate = parser.open(Node.Kind.aggregate);
-    const keyword = parser.token == Keyword.union_
-        ? TypeKeyword.union_
-        : TypeKeyword.struct_;
+// A struct, a union, a class or an interface, from its keyword on. `attributes`
+// are those before it.
+package void aggregate(
+    ref Parser parser,
+    in FunctionAttributes attributes,
+) @safe {
+    const aggregate = openWithAttributes(parser, Node.Kind.aggregate, attributes);
+    const keyword = parser.token.keyword.aggregateAs!TypeKeyword;
+    const isOfObjects = startsClass(parser.token)
+        ? IsClassOrInterface.yes
+        : IsClassOrInterface.no;
+    if (!canBeOfAggregate(attributes, isOfObjects))
+        parser.missingAtToken("this attribute of a declaration of a type");
+    if (parser.outerAttributes.isOfClass)
+        parser.missingAtToken(
+            "a type in a block with an attribute of a member of a class",
+        );
     const keywordPosition = parser.token.start;
     parser.advance;
     const next = parser.peek;
-    if (!parser.token.isName
-            || (next != Token.Kind.braceOpen && next != Token.Kind.parenOpen))
+    const startsBases = isOfObjects && next == Token.Kind.colon;
+    if (!parser.token.isName || (next != Token.Kind.braceOpen
+            && next != Token.Kind.parenOpen && !startsBases))
         return missingInstead(
             parser,
             aggregate,
-            "a struct with no name or with no body",
+            "a type with no name or with no body",
         );
     const name = parser.plainName;
     if (next == Token.Kind.parenOpen) {
-        const form = keyword == TypeKeyword.union_
-            ? Template.Form.union_
-            : Template.Form.struct_;
-        return templateAfterName(parser, form, aggregate, name);
+        // The members of an instance get the attributes from the record.
+        const outer = parser.outerAttributes;
+        parser.outerAttributes = attributes.within(outer);
+        const form = keyword.aggregateAs!(Template.Form);
+        templateAfterName(parser, form, aggregate, name);
+        parser.outerAttributes = outer;
+        return;
     }
-    parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
+    if (isOfObjects)
+        bases(parser, keyword);
+    else
+        parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
     // The members can use the name.
-    setSlot(parser, aggregate, name);
-    members(parser, isStatic);
+    setSlot(parser, aggregate, name, TemplateName.Kind.numbered);
+    members(parser, isOfObjects, attributes);
     parser.close(aggregate);
 }
 
 
-// The declaration of the struct or the union that the instances of `template_`
-// are. The text is after the `{` of the template.
+// Whether this frontend has all of `attributes` for a declaration of a type.
+private bool canBeOfAggregate(
+    in FunctionAttributes attributes,
+    in IsClassOrInterface isClassOrInterface,
+) @safe @nogc nothrow pure {
+    import snakebite.ffi.argumentplan: Linkage;
+
+    // A linkage of a class can also change its layout.
+    const hasKnownLinkage =
+        !isClassOrInterface || attributes.linkage == Linkage.default_
+            || attributes.linkage == Linkage.d;
+    const FunctionAttributes known = {
+        safety: attributes.safety,
+        linkage: attributes.linkage,
+        isStatic: attributes.isStatic,
+        isFinal: isClassOrInterface && attributes.isFinal,
+        isAbstract: isClassOrInterface && attributes.isAbstract,
+    };
+    return hasKnownLinkage && attributes.withoutUserAttributes == known;
+}
+
+
+// The `bases` of the class or the interface that `keyword` declares, from the
+// `:` before them on, or from the `{` or the constraint when it has none.
+package void bases(ref Parser parser, in TypeKeyword keyword) @safe {
+    const bases = parser.open(Node.ofBases(keyword));
+    if (parser.accept(Token.Kind.colon))
+        do
+            parser.wholeType;
+        while (!parser.isInvalid && parser.accept(Token.Kind.comma));
+    parser.close(bases);
+}
+
+
+// The declaration of the type that the instances of `template_` are. The text
+// is after the `{` of the template, which has the bases of a class.
 package void aggregateOfTemplate(
     ref Parser parser,
     in Template template_,
 ) @safe {
     const position = parser.token.start;
-    const aggregate = parser.open(Node.Kind.aggregate);
+    const aggregate = openWithAttributes(parser, Node.Kind.aggregate);
     parser.add(Node.ofPlainName(template_.name), position);
-    const keyword = template_.form == Template.Form.union_
-        ? TypeKeyword.union_
-        : TypeKeyword.struct_;
-    parser.add(Node.ofTypeKeyword(keyword), position);
-    members(parser, IsStatic.no);
+    const keyword = template_.form.aggregateAs!TypeKeyword;
+    const isOfObjects = template_.isClassOrInterface
+        ? IsClassOrInterface.yes
+        : IsClassOrInterface.no;
+    if (isOfObjects)
+        parser.close(parser.open(Node.ofBases(keyword)));
+    else
+        parser.add(Node.ofTypeKeyword(keyword), position);
+    const FunctionAttributes attributes = {
+        isFinal: template_.attributes.isFinal,
+        isAbstract: template_.attributes.isAbstract,
+    };
+    members(parser, isOfObjects, attributes);
     setSlot(parser, aggregate, template_.name);
     parser.close(aggregate);
 }

@@ -14,7 +14,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.parser: Validity;
 import snakebite.frontends.syntax.representation:
     Children, Condition, Declaration, Extent, Node, StaticIfParts, Template,
-    TemplateParts;
+    TemplateParts, UserAttribute;
 
 
 // The position after each byte of the text of a module.
@@ -136,39 +136,31 @@ private NodeIndex takenBranch(in Scope scope_, in NodeIndex node) @safe {
 }
 
 
-// Whether D accepts the attributes that the source gives the `unittest` blocks
-// of the module.
+// Whether D accepts the attributes of the module that are in no template.
 private bool areAttributesValid(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
 ) {
-    import snakebite.frontends.rules.names: isActive;
+    import snakebite.frontends.rules.attributes: isValidAttribute;
 
-    foreach (attribute; scope_.sourceAttributes)
-        if (isActive(elaboration, scope_, attribute.condition)
-                && !isAttribute(elaboration, scope_, attribute.node))
+    foreach (attribute; scope_.userAttributes)
+        if (isRead(elaboration, scope_, attribute)
+                && !isValidAttribute(elaboration, scope_, attribute.node))
             return false;
     return true;
 }
 
 
-// Whether the expression at `node` can be an attribute: D wants its value at
-// compile time when it has one.
-private bool isAttribute(Lookup)(
+// Whether `attribute` is in the module, and in no template.
+private bool isRead(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in NodeIndex node,
+    in UserAttribute attribute,
 ) {
-    import snakebite.frontends.rules.checking: stopAtRuntime;
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.variables: ofVariable;
+    import snakebite.frontends.rules.names: isActive;
 
-    const meaning = meaningOf(elaboration, scope_, node);
-    if (meaning.isRuntime)
-        stopAtRuntime(scope_, node);
-    return meaning.isVariable
-        ? ofVariable(elaboration, scope_, meaning.variable, node).isValid
-        : meaning.isValid;
+    return !attribute.node.isNone && attribute.template_.isNone
+        && isActive(elaboration, scope_, attribute.condition);
 }
 
 
@@ -263,25 +255,38 @@ private bool areValid(Lookup)(
     const inOrder = elaboration.openBlock(elaboration.scopeOf(scope_.module_));
     const end = scope_.end;
     // `auto`: it goes to the end.
-    auto declarations = start.declarationsTo(end);
+    auto unchecked = Unchecked!(typeof(start.declarationsTo(end)))(
+        start.declarationsTo(end),
+        start.attributesTo(end),
+    );
     return areValid(
             elaboration,
             scope_,
             scope_.topLevelNodes(start, end),
-            declarations,
+            unchecked,
         )
-        && areValidBefore(elaboration, scope_, endOfText, declarations);
+        && areValidBefore(elaboration, scope_, endOfText, unchecked);
+}
+
+
+// The declarations of a part of a module, and the attributes of its source, that
+// are not checked yet.
+private struct Unchecked(Declarations) {
+    import snakebite.frontends.syntax.representation: Extent;
+
+    private Declarations _declarations;
+    private typeof(Extent.init.attributesTo(Extent.init)) _attributes;
 }
 
 
 // As above, for `nodes`, the ones of the module or of a branch of a `static
-// if`. `declarations` starts with the first declaration that is not checked,
-// and goes on up to the last mixin or `static if` of the nodes.
+// if`. `unchecked` starts with the first declaration that is not checked, and
+// goes on up to the last mixin or `static if` of the nodes.
 private bool areValid(Declarations, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     Children nodes,
-    ref Declarations declarations,
+    ref Unchecked!Declarations unchecked,
 ) {
     import snakebite.frontends.rules.analysisorder: AnalysisPlace;
 
@@ -291,10 +296,10 @@ private bool areValid(Declarations, Lookup)(
         const position = scope_.positionOf(node);
         const place = scope_.source.placeInFile(position);
         elaboration.analysisPlace = AnalysisPlace(scope_.module_, place);
-        if (!areValidBefore(elaboration, scope_, position, declarations))
+        if (!areValidBefore(elaboration, scope_, position, unchecked))
             return false;
         const isValid = scope_.node(node).kind == Node.Kind.staticIf
-            ? isValidStaticIf(elaboration, scope_, node, declarations)
+            ? isValidStaticIf(elaboration, scope_, node, unchecked)
             : isValidMixin(elaboration, scope_, node);
         if (!isValid)
             return false;
@@ -304,26 +309,58 @@ private bool areValid(Declarations, Lookup)(
 
 
 // Checks the declarations of the module that are before the byte `position`
-// and that `declarations` still has, and takes them out.
+// and that `unchecked` still has, and takes them out.
 private bool areValidBefore(Declarations, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in uint position,
-    ref Declarations declarations,
+    ref Unchecked!Declarations unchecked,
 ) {
     import snakebite.frontends.rules.analysisorder: AnalysisPlace;
     import snakebite.frontends.rules.names: isActive;
 
-    for (; !declarations.empty; declarations.popFront) {
-        const declaration = scope_.declaration(declarations.front);
+    for (; !unchecked._declarations.empty; unchecked._declarations.popFront) {
+        const declaration = scope_.declaration(unchecked._declarations.front);
         if (declaration.start >= position)
             break;
+        if (!unchecked._attributes.empty && !areAttributesKnown(
+                elaboration, scope_, declaration.start, unchecked))
+            return false;
         const place = scope_.source.placeInFile(declaration.start);
         elaboration.analysisPlace = AnalysisPlace(scope_.module_, place);
         // D checks a local one with the template or the function.
         if (!declaration.isLocal
                 && isActive(elaboration, scope_, declaration.condition)
                 && !isValid(elaboration, scope_, declaration))
+            return false;
+    }
+    return unchecked._attributes.empty
+        || areAttributesKnown(elaboration, scope_, position, unchecked);
+}
+
+
+// As above, for the names in the attributes that are in no template.
+private bool areAttributesKnown(Declarations, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in uint position,
+    ref Unchecked!Declarations unchecked,
+) {
+    import snakebite.frontends.rules.analysisorder: AnalysisPlace;
+    import snakebite.frontends.rules.attributes: isAttributeKnown;
+
+    for (; !unchecked._attributes.empty; unchecked._attributes.popFront) {
+        const attribute = scope_.attribute(unchecked._attributes.front);
+        if (!isRead(elaboration, scope_, attribute))
+            continue;
+        const start = scope_.positionOf(attribute.node);
+        if (start >= position)
+            break;
+        elaboration.analysisPlace = AnalysisPlace(
+            scope_.module_,
+            scope_.source.placeInFile(start),
+        );
+        if (!isAttributeKnown(elaboration, scope_, attribute.node))
             return false;
     }
     return true;
@@ -373,7 +410,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    ref Declarations declarations,
+    ref Unchecked!Declarations unchecked,
 ) {
     import snakebite.frontends.rules.compiletime: staticCondition;
     import std.algorithm.iteration: filter;
@@ -406,7 +443,7 @@ private bool isValidStaticIf(Declarations, Lookup)(
             elaboration,
             scope_,
             scope_.children(branch),
-            declarations,
+            unchecked,
         );
 }
 
@@ -573,6 +610,7 @@ private bool checkStart(Lookup)(
     in Scope scope_,
     in TemplateIndex template_,
 ) {
+    import snakebite.frontends.rules.attributes: checkAttributes;
     import snakebite.frontends.rules.functions: readNow;
     import snakebite.frontends.rules.meanings: Symbol;
     import snakebite.frontends.rules.requests: plainFunction;
@@ -587,6 +625,8 @@ private bool checkStart(Lookup)(
     );
     if (!meaning.isValid || !readNow(elaboration, meaning.function_))
         return false;
+    // Such as `@standalone`.
+    checkAttributes(elaboration, scope_, record);
     elaboration.addStart(
         scope_.module_,
         record.startRole.get,
@@ -787,22 +827,21 @@ private bool isValidNow(Lookup)(
         case alias_, enumConstant, importedName, templateMixin:
             return true;
         case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, floating_, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, functionLiteral, foreachForm,
-                    variableRecord, namedArgument, with_, missing, variable,
-                    uninitialized, compound, expression, if_, while_, do_, for_,
-                    switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                    label, foreach_, return_, comma, assign, conditional,
-                    andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
-                    cast_, call, addressOf, dereference, moduleScope, dot,
-                    instance, index, slice, arrayLiteral, qualified, pointer,
-                    functionType, parameterType, typeof_, vector, is_, traits,
-                    enumMember, successor, field, templateParameter,
-                    aliasAssign, staticIf, staticForeach, staticAssert, assert_,
-                    fullImport, message, lateName, mixedPart, expansion,
-                    scopeGuard, tryFinally, synchronized_, typeid_, fileName,
-                    lineNumber, new_:
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, functionLiteral, foreachForm,
+                variableRecord, namedArgument, with_, missing, variable,
+                uninitialized, compound, expression, if_, while_, do_, for_,
+                switch_, finalSwitch, case_, caseRange, default_, gotoCase,
+                label, foreach_, return_, comma, assign, conditional, andAnd,
+                orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
+                addressOf, dereference, moduleScope, dot, instance, index,
+                slice, arrayLiteral, qualified, pointer, functionType,
+                parameterType, typeof_, vector, is_, traits, enumMember, bases,
+                super_, new_, typeid_, successor, field, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                attribute, fullImport, message, lateName, mixedPart, expansion,
+                fileName, lineNumber, scopeGuard, tryFinally, synchronized_:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -881,17 +920,17 @@ imported!"snakebite.frontends.rules.meanings".FunctionIndex mainOf(Lookup)(
         );
     if (!symbol.isSymbol)
         return FunctionIndex.init;
-    // `int main()() {}` is a template and no entry point.
     const set = elaboration.symbolOf(symbol);
     const user = elaboration.scopeOf(set.module_);
     const template_ = user.template_(set.template_);
+    if (!template_.nextOverload.isNone)
+        user.notImplementedAt(
+            user.positionOf(template_.parameters),
+            "two declarations with the name `main`",
+        );
+    // `int main()() {}` is a template and no entry point.
     if (template_.form != Template.Form.function_)
         return FunctionIndex.init;
-    if (!template_.nextOverload.isNone)
-        user.notImplemented(
-            template_.calledWith,
-            "two functions with the name `main`",
-        );
     const meaning = plainFunction(
         elaboration,
         user,

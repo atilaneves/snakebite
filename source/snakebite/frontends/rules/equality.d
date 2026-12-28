@@ -12,7 +12,8 @@ import snakebite.frontends.rules.operators: isIdentity, Operands;
 import snakebite.frontends.rules.order: canAssign;
 import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 import snakebite.frontends.rules.types: factsOf;
-import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
+import snakebite.frontends.rules.typetable:
+    isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -98,7 +99,7 @@ private bool hasPointer(Lookup)(
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic, functionLiteral, function_, parameter, placeholder:
             return false;
-        case pointer, class_:
+        case pointer, delegate_, class_, interface_:
             return true;
         case dynamicArray, associativeArray: {
             const element = elaboration.nextOf(type);
@@ -155,8 +156,8 @@ private bool canCompare(Reading)(
         case associativeArray:
             return !isOrder && isNumber(elaboration.nextOf(left))
                 && isNumber(elaboration.keyOf(left));
-        case pointer, staticArray, enum_, struct_, union_, class_,
-                functionLiteral, function_, parameter, placeholder:
+        case pointer, staticArray, enum_, struct_, union_, class_, interface_,
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return false;
     }
 }
@@ -182,13 +183,6 @@ private Operands sameTypes(Reading)(
             && left.type.isAny(BasicType.null_))
         return Operands(Value.ofInitial(right.type), right);
 
-    if (isIdentity && leftKind == TypeTable.Kind.class_
-            && right.type.isAny(BasicType.null_))
-        return Operands(left, Value.ofInitial(left.type));
-    if (isIdentity && rightKind == TypeTable.Kind.class_
-            && left.type.isAny(BasicType.null_))
-        return Operands(Value.ofInitial(right.type), right);
-
     // An array can be compared with a slice.
     const isMixed = (leftKind == TypeTable.Kind.staticArray
             && rightKind == TypeTable.Kind.dynamicArray)
@@ -204,8 +198,7 @@ private Operands sameTypes(Reading)(
     if (isSame && isIdentity && leftKind == TypeTable.Kind.staticArray)
         return sliced(reading, node, operands);
     const isKnown = leftKind == TypeTable.Kind.dynamicArray
-        || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate
-        || (isIdentity && leftKind == TypeTable.Kind.class_);
+        || leftKind == TypeTable.Kind.staticArray || leftKind.isAggregate;
     if (!isSame || !isKnown)
         reading.notImplemented(node, "a comparison of these two types");
     return operands;
@@ -243,7 +236,7 @@ private size_t valuesEqual(Reading)(
     const type = operands.left.type;
     const isStruct = elaboration.kindOf(type).isAggregate;
     const isEmptyStruct = isStruct
-        && demandFields(*elaboration, type).numFields == 0;
+        && demandFields(*elaboration, type).isEmpty;
     const plan = EqualityPlan.ofValues(
         reading.factsOf(type).size,
         isEmptyStruct,
@@ -341,8 +334,8 @@ private bool isMemory(Lookup)(
             );
         case enum_:
             return isMemory(elaboration, elaboration.nextOf(inner));
-        case dynamicArray, staticArray, associativeArray, class_,
-                functionLiteral, function_, parameter, placeholder:
+        case dynamicArray, staticArray, associativeArray, class_, interface_,
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return false;
     }
 }
@@ -354,23 +347,36 @@ package bool needsParts(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.layouts: innermost;
-
     const aggregate = demandFields(elaboration, type);
     if (elaboration.kindOf(type) == TypeTable.Kind.union_
             && aggregate.numFields != 1)
         return false;
-    foreach (index; aggregate.indices) {
-        const field =
-            innermost(elaboration.types, elaboration.field(index).type);
-        const kind = elaboration.kindOf(field);
-        const isIn = kind == TypeTable.Kind.dynamicArray
-            || field.basicOfValues.isFloating
-            || (kind.isAggregate && needsParts(elaboration, field));
-        if (isIn)
+    foreach (index; aggregate.indices)
+        if (!isOneValue(elaboration, elaboration.field(index).type))
             return true;
-    }
     return false;
+}
+
+
+// Whether two values of the field type `type` are equal exactly when their
+// bytes are, as dmd sees it (`needOpEquals` in `clone.d`).
+private bool isOneValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
+        case basic:
+            return !type.basic.isFloating;
+        case pointer, functionLiteral, function_, delegate_, parameter,
+                placeholder:
+            return true;
+        case dynamicArray, associativeArray, class_, interface_:
+            return false;
+        case staticArray, enum_:
+            return isOneValue(elaboration, elaboration.nextOf(type));
+        case struct_, union_:
+            return !needsParts(elaboration, type);
+    }
 }
 
 
@@ -386,6 +392,31 @@ private size_t numbersEqual(Reading)(
     return fields.left.isFloating
         ? reading.placeOf(floatingComparison(reading, Operator.equal, fields))
         : valuesEqual(reading, fields, isTrivial);
+}
+
+
+// Compares two fields. The result is as for `valuesEqual`.
+private size_t fieldEqual(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Operands fields,
+) {
+    const isTrivial = true;
+    const kind = reading.elaboration.kindOf(fields.left.type);
+    final switch (kind) with (TypeTable.Kind) {
+        case basic, pointer, enum_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
+            return numbersEqual(reading, fields, isTrivial);
+        case dynamicArray, staticArray, struct_, union_:
+            return partsEqual(reading, node, fields, isTrivial);
+        case associativeArray:
+            reading.notImplemented(
+                node,
+                "a comparison of two associative arrays",
+            );
+        case class_, interface_:
+            reading.notImplemented(node, "a comparison of two objects");
+    }
 }
 
 
@@ -412,13 +443,7 @@ private size_t fieldsEqual(Reading)(
             );
         }
         const each = Operands(fieldAt(left), fieldAt(right));
-        const kind = elaboration.kindOf(field.type);
-        const hasParts = kind == TypeTable.Kind.dynamicArray
-            || kind == TypeTable.Kind.staticArray || kind.isAggregate;
-        const isTrivial = true;
-        const place = hasParts
-            ? partsEqual(reading, node, each, isTrivial)
-            : numbersEqual(reading, each, isTrivial);
+        const place = fieldEqual(reading, node, each);
         reading.copyValue(result, place, bool.sizeof);
         const isEqual = true;
         reading.addPending(end, reading.branch(!isEqual, result, bool.sizeof));

@@ -425,6 +425,9 @@ private ulong valueAt(Reading)(
 
     if (reading.isInvalid)
         return 0;
+    checkConverts(reading, node, switch_.type);
+    if (reading.isInvalid)
+        return 0;
     const value = convertedMeaningAt(
         *reading.elaboration,
         reading.source,
@@ -435,6 +438,35 @@ private ulong valueAt(Reading)(
         return reading.elaboration.valueOf(value).bits;
     reading.invalid;
     return 0;
+}
+
+
+// Refuses the program when the expression at `node`, the value of a case, does
+// not convert to `type` as it is written. dmd converts it before a run gives
+// the value, so a value that fits is not enough.
+private void checkConverts(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.expressions:
+        foldedOperand, implicitlyConverted;
+
+    // Nothing runs for these.
+    const kind = reading.node(node).kind;
+    const isPlain = kind == Node.Kind.integer || kind == Node.Kind.name
+        || kind == Node.Kind.string_ || kind == Node.Kind.boolean;
+    if (isPlain)
+        return;
+    // `auto`: the rules change it.
+    auto checking = checkingOf(*reading.elaboration, reading.source);
+    const value = foldedOperand(checking, node);
+    if (checking.isInvalid)
+        return;
+    implicitlyConverted(checking, value, type, node);
+    if (checking.isInvalid)
+        reading.invalid;
 }
 
 

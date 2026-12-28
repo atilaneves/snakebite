@@ -8,6 +8,7 @@ import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: Finding;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, TypedValue, VariableIndex;
+import snakebite.frontends.rules.reading: FixedSlice;
 import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
@@ -17,6 +18,7 @@ import snakebite.frontends.syntax.representation:
     BasicType, isNumberOrVoid, Node, Qualifiers, StaticVariableParts,
     VariableRecord;
 import snakebite.native.address: Address;
+import std.typecons: Nullable;
 
 
 // A variable that is not in the frame of a function: one of a module, or a
@@ -79,6 +81,10 @@ package Meaning declaredVariable(Lookup)(
     const type = typeOf(elaboration, scope_, parts, initial);
     if (type.isNull)
         return Meaning.invalid;
+    const record = scope_.variableAt(parts.record);
+    // dmd: "cannot use template to add field to aggregate".
+    if (record.isLikeField && type.get.qualifiers != Qualifiers.none)
+        return Meaning.invalid;
     if (elaboration.hasInout(type.get))
         scope_.notImplemented(node, "an `inout` variable of a module");
     // `auto`: it gets what follows from the declaration.
@@ -88,7 +94,7 @@ package Meaning declaredVariable(Lookup)(
         instance: scope_.instance,
         node: node,
         name: scope_.identifierAt(parts.name),
-        record: scope_.variableAt(parts.record),
+        record: record,
         state: initial == Meaning.unset
             ? DeclaredVariable.State.unread
             : DeclaredVariable.State.valid,
@@ -129,6 +135,8 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     const value = anyOperand(reading, parts.initializer);
     if (reading.isInvalid || value.type.isAny(BasicType.void_))
         return Nullable!Type.init;
+    if (value.type.isFixed)
+        checkNamedIsTyped(elaboration, scope_, parts.initializer);
     // Not `auto`, which is `const` here: `nullable` keeps a qualifier.
     Type type = elaboration.qualified(value.type, qualifiers.get);
     if (value.isConstant && (value.isNumber || value.isText)) {
@@ -211,6 +219,15 @@ private bool demandInitial(Lookup)(
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
     const isValid = readInitial(elaboration, index);
+    const own = elaboration.scopeOf(variable);
+    // dmd reads the value of a variable that is not fixed after all the
+    // declarations.
+    if (!isValid && !variable.isFixed && variable.instance.isNone
+            && own.isWaiting)
+        own.notImplemented(
+            variable.node,
+            "a variable whose value can use a later mixin or `static if`",
+        );
     elaboration.variableAt(index).state = isValid ? State.valid : State.invalid;
     return isValid;
 }
@@ -255,8 +272,8 @@ private bool isInParts(Lookup)(
             return kind == Node.Kind.arrayLiteral;
         case pointer:
             return kind == Node.Kind.string_ || kind == Node.Kind.addressOf;
-        case basic, enum_, associativeArray, class_, functionLiteral, function_,
-                parameter, placeholder:
+        case basic, enum_, associativeArray, class_, interface_,
+                functionLiteral, function_, delegate_, parameter, placeholder:
             return false;
     }
 }
@@ -341,12 +358,67 @@ package Meaning ofVariable(Lookup)(
     const variable = elaboration.variableAt(index);
     if (!variable.isFixed || variable.record.isExtern)
         return Meaning.invalid;
+    if (elaboration.isInAttribute)
+        checkIsTyped(elaboration, variable, scope_, node);
     if (!demandInitial(elaboration, index))
         return Meaning.invalid;
     const initial = elaboration.variableAt(index).initial;
     if (initial == Meaning.unset)
         scope_.notImplemented(node, "the value of this variable");
     return initial;
+}
+
+
+// Stops when dmd can read the type of `variable` at `node` before it gives the
+// variable the qualifiers that are before the type: `im` is an `int` in
+// `enum a = im; immutable int im = 1;`. After that it is an `immutable(int)`,
+// and an earlier use can ask for the variable first.
+package void checkIsTyped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.statements: qualifiersOfInferred;
+
+    const place = elaboration.analysisPlace;
+    if (place.module_ != variable.module_ || !variable.instance.isNone)
+        return;
+    const own = elaboration.scopeOf(variable);
+    const type = own.parts!StaticVariableParts(variable.node).type;
+    if (own.node(type).kind != Node.Kind.qualified
+            || !qualifiersOfInferred(own, type).isNull)
+        return;
+    const position = own.source.placeInFile(own.positionOf(variable.node));
+    if (position >= place.position)
+        scope_.notImplemented(
+            node,
+            "the type of a variable with a qualifier before its declaration",
+        );
+}
+
+
+// As above, for the variable that the expression at `node`, whose type a
+// declaration takes, names. Another expression needs no check.
+package void checkNamedIsTyped(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const part = unmixed(elaboration, scope_, node);
+    if (part.isNone || !isName(scope_.node(part).kind))
+        return;
+    const named = meaningOf(elaboration, scope_, part);
+    if (named.isVariable)
+        checkIsTyped(
+            elaboration,
+            elaboration.variableAt(named.variable),
+            scope_,
+            part,
+        );
 }
 
 
@@ -363,12 +435,14 @@ package Value variableValue(Reading)(
     const variable = elaboration.variableAt(index);
     const basic = variable.type.basicOfValues;
     // D reads a string for its text only where it needs a constant.
-    const isText = !Reading.hasCode && reading.function_.isNone
+    const isText = !Reading.hasCode && !reading.isOfBody
         && isOfCharacters(elaboration.types, variable.type);
     const isKnown = variable.isFixed && (basic.isNumberOrVoid || isText)
         && !variable.record.isExtern && hasInitializer(*elaboration, variable);
     if (!isKnown)
         return storedVariable(reading, index, node);
+    if (elaboration.isInAttribute)
+        checkIsTyped(*elaboration, variable, reading.source, node);
     if (!demandInitial(*elaboration, index))
         return reading.invalid;
     const initial = elaboration.variableAt(index).initial;
@@ -376,6 +450,12 @@ package Value variableValue(Reading)(
         return storedVariable(reading, index, node);
     // `auto`: it is the value of a variable.
     auto value = valueOfTyped(elaboration.valueOf(initial));
+    if (isText) {
+        // D does not know the elements of an array literal in a variable.
+        if (value.isText && elaboration.canBeLiteral(value.text))
+            return storedVariable(reading, index, node);
+        reading.fixedSlice = FixedSlice(node, Nullable!VariableIndex(index));
+    }
     value.addressable = Addressable.yes;
     return value;
 }
@@ -417,6 +497,8 @@ package Value storedVariable(Reading)(
 
     const variable = reading.elaboration.variableAt(index);
     noteUse(reading, variable);
+    if (variable.type.isFixed)
+        reading.fixedSlice = FixedSlice(node, Nullable!VariableIndex(index));
     const place = reading.reserveTemporary(TypeFacts.pointer);
     // `auto`: it gets the access.
     auto value =
@@ -439,6 +521,90 @@ package Value storedVariable(Reading)(
 }
 
 
+// The number of elements of `slice`, which the expression at `node` is, or null
+// when D does not take it for a constant. D does so for a string, and for the
+// array literal or the `null` of a `static immutable` variable
+// (`visitArrayLength` in `optimize.d` of dmd).
+package Nullable!size_t numElementsOf(Reading)(
+    ref Reading reading,
+    in FixedSlice slice,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.checking: valueOfTyped;
+    import std.range: walkLength;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (slice.isJoined)
+        reading.notImplemented(node, "the length of a `~` of such strings");
+    if (slice.variable.isNull)
+        return Nullable!size_t(slice.numElements);
+    const index = slice.variable.get;
+    const variable = elaboration.variableAt(index);
+    if (variable.record.isExtern || !hasInitializer(*elaboration, variable))
+        return Nullable!size_t.init;
+    const scope_ = elaboration.scopeOf(variable);
+    const initializer =
+        scope_.parts!StaticVariableParts(variable.node).initializer;
+    const takesLiteral = !slice.isCast && variable.record.isStatic
+        && (variable.type.qualifiers & Qualifiers.immutable_);
+    const isLiteral = scope_.node(initializer).kind == Node.Kind.arrayLiteral;
+    if (isLiteral && !takesLiteral)
+        return Nullable!size_t.init;
+    if (!demandInitial(*elaboration, index)) {
+        reading.invalid;
+        return Nullable!size_t.init;
+    }
+    const initial = elaboration.variableAt(index).initial;
+    if (initial == Meaning.unset)
+        return takesLiteral
+            ? Nullable!size_t(scope_.children(initializer).walkLength)
+            : Nullable!size_t.init;
+    const value = valueOfTyped(elaboration.valueOf(initial));
+    if (slice.isCast && value.isConstant && !value.isText)
+        reading.notImplemented(node, "the length of a cast of `null`");
+    if (!takesLiteral && !isString(*elaboration, value))
+        return Nullable!size_t.init;
+    if (value.isText)
+        return Nullable!size_t(reading.lengthOfText(value));
+    if (!value.isConstant)
+        reading.notImplemented(node, "the length of this variable");
+    // The one constant that is a slice and no string is `null`.
+    return Nullable!size_t(0);
+}
+
+
+// Whether `value` is a constant string.
+private bool isString(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Value value,
+) {
+    import snakebite.frontends.rules.strings: isCharacter;
+
+    return value.isText && elaboration.nextOf(value.type).isCharacter;
+}
+
+
+// The length, when D takes it for a constant, of a variable of a function that
+// is not `static`, that cannot change, and that gets `value`.
+package Nullable!(imported!"snakebite.frontends.rules.ranges".Range) lengthOfLocal(Reading)(
+    ref Reading reading,
+    in Value value,
+) {
+    import snakebite.frontends.rules.ranges: Range;
+    import std.typecons: nullable;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const isSlice =
+        elaboration.kindOf(value.type) == TypeTable.Kind.dynamicArray;
+    return isSlice && isString(*elaboration, value)
+        ? Range.ofConstant(reading.lengthOfText(value), BasicType.ulong_)
+            .nullable
+        : Nullable!Range.init;
+}
+
+
 // Records what the use of `variable` says of the function: see `checkPurity`
 // of dmd.
 private void noteUse(Reading)(
@@ -453,15 +619,15 @@ private void noteUse(Reading)(
     const type = variable.type;
     if (type.qualifiers & Qualifiers.immutable_)
         return;
-    if (variable.record.isGshared)
-        reading.findings.safe = Finding.broken;
     if (variable.isFixed) {
         const fixed = elaboration.qualified(type, Qualifiers.immutable_);
         if (conversionOf(*elaboration, type, fixed) != Match.none)
             return;
     }
+    if (variable.record.isGshared)
+        reading.findings.safe = Finding.broken;
     const isEmpty = elaboration.kindOf(type).isAggregate
-        && demandFields(*elaboration, type).numFields == 0;
+        && demandFields(*elaboration, type).isEmpty;
     if (!isEmpty)
         reading.findings.pure_ = Finding.broken;
 }
@@ -619,8 +785,8 @@ private bool writeValue(Lookup)(
             if (scope_.node(node).kind == Node.Kind.addressOf)
                 return writeAddress(elaboration, scope_, node, type, bytes);
             break;
-        case basic, enum_, associativeArray, class_, functionLiteral, function_,
-                parameter, placeholder:
+        case basic, enum_, associativeArray, class_, interface_,
+                functionLiteral, function_, delegate_, parameter, placeholder:
             break;
     }
     const meaning = valueAt(elaboration, scope_, node, type);
@@ -859,7 +1025,7 @@ private bool writeStruct(Lookup)(
     if (isUnion && numArguments > 1)
         scope_.notImplemented(node, "a union with a value for two fields");
     // `auto`: the arguments take the first ones.
-    auto fields = aggregate.indices;
+    auto fields = aggregate.declared;
     foreach (argument; arguments) {
         if (scope_.node(argument).kind == Node.Kind.namedArgument)
             scope_.notImplemented(argument, "a named value of a variable");

@@ -29,8 +29,8 @@ import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
-    Addressable, Assignment, Conversions, doubted, EnumTarget, Owner, Truth,
-    truthOf, Value;
+    Addressable, Assignment, assignmentOfBoth, assignmentWithDropped,
+    Conversions, doubted, EnumTarget, isSeen, Owner, Truth, truthOf, Value;
 import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -67,7 +67,7 @@ package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
 package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = reading.firstChild(node);
     const value = conditionAt(reading, operand);
-    checkCondition(reading, value);
+    checkCondition(reading, value, operand);
     if (reading.isInvalid)
         return Value.init;
     if (value.isConstant)
@@ -86,6 +86,9 @@ package enum ConditionOf {
     other,
     // It is the operand of a `!`, whose result is the condition.
     negation,
+    // It is the right operand of a `&&` or a `||`. dmd looks for an assignment
+    // in it at once, and again when the `&&` is the condition of a loop.
+    right,
 }
 
 
@@ -106,13 +109,24 @@ package void checkWritten(Reading)(ref Reading reading, in NodeIndex node) {
 package void checkCondition(Reading)(
     ref Reading reading,
     auto ref in Value value,
+    in NodeIndex node,
     in ConditionOf place = ConditionOf.other,
 ) {
+    const isOfLoop = place == ConditionOf.loop;
     final switch (value.assignment) with (Assignment) {
         case none:
             break;
         case inDroppedArm:
-            if (place != ConditionOf.loop)
+            if (!isOfLoop)
+                reading.invalid;
+            break;
+        case belowCast, belowCastAndDropped:
+            if (isOfLoop || place == ConditionOf.right)
+                reading.notImplemented(
+                    node,
+                    "a cast of an assignment as a condition here",
+                );
+            if (value.assignment.isSeen)
                 reading.invalid;
             break;
         case itself:
@@ -168,7 +182,7 @@ package Condition branchOn(Reading)(
                 FullExpressionEnd.Position.condition,
                 node,
             );
-    checkCondition(reading, value, place);
+    checkCondition(reading, value, node, place);
     if (reading.isInvalid)
         return Condition.init;
     const condition = Condition.of(value);
@@ -333,7 +347,7 @@ private Condition branchOnLogical(Reading)(
 private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
     Value truthAt(in NodeIndex operandNode) {
         const value = conditionAt(reading, operandNode);
-        checkCondition(reading, value);
+        checkCondition(reading, value, operandNode);
         return castTo(reading, value, BasicType.bool_);
     }
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -417,6 +431,7 @@ private Condition branchOnRight(Reading)(
             rightNode,
             jumpWhen,
             isRead ? jumps : unused,
+            ConditionOf.right,
         );
         if (isRead)
             right = read;
@@ -625,7 +640,7 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
                 FullExpressionEnd.Position.logicalOperand,
                 rightNode,
             );
-        checkCondition(reading, value);
+        checkCondition(reading, value, rightNode, ConditionOf.right);
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
         result.type = Type(BasicType.bool_);
@@ -734,6 +749,7 @@ private Value valueOfArms(Reading)(
     ref imported!"snakebite.frontends.rules.lifetimes".Arms arms,
 ) {
     import snakebite.frontends.rules.constructors: joinPaths;
+    import snakebite.frontends.rules.downcasts: IsDowncast;
     import snakebite.frontends.rules.lifetimes: hasLifetime;
     import snakebite.frontends.rules.lvalues: canBeLvalue;
     import snakebite.frontends.rules.returns: IsConstructed, placeForNew;
@@ -801,6 +817,7 @@ private Value valueOfArms(Reading)(
         return Value.init;
     }
 
+    stopAtAssignmentOfTwoTypes(reading, first, second, node);
     if (first.type != second.type && Operands(first, second).areFloating) {
         const common = commonType(first.basic, second.basic);
         const both = storedArms(
@@ -814,6 +831,7 @@ private Value valueOfArms(Reading)(
         // `auto`: it gets what the rules know of the arms.
         auto value = Value.ofPlace(both, common);
         value.rounded = roundedArms(reading, first, second, common, node);
+        value.assignment = assignmentOf(first, second, common);
         value.hasExcess = hasExcessAs(first, common)
             || hasExcessAs(second, common);
         value.computed = computedIn(common);
@@ -835,6 +853,10 @@ private Value valueOfArms(Reading)(
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
         value.addressable = addressableOfBoth(first, second);
+        const isDowncast = first.isDowncast != IsDowncast.no
+            || second.isDowncast != IsDowncast.no;
+        value.isDowncast = isDowncast ? IsDowncast.inArm : IsDowncast.no;
+        value.assignment = first.assignment.assignmentOfBoth(second.assignment);
         value.rounded =
             roundedArms(reading, first, second, first.basic, node);
         value.hasExcess = first.hasExcess || second.hasExcess;
@@ -1017,9 +1039,8 @@ package Assignment assignmentOf(
     in ref Value second,
     in BasicType type,
 ) @safe @nogc nothrow pure {
-    import std.algorithm.comparison: max;
-
-    return max(assignmentOfArm(first, type), assignmentOfArm(second, type));
+    return assignmentOfArm(first, type)
+        .assignmentOfBoth(assignmentOfArm(second, type));
 }
 
 
@@ -1029,11 +1050,8 @@ package Assignment assignmentOfChosen(
     in ref Value other,
     in BasicType type,
 ) @safe @nogc nothrow pure {
-    const result = assignmentOfArm(chosen, type);
-    return result == Assignment.none
-            && assignmentOfArm(other, type) != Assignment.none
-        ? Assignment.inDroppedArm
-        : result;
+    return assignmentOfArm(chosen, type)
+        .assignmentWithDropped(assignmentOfArm(other, type));
 }
 
 
@@ -1042,6 +1060,30 @@ private Assignment assignmentOfArm(in ref Value arm, in BasicType type)
     @safe @nogc nothrow pure
 {
     return arm.basic == type ? arm.assignment : Assignment.none;
+}
+
+
+// Stops at a `?:` whose arms have two types when one is an assignment and D
+// possibly casts it, so that D does not see the assignment. That is the case
+// for an arm with qualifiers or of an enum, and for one beside such an arm.
+package void stopAtAssignmentOfTwoTypes(Reading)(
+    ref Reading reading,
+    in ref Value first,
+    in ref Value second,
+    in NodeIndex node,
+) {
+    if (first.type == second.type)
+        return;
+    const isPlain = first.basic != second.basic
+        && first.type == Type(first.basic)
+        && second.type == Type(second.basic);
+    const isAssignment = first.assignment != Assignment.none
+        || second.assignment != Assignment.none;
+    if (isAssignment && !isPlain)
+        reading.notImplemented(
+            node,
+            "a `?:` with an assignment and arms of two types",
+        );
 }
 
 
@@ -1073,18 +1115,25 @@ private Value chosenArm(Reading)(
     reading.settle(chosen);
     const lastOfChosen = reading.lastRead;
     const setInChosen = reading.fieldsSet;
+    // `auto`: the expression can be the same slice.
+    auto slice = reading.fixedSlice;
     reading.fieldsSet = beforeArms;
     Value other;
     const isOtherRefused = reading.readDropped({
         other = expression(reading, takesFirst ? parts.second : parts.first);
     });
     joinPaths(reading, setInChosen);
+    if (slice.node == chosenNode) {
+        slice.node = node;
+        reading.fixedSlice = slice;
+    }
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     if (reading.hasTemporaries)
         noteChosen(reading, node, chosen, chosenNode, other, lastOfChosen);
     else if (Reading.hasCode && canBeLvalue(reading, chosen, chosenNode))
         reading.lastRead.unknownChoice = node;
+    stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
     const isUnified =
         chosen.type != other.type && Operands(chosen, other).areFloating;
     if (isUnified && isOtherRefused)
@@ -1092,18 +1141,37 @@ private Value chosenArm(Reading)(
             parts.first,
             "a dropped arm that dmd can refuse when it converts it",
         );
-    if (isUnified)
-        return castTo(reading, chosen, commonType(chosen.basic, other.basic));
+    if (isUnified) {
+        const common = commonType(chosen.basic, other.basic);
+        // The folded expression has the type of the arm, as in `enumOfChosen`.
+        if (!chosen.type.isBasic && chosen.basic == common)
+            reading.notImplemented(
+                parts.first,
+                "a `?:` of an enum with values that are no integers",
+            );
+        // A `const double` becomes a `double` and keeps its assignment status.
+        auto value = castTo(reading, chosen, common).reinterpreted(Type(common));
+        value.assignment = assignmentOfChosen(chosen, other, common);
+        return value;
+    }
     if (!chosen.isInteger || !other.isInteger) {
         if (hasLifetime(reading, chosen.type)
                 || hasLifetime(reading, other.type))
             reading.notImplemented(parts.first, conditionalOfLives);
+        // dmd still knows the value of the arm after the conversion.
+        if (chosen.isConstant && chosen.type != other.type)
+            reading.notImplemented(
+                chosenNode,
+                "a constant arm of a `?:` with arms of two types",
+            );
         const arm = chosen.reinterpreted(chosen.type);
         // `auto`: it gets what the rules know of the address.
         auto value = takesFirst
             ? asChoice(reading, arm, chosen, other, parts.first)
             : asChoice(reading, arm, other, chosen, parts.first);
         value.addressable = chosen.addressable.doubted;
+        value.assignment =
+            chosen.assignment.assignmentWithDropped(other.assignment);
         return value;
     }
     const type = commonTypeOfNumbers(chosen.type, other.type);
@@ -1184,7 +1252,7 @@ private EnumTarget enumOfArm(
 
 // Whether dmd leaves the arm `arm` of a `?:` of the type `type` as it is, when
 // `other` is the other arm. It promotes no arm when both have one basic type.
-private bool isArmKept(in ref Value arm, in ref Value other, in BasicType type)
+package bool isArmKept(in ref Value arm, in ref Value other, in BasicType type)
     @safe @nogc nothrow pure
 {
     if (arm.basic != type)
@@ -1234,7 +1302,9 @@ private Value choiceOfTwoTypes(Reading)(
     in Value second,
     in NodeIndex node,
 ) {
-    if (Reading.hasCode)
+    const isAssignment = first.assignment != Assignment.none
+        || second.assignment != Assignment.none;
+    if (Reading.hasCode || isAssignment)
         reading.notImplemented(
             node,
             "a `?:` with arms of two types that are not integers",

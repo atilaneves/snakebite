@@ -5,12 +5,14 @@ private:
 
 
 import snakebite.backends.bytecode.writer: CodeWriter;
+import snakebite.frontends.rules.downcasts: Downcast;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.jumps: Visible;
 import snakebite.frontends.rules.lifetimes: Arm, Live;
 import snakebite.frontends.rules.lvalues: LastRead;
-import snakebite.frontends.rules.meanings: FunctionIndex, LocalIndex;
+import snakebite.frontends.rules.meanings:
+    FunctionIndex, LocalIndex, VariableIndex;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.returns: Returns;
 import snakebite.frontends.rules.typetable: Type;
@@ -24,6 +26,39 @@ import snakebite.backends.bytecode.vm: AddressOf;
 import snakebite.native.address: Address;
 import snakebite.native.value: TypeFacts;
 import std.typecons: Nullable;
+
+
+// The expression at `node` names a slice that cannot change, and D can take its
+// length for a constant.
+package struct FixedSlice {
+    package NodeIndex node;
+    // Null for a variable of a function that is not `static`.
+    package Nullable!VariableIndex variable;
+    // The number of elements of such a variable of a function.
+    package uint numElements;
+    // Whether a cast gives its elements another type.
+    package bool isCast;
+    // Whether it is a `~` of strings that cannot change.
+    package bool isJoined;
+
+    // The expression at `to` has the slice of the one at `from` for its value.
+    pragma(inline, true)
+    package void follow(in NodeIndex from, in NodeIndex to)
+        @safe @nogc nothrow pure
+    {
+        if (node == from)
+            node = to;
+    }
+
+    package static FixedSlice ofJoined(in NodeIndex node)
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it gets what it is.
+        auto result = FixedSlice(node);
+        result.isJoined = true;
+        return result;
+    }
+}
 
 
 // A use `S(a, b).f` of a field of a literal. dmd takes the field for its value
@@ -52,6 +87,10 @@ package struct FieldsSet {
     private bool _hasHalt;
     // The code before the place has a label, a `case` or a `default`.
     private bool _hasLabel;
+    // Whether each branch of the code before the place has such an `assert`. In
+    // a loop or a `switch`, one that possibly never runs counts too. dmd has
+    // this apart from the state of the fields (`callSuper` and `fieldinit`).
+    private bool _isHalted;
 
     package bool has(in uint field) const @safe @nogc nothrow pure
     in (field < maxNumFields)
@@ -76,6 +115,11 @@ package struct FieldsSet {
 
     package void addHalt() @safe @nogc nothrow pure {
         _hasHalt = true;
+        _isHalted = true;
+    }
+
+    package bool isHalted() const @safe @nogc nothrow pure {
+        return _isHalted;
     }
 
     package void addLabel() @safe @nogc nothrow pure {
@@ -110,9 +154,18 @@ package struct FieldsSet {
         return result;
     }
 
-    // What the code after two paths, this one and `other`, has: dmd takes the
-    // path that gets there (`mergeFieldInit`).
+    // What the code after two paths, this one and `other`, has.
     package FieldsSet joined(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it gets what `mergeCallSuper` of dmd gives.
+        auto result = pathAfter(other);
+        result._isHalted = _isHalted && other._isHalted;
+        return result;
+    }
+
+    // dmd takes the path that gets to the code after both (`mergeFieldInit`).
+    private FieldsSet pathAfter(in FieldsSet other) const
         @safe @nogc nothrow pure
     {
         if (this == other)
@@ -267,10 +320,17 @@ package struct Reading(Lookup, Writer) {
     // The function whose body this reads, or none for an expression or a
     // function literal.
     package FunctionIndex function_;
-    // The body of that function, or none.
+    // Whether this reads the body of a function literal.
+    package bool isInLiteral;
+    // The body of that function once its preconditions are read, or none.
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
     package bool isOfConstructor;
+    // Whether the constructor has a call of another one: `this(a)` or
+    // `super(a)`.
+    package bool callsConstructor;
+    // Whether the code before the position has a `return`, on any path.
+    package bool hasReturn;
     // The first of the locals that belong to the function or to the function
     // literal. Those before it belong to the functions around it.
     package LocalIndex firstOwn;
@@ -314,6 +374,8 @@ package struct Reading(Lookup, Writer) {
     private Nullable!uint _firstUnreached;
     // The value of `$`, or one with no use when the expression is in no index.
     package Value dollar;
+    // The casts to a derived class that the code has.
+    package Downcast[] downcasts;
     // The first parameter or variable of the function in `Elaboration.lives`.
     package uint firstLive;
     // The first one there that ends with the full expression.
@@ -336,8 +398,10 @@ package struct Reading(Lookup, Writer) {
     package Value placeOfChoice;
     // The last field of a struct literal that the rules read.
     package FieldOfLiteral fieldOfLiteral;
-    // The last `a.b` that is the operand of `&`.
-    package NodeIndex addressedMember;
+    // The last name of a variable whose length D takes for a constant.
+    package FixedSlice fixedSlice;
+    // The last operand of `&`.
+    package NodeIndex addressed;
     // The last `?:` whose constant arms lose something when code stores them.
     package NodeIndex roundedChoice;
     // The last operator or cast on floating point values, which can have a
@@ -721,8 +785,8 @@ package struct Reading(Lookup, Writer) {
         visible.isLastOutside = true;
     }
 
-    // Takes back what the function has of loops and labels.
-    package void endFunction() {
+    // A body and its preconditions have separate loops and labels.
+    package void endControlFlow() {
         _elaboration.targets.truncate(firstTarget);
         _elaboration.labels.truncate(firstLabel);
         _elaboration.gotos.truncate(firstGoto);
@@ -737,15 +801,21 @@ package struct Reading(Lookup, Writer) {
         return local.value >= firstOwn.value;
     }
 
+    // Whether this reads the body of a function or of a function literal, and
+    // not an expression that the program needs to compile.
+    package bool isOfBody() const @safe @nogc nothrow pure {
+        return isInLiteral || !function_.isNone;
+    }
+
+    package bool isOfPrecondition() const @safe @nogc nothrow pure {
+        return !function_.isNone && body_.isNone;
+    }
+
     // Whether the source says that the function is `@safe`.
-    package bool isWrittenSafe() {
+    package bool isWrittenSafe() const @safe @nogc nothrow pure {
         import snakebite.frontends.syntax.representation: Safety;
 
-        if (function_.isNone)
-            return false;
-        const instance = elaboration.functionAt(function_).instance;
-        return elaboration.templateOf(instance).attributes.safety
-            == Safety.safe;
+        return isOfBody && promises.safety == Safety.safe;
     }
 
     // Whether the rules found an error. Nothing uses the code that they wrote,
@@ -949,10 +1019,28 @@ package struct Reading(Lookup, Writer) {
     // independent code that dmd makes for a program. A `__gshared` variable
     // needs none.
     package bool runsOnceSince(in Mark mark) const @safe @nogc nothrow pure {
+        return assignsOrCallsSince(mark)
+            || _numThreadAddresses != mark._numThreadAddresses;
+    }
+
+    // Whether the code since `mark` has an assignment or a call, also one that
+    // the source does not show. dmd writes no code for an unused expression
+    // that has none.
+    package bool assignsOrCallsSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
         return _numEffects != mark._numEffects
             || _numPureCalls != mark._numPureCalls
-            || _numHidden != mark._numHidden
-            || _numThreadAddresses != mark._numThreadAddresses;
+            || _numHidden != mark._numHidden;
+    }
+
+    // As above, but false where dmd can know that the call has no effect or
+    // where the call is the one of `__tls_get_addr`.
+    package bool certainlyRunsOnceSince(in Mark mark) const
+        @safe @nogc nothrow pure
+    {
+        return runsOnceSince(mark) && _numPureCalls == mark._numPureCalls
+            && _numThreadAddresses == mark._numThreadAddresses;
     }
 
     package bool hasEffectSince(in Mark mark) const @safe {
@@ -1307,7 +1395,7 @@ package struct Reading(Lookup, Writer) {
             && !hasLifetime(this, target.type);
         if (!canBeObject)
             return;
-        const slot = CodeWriter.slotWithAddressOf(target.place);
+        const slot = slotWithAddressOf(target.place);
         if (!slot.isNull)
             writer.guardAddress(Guard.Kind.whole, slot.get);
     }
@@ -1342,7 +1430,7 @@ package struct Reading(Lookup, Writer) {
         const part = value.path.isField
             ? AddressOf.field
             : value.path.isInStruct ? AddressOf.partOfStruct : AddressOf.place;
-        if (CodeWriter.slotWithAddressOf(value.place).isNull)
+        if (slotWithAddressOf(value.place).isNull)
             return part;
         if (value.path.isVariable)
             return AddressOf.reference;
@@ -1353,12 +1441,25 @@ package struct Reading(Lookup, Writer) {
 
     // The frame slot that holds the address of what is at `place`.
     package size_t addressOf(in size_t place) {
-        const slot = CodeWriter.slotWithAddressOf(place);
+        const slot = slotWithAddressOf(place);
         if (!slot.isNull)
             return slot.get;
         const address = writer.reserveTemporary(TypeFacts.pointer);
         writer.loadAddress(address, place);
         return address;
+    }
+
+    // The frame slot that holds the address of `place` already, or null. The
+    // address of the variables of a function around this one is not the one of
+    // its first variable, when a closure has them.
+    private auto slotWithAddressOf(in size_t place) {
+        import snakebite.frontends.rules.closures: isOuterContext;
+
+        // `auto`: it can lose the slot.
+        auto slot = CodeWriter.slotWithAddressOf(place);
+        if (!slot.isNull && isOuterContext(*elaboration, function_, slot.get))
+            slot.nullify;
+        return slot;
     }
 
     // The value that the last instruction makes, which has no destination yet.
@@ -1486,6 +1587,8 @@ package struct Reading(Lookup, Writer) {
     }
 
     private void storeText(in Value value, in size_t place) {
+        import snakebite.frontends.rules.images: addressInData;
+        import snakebite.frontends.rules.strings: isCharacter;
         import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
         static if (hasCode) {
@@ -1493,10 +1596,21 @@ package struct Reading(Lookup, Writer) {
                 CodeWriter.placeAfter(place, arrayLengthOffset),
                 lengthOfText(value),
             );
-            writer.loadFixedAddress(
-                CodeWriter.placeAfter(place, arrayPointerOffset),
-                elaboration.addressOfText(value.text),
-            );
+            const pointer = CodeWriter.placeAfter(place, arrayPointerOffset);
+            const slice = elaboration.valuesOf(value.type);
+            const element = elaboration.nextOf(slice);
+            // The code of an expression at compile time runs one time, so such
+            // an array can have its elements in one place.
+            if (function_.isNone && !element.isCharacter)
+                writer.loadWord(
+                    pointer,
+                    addressInData(*elaboration, source, value.text, element),
+                );
+            else
+                writer.loadFixedAddress(
+                    pointer,
+                    elaboration.addressOfText(value.text),
+                );
         }
     }
 

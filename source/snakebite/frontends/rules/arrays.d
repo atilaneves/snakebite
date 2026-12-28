@@ -441,7 +441,10 @@ private void copyElements(Reading)(
 ) {
     import snakebite.frontends.rules.strings: canBePartOfLiteral, isCharacter;
 
-    if (!target.canHaveLengthOf(source)) {
+    // dmd knows the length of an array literal, but not that of `null`.
+    const isNull = source.isConstant && !source.isText
+        && reading.node(sourceNode).kind != Node.Kind.arrayLiteral;
+    if (!isNull && !target.canHaveLengthOf(source)) {
         const element = reading.elaboration.nextOf(source.type);
         // dmd gives such a slice its length only when the program runs.
         if (element.isCharacter && canBePartOfLiteral(reading, sourceNode))

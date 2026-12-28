@@ -150,7 +150,7 @@ private void versionDefinition(ref Parser parser, in bool isDebug) @safe {
             return;
         case afterUse:
             return parser.fail;
-        case afterUseInStaticIf:
+        case afterUseReadLater:
             parser.missing("a definition of a `version` after its use");
     }
 }

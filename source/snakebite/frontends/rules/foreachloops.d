@@ -14,6 +14,7 @@ import snakebite.frontends.rules.jumps:
     endBlock, endTarget, resolveContinues, startTarget, Target;
 import snakebite.frontends.rules.lifetimes:
     begin, beginExpression, construct, endExpression, StoredValue;
+import snakebite.frontends.rules.meanings: Meaning;
 import snakebite.frontends.rules.operators: Operands, writeArithmetic;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.statements:
@@ -209,7 +210,7 @@ private Flow overNumbers(Reading)(
             declareLocal(reading, parts.variable, Local(
                 type,
                 counter.value.place,
-                /*isRef*/ false,
+                Local.Reference.none,
                 /*isTemporary*/ true,
             ));
         else if (isRef)
@@ -374,7 +375,7 @@ private void declareNumber(Reading)(
     const place = reading.reserveVariable(reading.factsOf(type));
     reading.store(value, place);
     // `auto`: it gets its range.
-    auto local = Local(type, place, /*isRef*/ false, isTemporary);
+    auto local = Local(type, place, Local.Reference.none, isTemporary);
     // dmd uses the range only of a variable that cannot change.
     if (type.qualifiers & fixed)
         local.range = range;
@@ -390,7 +391,8 @@ private void declareAt(Reading)(
     in size_t place,
     in bool isRef = false,
 ) {
-    declareLocal(reading, node, Local(type, place, isRef));
+    const reference = isRef ? Local.Reference.ref_ : Local.Reference.none;
+    declareLocal(reading, node, Local(type, place, reference));
 }
 
 
@@ -545,10 +547,8 @@ private void declareElement(Reading)(
     in Value slice,
     in Value index,
 ) {
-    import snakebite.frontends.rules.arrays: hasStructs;
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
-    import snakebite.frontends.rules.expressions: castTo, implicitlyConverted;
+    import snakebite.frontends.rules.expressions: castTo;
     import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.types: isCharacter;
     import snakebite.native.value: TypeFacts;
@@ -609,6 +609,24 @@ private void declareElement(Reading)(
     // `auto`: it gets what it refers to.
     auto own = Value.ofStorage(CodeWriter.placeBehind(address), element);
     own.points = slice.points;
+    declareCopy(reading, node, own, type);
+}
+
+
+// Declares the variable at `node`, of the type `type`, with a copy of `own` as
+// its value.
+private void declareCopy(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value own,
+    in Type type,
+) {
+    import snakebite.frontends.rules.arrays: hasStructs;
+    import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
+    import snakebite.frontends.rules.expressions: implicitlyConverted;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
     const value = implicitlyConverted(reading, own, type, node);
     if (reading.isInvalid)
         return;
@@ -622,6 +640,69 @@ private void declareElement(Reading)(
     endExpression(reading, reading.firstTemporary, node);
     begin(reading, StoredValue(type, place, node));
     declareAt(reading, node, type, place);
+}
+
+
+// Declares the variable at `node` of a loop over a sequence for `item`, an item
+// of the sequence. The name of the variable means the item before that: it is
+// another name for something that has no value and for a constant.
+package void declareItem(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning item,
+) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.entities: itemValue;
+    import snakebite.frontends.rules.functions: checkInout, checkType;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const typeNode = reading.parts!ParameterParts(node).type;
+    const isRef = reading.node(node).passedAs.isRef;
+    if (!item.isLocal && !item.isVariable) {
+        if (item.isField || item.isRuntime)
+            reading.notImplemented(node, "a loop over such a sequence");
+        // D has no reference to what has no place.
+        if (isRef)
+            reading.invalid;
+        else if (!reading.isAbsent(typeNode))
+            reading.notImplemented(
+                node,
+                "a type for a constant or a name in a sequence",
+            );
+        return;
+    }
+    const qualifiers = qualifiersOfInferred(reading.source, typeNode);
+    if (isRef) {
+        if (qualifiers.isNull || qualifiers.get != Qualifiers.none)
+            reading.notImplemented(node, "a `ref` to an item with a type");
+        if (!item.isLocal)
+            reading.notImplemented(node, "a `ref` to a variable of a module");
+        // `auto`: it is a second variable at the same place.
+        auto local = elaboration.locals[item.local];
+        local.isTemporary = false;
+        declareLocal(reading, node, local);
+        return;
+    }
+    beginExpression(reading);
+    const own = itemValue(reading, item, node);
+    if (!own.isUsable)
+        reading.invalid;
+    if (reading.isInvalid)
+        return;
+    const type = qualifiers.isNull
+        ? typeAt(*elaboration, reading.source, typeNode)
+        : elaboration.qualified(own.type, qualifiers.get).nullable;
+    if (type.isNull) {
+        reading.invalid;
+        return;
+    }
+    checkType(*elaboration, reading.source, node, type.get);
+    checkInout(reading, type.get, node);
+    if (reading.isInvalid)
+        return;
+    declareCopy(reading, node, own, type.get);
+    reading.addVariable(/*canCaseSkip*/ false);
 }
 
 

@@ -3,7 +3,8 @@ module ut.ffi.symbol;
 
 import ut;
 import snakebite.ffi: Resolver;
-import snakebite.image.preparation: ProjectImageCache, defaultCompiler;
+import snakebite.image.preparation: ImageSource, ProjectImageCache,
+    SourceFiles, defaultCompiler, generatorKey;
 import snakebite.image.dependency: DependencyImage, loadImage, TestHooks;
 import core.thread: Thread;
 import snakebite.backends: backendIdentity;
@@ -15,14 +16,32 @@ import snakebite.frontend.compiler: parseSnippet;
 import snakebite.frontend.dmd.functions: findFunction;
 import snakebite.project.imagesource: imageInputs, imageDeclarations;
 import ut.backends;
-import std.file: setTimes, timeLastModified;
+import std.file: setTimes, timeLastModified, write;
 import std.path: buildPath;
 
 
 // A shared object that the build of `bin/ut` made (tests/fixtures/native):
 // no test here starts a compiler. The tests of what a built image holds are
 // in tests/run_cli.py, which runs the real `bin/sb`.
-private enum emptyImageSource = "module image;\n";
+private enum emptyImageSource = imageSourceOf("enum empty = 0;\n");
+
+private ImageSource imageSourceOf(in string declarations) {
+    const defersStartup = false;
+    return ImageSource("image", defersStartup, declarations);
+}
+
+// Prepares the image of `source`, which `files` decided. Gives whether the
+// project needs an image.
+private bool prepareKnown(
+    in ProjectImageCache cache,
+    ref DependencyImage image,
+    ImageSource source,
+    in SourceFiles files,
+    scope ProjectImageCache.Prepared delegate() coldPreparation,
+) {
+    return cache.prepare(
+        image, files, source.defersStartup, () => source, coldPreparation);
+}
 
 private string symbolsLibrary() {
     return nativeFixture("symbols.so");
@@ -566,8 +585,8 @@ static foreach (backend; Matrix!()) {
 }
 
 
-// A live program remains executable after image analysis. A remembered
-// no-image result needs no new program from the caller.
+// A live program remains executable after image analysis, also when the project
+// needs no image.
 static foreach (backend; Matrix!()) {
     @("image.livePreparationKeepsProgram." ~ backend.stringof)
     unittest {
@@ -581,15 +600,9 @@ static foreach (backend; Matrix!()) {
                 "module live_preparation;\n" ~ code);
             auto project = prepareProject(sandbox.inSandboxPath("app"),
                 nativeDependencies: false).project;
-            size_t analyses;
-            Program liveProgram() {
-                ++analyses;
-                return project.program;
-            }
             const cold = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no);
+                project.sources, project.program, Optimise.no);
             (cold is null).should == true;
-            analyses.should == 1;
             executeBackend(
                 backendIdentity!backend,
                 project.program,
@@ -600,9 +613,8 @@ static foreach (backend; Matrix!()) {
             ).status.should == 42;
 
             const warm = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no);
+                project.sources, project.program, Optimise.no);
             (warm is null).should == true;
-            analyses.should == 1;
             executeBackend(
                 backendIdentity!backend,
                 project.program,
@@ -612,16 +624,14 @@ static foreach (backend; Matrix!()) {
                 isSnippet: true,
             ).status.should == 42;
 
-            // Entry startup settings differ from a live session. A separate
-            // record must still preserve this program and reuse its analysis.
+            // The settings of an entry differ from those of a live session,
+            // which must preserve this program too.
             const live = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no, projectEntry: false);
+                project.sources, project.program, Optimise.no, projectEntry: false);
             (live is null).should == true;
-            analyses.should == 2;
             const liveHit = prepareDependencies(project.directory,
-                project.sources, &liveProgram, Optimise.no, projectEntry: false);
+                project.sources, project.program, Optimise.no, projectEntry: false);
             (liveHit is null).should == true;
-            analyses.should == 2;
             executeBackend(
                 backendIdentity!backend,
                 project.program,
@@ -635,192 +645,231 @@ static foreach (backend; Matrix!()) {
 }
 
 
+// The image source, the settings and the files that the build of the image
+// reads decide the image: a change of one prepares the image again, and
+// nothing else does.
 @("image.projectCacheSkipsPreparation")
 unittest {
     const sandbox = Sandbox();
-    sandbox.writeFile("root.d", "root");
     sandbox.writeFile("dependency.d", "before");
-    const root = sandbox.inSandboxPath("root.d");
     const dependency = sandbox.inSandboxPath("dependency.d");
-    const directory = sandbox.sandboxPath;
-    const record = buildPath(directory, "project.json");
-    auto cache = ProjectImageCache(record, "settings", [root]);
-    auto image = new DependencyImage;
+    const record = buildPath(sandbox.sandboxPath, "project.json");
+    DependencyImage image;
     size_t builds;
-    size_t sources;
-    size_t inputReads;
-    string[] dependencyInputs() {
-        ++inputReads;
-        return [dependency.idup];
-    }
     ProjectImageCache.Prepared makeImage() {
-        return ProjectImageCache.Prepared(loadImage(symbolsLibrary), dependencyInputs());
+        ++builds;
+        return ProjectImageCache.Prepared(
+            loadImage(symbolsLibrary), [dependency.idup]);
     }
-    cache.prepare(*image,
-        () {
-            ++sources;
-            return emptyImageSource;
-        },
-        () {
-            ++builds;
-            return makeImage;
-        }).should == true;
-    builds.should == 1;
-    sources.should == 1;
-    inputReads.should == 1;
-    auto next = ProjectImageCache(record, "settings", [root]);
-    DependencyImage hit;
-    void failPreparation() {
-        throw new Exception("An unchanged image must skip preparation");
+    void prepare(in string settings, in ImageSource source) {
+        ProjectImageCache(record, settings)
+            .prepareKnown(image, source, SourceFiles.init, &makeImage).should == true;
     }
-    ProjectImageCache.Prepared failImage() {
-        failPreparation;
-        assert(0);
-    }
-    next.prepare(hit, () {
-            failPreparation;
-            return "";
-        },
-        &failImage)
-        .should == true;
-    hit.path.should == image.path;
 
-    sandbox.writeFile("root.d", "changed root");
-    next.prepare(hit, () {
-            ++sources;
-            return emptyImageSource;
-        },
-        &failImage).should == true;
-    sources.should == 2;
-    inputReads.should == 1;
-    auto changedSettings = ProjectImageCache(record, "other settings", [root]);
-    changedSettings.prepare(hit, () => emptyImageSource, () {
-            ++builds;
-            return makeImage;
-        }).should == true;
+    prepare("settings", emptyImageSource);
+    builds.should == 1;
+    const path = image.path;
+    image = DependencyImage.init;
+    prepare("settings", emptyImageSource);
+    builds.should == 1;
+    image.path.should == path;
+
+    prepare("other settings", emptyImageSource);
     builds.should == 2;
-    inputReads.should == 2;
 
     // A preserved mtime and size must not hide a changed dependency.
     const stamp = timeLastModified(dependency);
     sandbox.writeFile("dependency.d", "after!");
     setTimes(dependency, stamp, stamp);
-    changedSettings.prepare(hit, () => emptyImageSource, () {
-            ++builds;
-            return makeImage;
-        }).should == true;
+    prepare("other settings", emptyImageSource);
     builds.should == 3;
-    inputReads.should == 3;
 
-    sandbox.writeFile("root.d", "changed root again");
-    changedSettings.prepare(hit, () {
-            ++sources;
-            return emptyImageSource ~ "\nenum changedSource = 1;\n";
-        },
-        () {
-            ++builds;
-            return makeImage;
-        }).should == true;
-    sources.should == 3;
+    prepare("other settings", imageSourceOf("enum changedSource = 1;\n"));
     builds.should == 4;
-    inputReads.should == 4;
-
-    auto empty = ProjectImageCache(buildPath(directory, "empty.json"),
-        "settings", [root]);
-    empty.prepare(hit, () => "", () {
-            return ProjectImageCache.Prepared(DependencyImage.init, dependencyInputs());
-        }).should == false;
 }
 
 
 // "No image" is an answer like an image is: unchanged inputs give it back
-// without generating the source, and a changed input asks again, whichever
-// way the answer then goes.
+// without a preparation, and a changed input asks again, whichever way the
+// answer then goes.
 @("image.projectCacheRemembersNoImage")
 unittest {
     const sandbox = Sandbox();
-    sandbox.writeFile("root.d", "root");
     sandbox.writeFile("dependency.d", "before");
-    const root = sandbox.inSandboxPath("root.d");
     const dependency = sandbox.inSandboxPath("dependency.d");
-    const directory = sandbox.sandboxPath;
-    const record = buildPath(directory, "project.json");
-    string[] dependencyInputs() {
-        return [dependency.idup];
-    }
-    ProjectImageCache.Prepared coldPreparation(in string source) {
-        DependencyImage image;
-        if (source.length)
-            image = loadImage(symbolsLibrary);
-        return ProjectImageCache.Prepared(image, dependencyInputs());
-    }
-    size_t sources;
-    string countedSource(in string source) {
-        ++sources;
-        return source;
-    }
+    const record = buildPath(sandbox.sandboxPath, "project.json");
+    const noDeclarations = imageSourceOf("");
+    size_t preparations;
     DependencyImage image;
+    bool prepare(in string settings, in ImageSource source) {
+        return ProjectImageCache(record, settings)
+            .prepareKnown(image, source, SourceFiles.init, {
+                ++preparations;
+                DependencyImage made;
+                if (source.declarations.length)
+                    made = loadImage(symbolsLibrary);
+                return ProjectImageCache.Prepared(made, [dependency.idup]);
+            });
+    }
 
-    ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    sources.should == 1;
+    prepare("settings", noDeclarations).should == false;
+    prepare("settings", noDeclarations).should == false;
+    preparations.should == 1;
 
-    ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    sources.should == 1;
-
-    // A root edit that still calls no dependency template.
-    sandbox.writeFile("root.d", "changed root");
-    ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    sources.should == 2;
-    ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    sources.should == 2;
-
-    // A root edit that now calls one.
-    sandbox.writeFile("root.d", "root that calls a dependency template");
-    ProjectImageCache(record, "settings", [root])
-        .prepare(
-            image,
-            () => countedSource(emptyImageSource),
-            () => coldPreparation(emptyImageSource),
-        )
-        .should == true;
-    sources.should == 3;
+    // A program that now calls a dependency template, and back again.
+    prepare("settings", emptyImageSource).should == true;
     image.path.length.should.not == 0;
+    preparations.should == 2;
+    prepare("settings", noDeclarations).should == false;
+    preparations.should == 3;
 
-    // And back again.
-    sandbox.writeFile("root.d", "root");
-    ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    sources.should == 4;
-
-    // A dependency edit asks again, even with the roots unchanged.
+    // A dependency edit asks again.
     sandbox.writeFile("dependency.d", "after");
-    ProjectImageCache(record, "settings", [root])
-        .prepare(
-            image,
-            () => countedSource(emptyImageSource),
-            () => coldPreparation(emptyImageSource),
-        )
-        .should == true;
-    sources.should == 5;
+    prepare("settings", emptyImageSource).should == true;
+    preparations.should == 4;
 
     // Settings are an input of the answer too.
-    sandbox.writeFile("dependency.d", "before");
-    ProjectImageCache(record, "settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    ProjectImageCache(record, "other settings", [root])
-        .prepare(image, () => countedSource(""), () => coldPreparation(""))
-        .should == false;
-    sources.should == 7;
+    prepare("settings", noDeclarations).should == false;
+    prepare("other settings", noDeclarations).should == false;
+    preparations.should == 6;
+}
+
+
+// A caller that did not analyse the project gets the recorded image only while
+// the files that decided the image source are the same and unchanged. A record
+// from a program that did not say which files it imports does not say it.
+@("image.projectCacheRestoresUnanalysed")
+unittest {
+    const sandbox = Sandbox();
+    sandbox.writeFile("root.d", "root");
+    sandbox.writeFile("imported.d", "imported");
+    sandbox.writeFile("added.d", "added");
+    const root = sandbox.inSandboxPath("root.d");
+    const imported = sandbox.inSandboxPath("imported.d");
+    const added = sandbox.inSandboxPath("added.d");
+    const cache = ProjectImageCache(
+        buildPath(sandbox.sandboxPath, "project.json"), "settings");
+    const files = SourceFiles([root], [imported]);
+    DependencyImage image;
+    void prepare(in ImageSource source, in SourceFiles files) {
+        cache.prepareKnown(image, source, files,
+            () => ProjectImageCache.Prepared(loadImage(symbolsLibrary)));
+    }
+    bool isRestored(in string[] roots) {
+        return !cache.restoreUnanalysed(image, roots).isNull;
+    }
+
+    isRestored([root]).should == false;
+    prepare(emptyImageSource, SourceFiles([root]));
+    isRestored([root]).should == false;
+
+    prepare(emptyImageSource, files);
+    isRestored([root]).should == true;
+    // The files still decide the same source, whoever asks for its image.
+    prepare(emptyImageSource, SourceFiles([root]));
+    isRestored([root]).should == true;
+
+    // Another set of root files.
+    isRestored([root, added]).should == false;
+    isRestored([root, imported]).should == false;
+    isRestored([imported]).should == false;
+
+    foreach (name; ["root.d", "imported.d"]) {
+        sandbox.writeFile(name, "changed");
+        isRestored([root]).should == false;
+        prepare(emptyImageSource, files);
+        isRestored([root]).should == true;
+    }
+
+    const defersStartup = true;
+    prepare(ImageSource("image", defersStartup, ""), files);
+    isRestored([root]).should == false;
+}
+
+
+// Only a change of the files that decided the image source, or of the kind of
+// `main`, makes a walk of the program necessary to find it. A source that is
+// then the same keeps the image.
+@("image.projectCacheAsksForSourceAfterChange")
+unittest {
+    const sandbox = Sandbox();
+    foreach (name; ["root.d", "imported.d", "text.txt"])
+        sandbox.writeFile(name, name);
+    const root = sandbox.inSandboxPath("root.d");
+    const imported = sandbox.inSandboxPath("imported.d");
+    const text = sandbox.inSandboxPath("text.txt");
+    const cache = ProjectImageCache(
+        buildPath(sandbox.sandboxPath, "project.json"), "settings");
+    size_t walks;
+    size_t builds;
+    void prepare(in SourceFiles files, in bool defersStartup) {
+        DependencyImage image;
+        cache.prepare(image, files, defersStartup, {
+            ++walks;
+            return ImageSource("image", defersStartup, "enum empty = 0;\n");
+        }, {
+            ++builds;
+            return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
+        }).should == true;
+    }
+    const files = SourceFiles([root], [imported, text]);
+    const starts = false;
+    const defers = true;
+
+    foreach (_; 0 .. 2) {
+        prepare(files, starts);
+        walks.should == 1;
+    }
+    foreach (i, name; ["root.d", "imported.d", "text.txt"]) {
+        sandbox.writeFile(name, "changed");
+        foreach (_; 0 .. 2) {
+            prepare(files, starts);
+            walks.should == i + 2;
+        }
+    }
+    foreach (_; 0 .. 2) {
+        prepare(SourceFiles([root], [imported]), starts);
+        walks.should == 5;
+    }
+    builds.should == 1;
+
+    foreach (_; 0 .. 2) {
+        prepare(files, defers);
+        walks.should == 6;
+        builds.should == 2;
+    }
+}
+
+
+// A file that does not hold a record is no record: the image is prepared again
+// and the file is written again.
+static foreach (contents; ["", "{", "[]", "{}", `{"settings": 1}`, "\0\0"]) {
+    @("image.projectCacheReplacesUnreadableRecord." ~ contents.stringof)
+    unittest {
+        const sandbox = Sandbox();
+        const compiler = defaultCompiler;
+        const generator = symbolsLibrary;
+        const cache = ProjectImageCache(
+            buildPath(sandbox.sandboxPath, "project.json"),
+            "settings", compiler, generator);
+        size_t preparations;
+        DependencyImage image;
+        void prepare() {
+            cache.prepareKnown(image, emptyImageSource, SourceFiles.init, {
+                ++preparations;
+                return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
+            }).should == true;
+        }
+        const record = buildPath(sandbox.sandboxPath,
+            "project-" ~ generatorKey(generator) ~ ".json");
+
+        prepare;
+        record.write(contents);
+        prepare;
+        preparations.should == 2;
+        prepare;
+        preparations.should == 2;
+    }
 }
 
 
@@ -830,52 +879,35 @@ unittest {
 @("image.projectCacheDetectsChangedGenerator")
 unittest {
     const sandbox = Sandbox();
-    sandbox.writeFile("root.d", "root");
-    const root = sandbox.inSandboxPath("root.d");
     const directory = sandbox.sandboxPath;
     const record = buildPath(directory, "project.json");
     sandbox.writeFile("generator-stand-in", "generator v1");
     const generator = sandbox.inSandboxPath("generator-stand-in");
-    ProjectImageCache.Prepared makeImage() {
-        return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
+    size_t builds;
+    DependencyImage image;
+    void prepare() {
+        ProjectImageCache(record, "settings", defaultCompiler, generator)
+            .prepareKnown(image, emptyImageSource, SourceFiles.init, {
+                ++builds;
+                return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
+            }).should == true;
     }
 
-    auto cache = ProjectImageCache(record, "settings", [root], defaultCompiler, generator);
-    auto image = new DependencyImage;
-    cache.prepare(*image, () => emptyImageSource, &makeImage).should == true;
+    prepare;
+    const path = image.path;
+    image = DependencyImage.init;
 
     // Same generator, unchanged: the recorded image is restored.
-    auto unchanged = ProjectImageCache(record, "settings", [root], defaultCompiler, generator);
-    DependencyImage hit;
-    size_t sourceCalls;
-    unchanged.prepare(hit, () {
-            ++sourceCalls;
-            return emptyImageSource;
-        },
-        delegate ProjectImageCache.Prepared() {
-            throw new Exception("An unchanged generator must skip preparation");
-        }).should == true;
-    hit.path.should == image.path;
-    sourceCalls.should == 0;
+    prepare;
+    image.path.should == path;
+    builds.should == 1;
 
     // A rebuilt generator at the same path must be treated as a cache
     // miss: the recorded image was produced by a binary that no longer
     // exists in that form.
     sandbox.writeFile("generator-stand-in", "generator v2, rebuilt");
-    auto rebuilt = ProjectImageCache(record, "settings", [root], defaultCompiler, generator);
-    DependencyImage regenerated;
-    size_t regeneratedSourceCalls;
-    size_t builds;
-    rebuilt.prepare(regenerated, () {
-            ++regeneratedSourceCalls;
-            return emptyImageSource;
-        },
-        () {
-            ++builds;
-            return makeImage;
-        }).should == true;
-    regeneratedSourceCalls.should == 1;
-    builds.should == 1;
+    prepare;
+    builds.should == 2;
 }
 
 
@@ -885,8 +917,6 @@ unittest {
 @("image.projectCacheKeepsGeneratorsApart")
 unittest {
     const sandbox = Sandbox();
-    sandbox.writeFile("root.d", "root");
-    const root = sandbox.inSandboxPath("root.d");
     const directory = sandbox.sandboxPath;
     const record = buildPath(directory, "project.json");
     sandbox.writeFile("generator-a", "generator a");
@@ -899,10 +929,10 @@ unittest {
 
     size_t builds;
     void prepare(in string generator) {
-        auto cache = ProjectImageCache(record, "settings", [root],
-            defaultCompiler, generator);
+        const cache = ProjectImageCache(
+            record, "settings", defaultCompiler, generator);
         DependencyImage image;
-        cache.prepare(image, () => emptyImageSource, () {
+        cache.prepareKnown(image, emptyImageSource, SourceFiles.init, () {
                 ++builds;
                 return makeImage;
             }).should == true;

@@ -1233,7 +1233,8 @@ package(snakebite) struct GuardedFunction {
             return operand;
         }
         final switch (instruction.addressKindOf) with (AddressOf) {
-            case place, field, pointee, partOfStruct, object, receiver:
+            case place, field, pointee, partOfStruct, object, receiver,
+                    wholeFrame:
                 return 0;
             case variable, aggregate, array:
                 return isInCaller
@@ -1450,7 +1451,7 @@ package(snakebite) struct GuardedFunction {
                 address = objectAt(cast(size_t) place);
                 break;
             }
-            case place, field, partOfStruct, receiver: {
+            case place, field, partOfStruct, receiver, wholeFrame: {
                 const isCleared = (check.cleared & 1 << Field.source) != 0;
                 const place = placeOf(
                     isCleared ? operand | indirectBit : operand,
