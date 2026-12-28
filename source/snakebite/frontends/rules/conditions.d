@@ -23,7 +23,7 @@ import snakebite.frontends.rules.lvalues: LastRead, lvalueOf;
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
     Operands, operandsOf, unified, wordsOf;
-import snakebite.frontends.rules.pointers: asCondition;
+import snakebite.frontends.rules.pointers: makeCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf;
@@ -56,8 +56,11 @@ package struct Condition {
 // The value of the condition at `node` as an integer, whose place stays when
 // more code is written.
 package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
-    const value = anyOperand(reading, node);
-    return reading.settled(asCondition(reading, value, node));
+    // `auto`: it can get another value and another place.
+    auto value = anyOperand(reading, node);
+    makeCondition(reading, value, node);
+    reading.settle(value);
+    return value;
 }
 
 
@@ -606,22 +609,22 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const left = branchOnLeft(reading, node, end);
     // Reads the right operand, and converts it.
     Value rightValue() {
-        const read = expression(reading, rightNode);
+        // `auto`: it becomes a condition.
+        auto value = expression(reading, rightNode);
         // One that gives nothing makes the whole expression give nothing.
-        if (!reading.isInvalid && !read.isUsable)
+        if (!reading.isInvalid && !value.isUsable)
             reading.notImplemented(
                 rightNode,
                 "an operand of `&&` or `||` that has no value",
             );
-        const condition = asCondition(reading, read, rightNode);
-        const value = isEndOfRight(left)
-            ? resultAtEnd(
+        makeCondition(reading, value, rightNode);
+        if (isEndOfRight(left))
+            value = resultAtEnd(
                 reading,
-                condition,
+                value,
                 FullExpressionEnd.Position.logicalOperand,
                 rightNode,
-            )
-            : condition;
+            );
         checkCondition(reading, value);
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
@@ -1065,7 +1068,9 @@ private Value chosenArm(Reading)(
     const isReturned = wanted.taker == Wanted.Taker.caller;
     reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
     const chosenNode = takesFirst ? parts.first : parts.second;
-    const chosen = reading.settled(expression(reading, chosenNode));
+    // `auto`: it can get a place that stays.
+    auto chosen = expression(reading, chosenNode);
+    reading.settle(chosen);
     const lastOfChosen = reading.lastRead;
     const setInChosen = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
