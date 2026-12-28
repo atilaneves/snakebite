@@ -74,6 +74,8 @@ package struct Label {
     // The instruction after it.
     package size_t place;
     package uint lastVariable;
+    // Whether the last variable is not in the frame: see `Visible`.
+    private bool isLastOutside;
     package uint firstLive;
     // Whether the block has ended that `lastVariable` is in, or the scope or
     // the statement of a guard that the label is in.
@@ -373,6 +375,7 @@ package Flow labelStatement(Reading)(ref Reading reading, in NodeIndex node) {
         name: name,
         place: place,
         lastVariable: visible,
+        isLastOutside: reading.visible.isLastOutside,
         firstLive: reading.numLives,
         isWritten: reading.isWritten,
     ));
@@ -514,6 +517,8 @@ package void endIncrement(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     foreach (ref label; elaboration.labels.items[firstLabel .. $]) {
+        if (label.isLastOutside)
+            continue;
         label.isClosed = true;
         foreach (jump; elaboration.gotos.items[reading.firstGoto .. firstGoto])
             if (jump.name == label.name)
