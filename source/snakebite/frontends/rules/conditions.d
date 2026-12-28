@@ -36,6 +36,7 @@ import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, isFloating, Node, OperandParts;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import snakebite.native.value: TypeFacts;
+import std.algorithm.comparison: max;
 
 
 // What D knows of a condition after it folded the constants.
@@ -670,6 +671,7 @@ package Value conditionalValue(Reading)(
         // `auto`: it gets what the rules know of the arms.
         auto value = Value.ofPlace(both, common);
         value.rounded = roundedArms(reading, first, second, common, node);
+        value.assignment = assignmentOf(first, second, common);
         value.hasExcess = hasExcessAs(first, common)
             || hasExcessAs(second, common);
         value.computed = computedIn(common);
@@ -694,6 +696,7 @@ package Value conditionalValue(Reading)(
         const isDowncast = first.isDowncast != IsDowncast.no
             || second.isDowncast != IsDowncast.no;
         value.isDowncast = isDowncast ? IsDowncast.inArm : IsDowncast.no;
+        value.assignment = max(first.assignment, second.assignment);
         value.rounded =
             roundedArms(reading, first, second, first.basic, node);
         value.hasExcess = first.hasExcess || second.hasExcess;
@@ -826,8 +829,6 @@ package Assignment assignmentOf(
     in ref Value second,
     in BasicType type,
 ) @safe @nogc nothrow pure {
-    import std.algorithm.comparison: max;
-
     return max(assignmentOfArm(first, type), assignmentOfArm(second, type));
 }
 
@@ -838,11 +839,19 @@ package Assignment assignmentOfChosen(
     in ref Value other,
     in BasicType type,
 ) @safe @nogc nothrow pure {
-    const result = assignmentOfArm(chosen, type);
-    return result == Assignment.none
-            && assignmentOfArm(other, type) != Assignment.none
+    return assignmentOfEither(
+        assignmentOfArm(chosen, type),
+        assignmentOfArm(other, type),
+    );
+}
+
+
+private Assignment assignmentOfEither(in Assignment chosen, in Assignment other)
+    @safe @nogc nothrow pure
+{
+    return chosen == Assignment.none && other != Assignment.none
         ? Assignment.inDroppedArm
-        : result;
+        : chosen;
 }
 
 
@@ -893,8 +902,13 @@ private Value chosenArm(Reading)(
             parts.first,
             "a dropped arm that dmd can refuse when it converts it",
         );
-    if (isUnified)
-        return castTo(reading, chosen, commonType(chosen.basic, other.basic));
+    if (isUnified) {
+        const common = commonType(chosen.basic, other.basic);
+        // `auto`: it gets what D knows of the arms.
+        auto value = castTo(reading, chosen, common);
+        value.assignment = assignmentOfChosen(chosen, other, common);
+        return value;
+    }
     if (!chosen.isInteger || !other.isInteger) {
         if (hasLifetime(reading, chosen.type)
                 || hasLifetime(reading, other.type))
@@ -905,6 +919,8 @@ private Value chosenArm(Reading)(
             ? asChoice(reading, arm, chosen, other, parts.first)
             : asChoice(reading, arm, other, chosen, parts.first);
         value.addressable = chosen.addressable.doubted;
+        value.assignment =
+            assignmentOfEither(chosen.assignment, other.assignment);
         return value;
     }
     const type = commonTypeOfNumbers(chosen.type, other.type);
@@ -1016,7 +1032,9 @@ private Value choiceOfTwoTypes(Reading)(
     in Value second,
     in NodeIndex node,
 ) {
-    if (Reading.hasCode)
+    const isAssignment = first.assignment != Assignment.none
+        || second.assignment != Assignment.none;
+    if (Reading.hasCode || isAssignment)
         reading.notImplemented(
             node,
             "a `?:` with arms of two types that are not integers",

@@ -397,10 +397,13 @@ package Meaning constructorOfThis(Reading)(
         return refused(reading);
     const own = typeOfMade(reading);
     const isObject = reading.elaboration.kindOf(own).isClassOrInterface;
-    if (isObject && (reading.isInLoop || reading.callsConstructor))
+    // dmd has no rule for the calls after it.
+    const isHalted = reading.fieldsSet.isHalted;
+    const isRepeated = reading.isInLoop || reading.callsConstructor;
+    if (isObject && !isHalted && isRepeated)
         return refused(reading);
     const isLate = reading.numBranches != 0 || reading.hasLabel
-        || reading.isConditional || reading.hasReturn
+        || reading.isConditional || reading.hasReturn || isHalted
         || (isOfThis && !reading.fieldsSet.isEmpty);
     if (isLate)
         reading.notImplemented(
@@ -508,8 +511,9 @@ private void checkUnqualified(Reading)(
 
 
 // The body of a constructor, whose code starts at `startOfBody`, ends. When it
-// calls no other constructor, D calls the one of the base class with no
-// arguments before the body. The parameters of the constructor are at `node`.
+// calls no other constructor and dmd does not take it as one that ends the
+// program, D calls the one of the base class with no arguments before the body.
+// The parameters of the constructor are at `node`.
 package void startWithBase(Reading, Position)(
     ref Reading reading,
     in Position startOfBody,
@@ -521,7 +525,7 @@ package void startWithBase(Reading, Position)(
     import snakebite.frontends.rules.lifetimes: beginExpression, endExpression;
 
     if (reading.isInvalid || !reading.isOfConstructor
-            || reading.callsConstructor)
+            || reading.callsConstructor || reading.fieldsSet.isHalted)
         return;
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;

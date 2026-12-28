@@ -1539,6 +1539,7 @@ private Flow expressionStatement(Reading)(
     endExpression(reading, reading.firstTemporary, node);
     if (!result.value.type.isAny(BasicType.noreturn_))
         return flowSince(reading, start);
+    reading.fieldsSet.addHalt;
     // `auto`: the call can throw.
     auto flow = Flow.of(ending);
     if (reading.hasThrowSince(start))

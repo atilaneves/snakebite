@@ -52,6 +52,10 @@ package struct FieldsSet {
     private bool _hasHalt;
     // The code before the place has a label, a `case` or a `default`.
     private bool _hasLabel;
+    // Whether each branch of the code before the place has such an `assert`. In
+    // a loop or a `switch`, one that possibly never runs counts too. dmd has
+    // this apart from the state of the fields (`callSuper` and `fieldinit`).
+    private bool _isHalted;
 
     package bool has(in uint field) const @safe @nogc nothrow pure
     in (field < maxNumFields)
@@ -76,6 +80,11 @@ package struct FieldsSet {
 
     package void addHalt() @safe @nogc nothrow pure {
         _hasHalt = true;
+        _isHalted = true;
+    }
+
+    package bool isHalted() const @safe @nogc nothrow pure {
+        return _isHalted;
     }
 
     package void addLabel() @safe @nogc nothrow pure {
@@ -92,9 +101,18 @@ package struct FieldsSet {
         return _fields == 0;
     }
 
-    // What the code after two paths, this one and `other`, has: dmd takes the
-    // path that gets there (`mergeFieldInit`).
+    // What the code after two paths, this one and `other`, has.
     package FieldsSet joined(in FieldsSet other) const
+        @safe @nogc nothrow pure
+    {
+        // `auto`: it gets what `mergeCallSuper` of dmd gives.
+        auto result = pathAfter(other);
+        result._isHalted = _isHalted && other._isHalted;
+        return result;
+    }
+
+    // dmd takes the path that gets to the code after both (`mergeFieldInit`).
+    private FieldsSet pathAfter(in FieldsSet other) const
         @safe @nogc nothrow pure
     {
         if (this == other)

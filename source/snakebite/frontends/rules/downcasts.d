@@ -86,6 +86,15 @@ package Value asObjectOf(Reading)(
 }
 
 
+// What the rules know of a value with `isDowncast` after a cast to a pointer.
+// dmd does not take a cast away that is below one.
+package IsDowncast asPointer(in IsDowncast isDowncast)
+    @safe @nogc nothrow pure
+{
+    return isDowncast.isOfRemoved ? IsDowncast.removed : IsDowncast.no;
+}
+
+
 // Whether dmd takes a cast away that has an operand of the class `operand` and
 // that a conversion gave the type `type`.
 private bool isTakenAway(Lookup)(

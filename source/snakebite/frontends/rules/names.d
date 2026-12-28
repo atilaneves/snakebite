@@ -1283,6 +1283,11 @@ private OwnMeaning meaningIn(Lookup)(
             isHidden = true;
             continue;
         }
+        const isProtected = user != from
+            && declaration.visibility == Visibility.package_
+            && hasProtected(elaboration, user, from, identifier);
+        if (isProtected)
+            return OwnMeaning(Found.init, /*isNamed*/ true);
         const meaning = moduleMeaningAt(
             elaboration,
             scope_,
@@ -1321,6 +1326,34 @@ private void checkMixedNames(Lookup)(
             /*position*/ 0,
             "a name that a mixin can declare in another module",
         );
+}
+
+
+// Whether the module `from` has a `protected` declaration of `identifier`, which
+// it also has as `package`, and none that is public. For dmd, the overload that
+// is the most visible one decides. `protected` is more visible than `package`,
+// but in a module no other module can use it, also not one of the same package
+// (`mostVisibleOverload` and `symbolIsVisible` of `access.d`).
+private bool hasProtected(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex user,
+    in ModuleIndex from,
+    in IdentifierNumber identifier,
+) {
+    const scope_ = elaboration.scopeOf(from);
+    bool result;
+    // `auto`: it goes to each declaration.
+    auto index = scope_.declarationOf(identifier);
+    for (; !index.isNone; index = scope_.declaration(index).next) {
+        const declaration = scope_.declaration(index);
+        checkIsAnalysed(elaboration, user, from, declaration.condition);
+        if (!isActive(elaboration, scope_, declaration.condition))
+            continue;
+        if (declaration.visibility == Visibility.public_)
+            return false;
+        result = result || declaration.visibility == Visibility.protected_;
+    }
+    return result;
 }
 
 

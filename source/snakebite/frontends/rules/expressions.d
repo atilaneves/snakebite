@@ -28,7 +28,8 @@ import snakebite.frontends.rules.structinfos: initialSymbol, isInitialSymbol;
 import snakebite.frontends.rules.typeids: typeidValue;
 import snakebite.frontends.rules.types: factsOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: Addressable, EnumTarget, Value;
+import snakebite.frontends.rules.value:
+    Addressable, Assignment, EnumTarget, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, CastParts, isFloating, isIntegerOrVoid, isNumberOrVoid, Node,
@@ -761,15 +762,9 @@ package imported!"snakebite.frontends.rules.ranges".Range castRange(
 
 private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.checking: stopAtTemplate;
-    import snakebite.frontends.rules.conversions: enumTargetAfterCast;
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.pointers:
-        asWord, isPointerOrNull, isSafeCast;
-    import snakebite.frontends.rules.objects: classCast;
-    import snakebite.frontends.rules.typetable: isClassOrInterface;
     import snakebite.frontends.rules.statements: qualifiersOfInferred;
-    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     const parts = reading.parts!CastParts(node);
     const qualifiers = qualifiersOfInferred(reading.source, parts.type);
@@ -791,52 +786,98 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (!qualifiers.isNull)
         type = reading.elaboration
             .qualified(value.type.unqualified, qualifiers.get).nullable;
+    // `auto`: it gets what D knows of the expression.
+    auto result = castOf(reading, node, value, type.get);
+    result.assignment = assignmentAfterCast(reading, value, type.get);
+    return result;
+}
+
+
+// Whether D still sees `value` as an assignment after a cast to `type`: it does
+// when dmd gives the expression the type and makes no cast of it (`castTo` of
+// `dcast.d`).
+private Assignment assignmentAfterCast(Reading)(
+    ref Reading reading,
+    in Value value,
+    in Type type,
+) {
+    import snakebite.frontends.rules.typetable:
+        isAggregate, isClassOrInterface;
+
+    if (value.assignment == Assignment.none)
+        return Assignment.none;
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const kind = elaboration.kindOf(value.type);
+    // A struct is no condition. While the program compiles, the rules must
+    // know that it is the value of an assignment.
+    if (kind.isAggregate)
+        return value.assignment;
+    const isSame =
+        elaboration.valuesOf(type) == elaboration.valuesOf(value.type);
+    const isConstForm = !kind.isClassOrInterface
+        && type == elaboration.qualified(value.type, Qualifiers.const_);
+    return isSame || isConstForm ? value.assignment : Assignment.none;
+}
+
+
+// `value` after the cast at `node` to `type`, which is not `void`.
+private Value castOf(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value value,
+    in Type type,
+) {
+    import snakebite.frontends.rules.conversions: enumTargetAfterCast;
+    import snakebite.frontends.rules.objects: classCast;
+    import snakebite.frontends.rules.pointers:
+        asWord, isPointerOrNull, isSafeCast;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+
     // It is the same variable, if it is one: see `castExpIsLvalue` of dmd.
-    if (value.type.unqualified == type.get.unqualified) {
-        const converts = conversionOf(
-            *reading.elaboration,
-            value.type,
-            type.get,
-        ) != Match.none;
+    if (value.type.unqualified == type.unqualified) {
+        const converts =
+            conversionOf(*reading.elaboration, value.type, type) != Match.none;
         if (!converts)
             reading.findings.safe = Finding.broken;
         // Not `auto`, which is `const` here: it gets the type.
         Value same = value.withKeptType;
         if (value.isInteger)
-            same.conversions.enum_ = enumTargetAfterCast(value, type.get);
-        same.type = type.get;
+            same.conversions.enum_ = enumTargetAfterCast(value, type);
+        same.type = type;
         return same;
     }
     const from = reading.elaboration.kindOf(value.type);
     const isOfClass = from.isClassOrInterface
-        || reading.elaboration.kindOf(type.get).isClassOrInterface;
-    const isCondition = type.get.isAny(BasicType.bool_)
+        || reading.elaboration.kindOf(type).isClassOrInterface;
+    const isCondition = type.isAny(BasicType.bool_)
         && isPointerOrNull(reading, value);
     if (isCondition)
         return castTo(reading, value.asWord, BasicType.bool_);
     if (isOfClass)
-        return classCast(reading, node, value, type.get);
+        return classCast(reading, node, value, type);
     if (isPointerOrNull(reading, value) && reading.elaboration
-            .kindOf(type.get) == TypeTable.Kind.pointer) {
-        if (!isSafeCast(reading, value.type, type.get))
+            .kindOf(type) == TypeTable.Kind.pointer) {
+        if (!isSafeCast(reading, value.type, type))
             reading.findings.safe = Finding.broken;
-        addPointerCast(reading, value.type, type.get, node);
+        addPointerCast(reading, value.type, type, node);
         stopNext(reading, node, StoppedOperation.pointerCast);
-        return value.reinterpreted(type.get);
+        return value.reinterpreted(type);
     }
-    if (reading.elaboration.kindOf(type.get) == TypeTable.Kind.dynamicArray)
-        return castToSlice(reading, value, type.get, node);
-    const basic = type.get.basicOfValues;
+    if (reading.elaboration.kindOf(type) == TypeTable.Kind.dynamicArray)
+        return castToSlice(reading, value, type, node);
+    const basic = type.basicOfValues;
     if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
     if (value.isFloating || basic.isFloating)
         reading.unrounded = node;
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);
-    result.type = type.get;
+    result.type = type;
     result.addressable = Addressable.no;
     if (value.isInteger && result.isInteger)
-        result.conversions.enum_ = enumTargetAfterCast(value, type.get);
+        result.conversions.enum_ = enumTargetAfterCast(value, type);
     return result;
 }
 
