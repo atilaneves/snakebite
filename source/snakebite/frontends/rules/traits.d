@@ -45,7 +45,7 @@ package Meaning traitsMeaning(Lookup)(
                 : meaning;
         }
         case getAliasThis_.value:
-            return aliasThis(elaboration, scope_, arguments);
+            return aliasThis(elaboration, scope_, node, arguments);
         case getMember_.value:
             return readMeaning(elaboration, scope_, node);
         case hasMember_.value:
@@ -960,17 +960,33 @@ private bool areEqualButForQualifiers(Lookup)(
 private Meaning aliasThis(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
+    in NodeIndex node,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.aggregates:
+        aliasThisField, aliasThisSlot, demandFields;
+    import snakebite.frontends.rules.declarations: memberAt;
+    import snakebite.frontends.rules.strings: textMeaning;
+    import snakebite.frontends.syntax.representation: AliasParts;
 
     const meaning = onlyOf(elaboration, scope_, arguments);
     if (!meaning.isValid)
         return meaning;
-    if (meaning.isType) {
-        // An `alias this` is a member that is not a field.
-        if (hasMembers(elaboration, meaning))
-            demandFields(elaboration, meaning.type);
+    if (meaning.isType && hasMembers(elaboration, meaning)) {
+        const type = meaning.type;
+        demandFields(elaboration, type);
+        if (!aliasThisField(elaboration, type).isNone) {
+            const own = elaboration.scopeOfMembers(type);
+            const declaration = memberAt(
+                elaboration, own, aliasThisSlot(elaboration, type),
+            );
+            if (declaration.isNone)
+                scope_.notImplemented(node, "the name of a conditional alias");
+            const target = own.parts!AliasParts(declaration).value;
+            const name = elaboration.spellingOf(own.identifierAt(target));
+            const item = textMeaning(elaboration, name);
+            return elaboration.ofSequence([item]);
+        }
     }
     return elaboration.ofSequence(/*items*/ null);
 }

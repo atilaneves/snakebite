@@ -741,8 +741,9 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
     const own = valueOf(reading, base, named.base);
     if (!own.isUsable)
         return Receiver(Meaning.invalid);
-    const value = holderOf(reading, own, name, node);
-    const member = memberIn(reading, value.type, name, node);
+    const lookup = memberOnValue(reading, own, name, node);
+    const value = lookup.receiver;
+    const member = lookup.meaning;
     if (member.isField)
         return Receiver(
             pointer: fieldValue(reading, value, member.field, node).nullable,
@@ -798,8 +799,7 @@ package Meaning functionOf(Reading)(ref Reading reading, in NodeIndex node) {
     const own = valueOf(reading, base, named.get.base);
     if (!own.isUsable)
         return Meaning.unset;
-    const value = holderOf(reading, own, name, node);
-    const member = memberIn(reading, value.type, name, node);
+    const member = memberOnValue(reading, own, name, node).meaning;
     return isFunctionSymbol(*reading.elaboration, member)
         ? member
         : Meaning.unset;
@@ -1330,8 +1330,9 @@ private Entity memberAt(Reading)(
             ? Entity(ofMeaning(reading, Meaning(own.type), node, name))
             : Entity(reading.invalid);
     }
-    const value = holderOf(reading, own, name, node);
-    const member = memberIn(reading, value.type, name, node);
+    const lookup = memberOnValue(reading, own, name, node);
+    const value = lookup.receiver;
+    const member = lookup.meaning;
     if (member.isField) {
         import snakebite.frontends.rules.layouts: hasPointers;
 
@@ -1490,6 +1491,50 @@ private void checkNoBase(Reading)(
     if (member.isType && elaboration.kindOf(member.type).isClassOrInterface
             && elaboration.kindOf(value.type).isClassOrInterface)
         reading.notImplemented(node, "a class that is named after an object");
+}
+
+private struct ValueMember {
+    private Meaning meaning;
+    private Value receiver;
+}
+
+
+private ValueMember memberOnValue(Reading)(
+    ref Reading reading,
+    in Value own,
+    in IdentifierNumber name,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: forwardedMemberOf;
+
+    const value = holderOf(reading, own, name, node);
+    const member = memberIn(reading, value.type, name, node);
+    if (member != Meaning.unset || isProperty(reading, value, name, node))
+        return ValueMember(member, value);
+    const forwarded = forwardedMemberOf(
+        *reading.elaboration, value.type, name, reading.source, node,
+    );
+    if (forwarded.fields.length == 0)
+        return ValueMember(member, value);
+    // `auto` would keep the receiver const along the selected path.
+    Value receiver = value;
+    foreach (field; forwarded.fields) {
+        receiver = memberStorage(reading, receiver, node);
+        receiver = fieldValue(reading, receiver, field, node);
+    }
+    const place = memberStorage(reading, receiver, node);
+    return ValueMember(forwarded.meaning, place);
+}
+
+
+private Value memberStorage(Reading)(
+    ref Reading reading,
+    in Value value,
+    in NodeIndex node,
+) {
+    return reading.elaboration.kindOf(value.type) == TypeTable.Kind.pointer
+        ? behind(reading, value, node)
+        : value;
 }
 
 
