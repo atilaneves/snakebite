@@ -30,7 +30,7 @@ import snakebite.frontends.rules.unwinding:
 import snakebite.frontends.rules.value: Truth, Value;
 import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssertParts, BasicType, Children, DoParts, DotParts, ForeachParts,
+    BasicType, Children, DoParts, DotParts, ForeachParts,
     ForParts, IfParts, isFloating, Node, OperandParts, Operator, ParameterParts,
     Qualifiers, ScopeGuard, StaticForeachParts, StaticIfParts, TryFinallyParts,
     VariableParts, WhileParts;
@@ -402,8 +402,6 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 return declareVariable(reading, node);
             reading.invalid;
             return Flow.init;
-        case assert_:
-            return assertStatement(reading, node);
         case staticIf:
             return staticIfStatement(reading, node);
         case staticForeach:
@@ -472,12 +470,16 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.invalid;
                 return Flow.init;
             }
-            returnStatement(reading, node);
-            reading.fieldsSet.addReturn;
-            reading.hasReturn = true;
-            enum leaving = Exits(returns: true);
+            const returns = returnStatement(reading, node);
+            if (reading.isInvalid)
+                return Flow.init;
+            if (returns) {
+                reading.fieldsSet.addReturn;
+                reading.hasReturn = true;
+            } else
+                reading.fieldsSet.addHalt;
             // `auto`: what the statement returns can throw.
-            auto flow = Flow.of(leaving);
+            auto flow = Flow.of(returns ? Exits(returns: true) : ending);
             if (reading.hasThrowSince(start))
                 flow.addThrow;
             return flow;
@@ -496,7 +498,7 @@ package Flow statement(Reading)(ref Reading reading, in NodeIndex node) {
             return caseStatement(reading, node);
         case gotoCase, gotoDefault:
             return gotoInSwitch(reading, node);
-        case basicType, name, parameter, integer, boolean, absent, comma,
+        case basicType, name, parameter, integer, boolean, absent, comma, assert_,
                 assign, conditional, andAnd, orOr, binary, unary, not,
                 prefixStep, postfixStep, cast_, call, slot, plainName, null_,
                 floating_, string_, dollar, obsoleteType, typeKeyword,
@@ -1650,104 +1652,6 @@ private Flow expressionStatement(Reading)(
     if (reading.hasThrowSince(start))
         flow.addThrow;
     return flow;
-}
-
-
-private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.expressions: anyOperand;
-    import snakebite.frontends.rules.pointers: makeCondition;
-    import snakebite.frontends.rules.typetable: isClassOrInterface;
-    import snakebite.frontends.rules.value: isSeen;
-    import snakebite.language.call.druntimehook: defaultAssertMessage;
-
-    const parts = reading.parts!AssertParts(node);
-    const start = reading.mark;
-    beginExpression(reading);
-    // `auto`: it becomes a condition.
-    auto value = anyOperand(reading, parts.condition);
-    // D also checks the invariant of an object.
-    if (reading.elaboration.kindOf(value.type).isClassOrInterface)
-        reading.notImplemented(node, "an `assert` of an object");
-    makeCondition(reading, value, parts.condition);
-    reading.settle(value);
-    if (reading.isInvalid)
-        return Flow.init;
-    if (value.assignment.isSeen)
-        reading.notImplemented(node, "an `assert` of an assignment");
-    const message = reading.isAbsent(parts.message)
-        ? defaultAssertMessage(isInUnittest(reading))
-        : messageAt(reading, parts.message);
-    if (reading.isInvalid)
-        return Flow.init;
-    static if (Reading.hasCode)
-        if (value.truth != Truth.alwaysTrue) {
-            const settled = reading.settled(value);
-            reading.checkAssertion(
-                reading.placeOf(settled),
-                reading.factsOf(settled.type).size,
-                message,
-                reading.elaboration.fileNameOf(reading.source, node),
-                reading.elaboration.lineOf(reading.source, node),
-            );
-        }
-    endExpression(reading, reading.firstTemporary, node);
-    if (value.truth != Truth.alwaysFalse)
-        return flowSince(reading, start);
-    reading.fieldsSet.addHalt;
-    // One that always fails ends the program.
-    return Flow.of(ending);
-}
-
-
-// Whether the source of the reading is directly in a `unittest` block.
-private bool isInUnittest(Reading)(ref Reading reading) {
-    import snakebite.start.data: StartRole;
-
-    const instance = reading.source.instance;
-    if (instance.isNone)
-        return false;
-    const role = reading.elaboration.templateOf(instance).startRole;
-    return !role.isNull && role.get == StartRole.unitTest;
-}
-
-
-// The text that the message at `node` of an `assert` is when the program
-// compiles.
-private string messageAt(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.compiletime: typeAt;
-    import snakebite.frontends.rules.typenames: nameOf;
-    import snakebite.frontends.syntax.identifiers: Identifiers;
-
-    const item = reading.node(node);
-    if (item.kind == Node.Kind.binary
-            && item.operator == Operator.concatenate) {
-        const parts = reading.parts!OperandParts(node);
-        const left = messageAt(reading, parts.left);
-        return left ~ messageAt(reading, parts.right);
-    }
-    if (item.kind == Node.Kind.string_)
-        return reading.source.stringOf(item).idup;
-    if (item.kind == Node.Kind.dot) {
-        const parts = reading.parts!DotParts(node);
-        if (reading.source.identifierAt(parts.name)
-                == Identifiers.WellKnown.stringof_) {
-            const type =
-                typeAt(*reading.elaboration, reading.source, parts.base);
-            if (!type.isNull)
-                return nameOf(
-                    *reading.elaboration,
-                    reading.source,
-                    node,
-                    type.get,
-                );
-        }
-    }
-    return stopAtMessage(reading, node);
-}
-
-
-private string stopAtMessage(Reading)(ref Reading reading, in NodeIndex node) {
-    reading.notImplemented(node, "this message of an `assert`");
 }
 
 

@@ -198,7 +198,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
             return Entity(address(reading, node));
         case call, dollar, integer, boolean, binary, unary, conditional, cast_,
                 andAnd, orOr, not, assign, prefixStep, postfixStep, comma, new_,
-                super_, typeid_, arrayLiteral:
+                super_, typeid_, arrayLiteral, assert_:
             return Entity(valueAt(reading, node));
         case instance: {
             const template_ = reading.firstChild(node);
@@ -233,7 +233,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:

@@ -1575,8 +1575,9 @@ private Value invoked(Reading)(
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
     // One that druntime has.
+    const neverReturns = function_.returnType.isAny(BasicType.noreturn_);
     const isLeaving = function_.isCompiled && reading.leavingCall == node
-        && function_.returnType.isAny(BasicType.noreturn_);
+        && neverReturns;
     static if (Reading.hasCode) {
         if (!function_.notRunnable.isNone && !isLeaving)
             elaboration.scopeOf(function_.instance).notImplemented(
@@ -1617,7 +1618,9 @@ private Value invoked(Reading)(
             && index != reading.function_)
         addThrowOf(reading, index);
 
-    const type = withActual(*elaboration, function_.returnType, actual);
+    const type = neverReturns
+        ? Type(BasicType.void_)
+        : withActual(*elaboration, function_.returnType, actual);
     const given = GivenArguments(
         firstCalled,
         max(function_.numParameters, numGiven),
@@ -1630,12 +1633,10 @@ private Value invoked(Reading)(
         : Nullable!uint.init;
     // `auto`: it gets the owner of what it refers to.
     auto result = resultOfCall(reading, node, index, slot, type, given);
+    if (neverReturns)
+        return Value.unusedOf(BasicType.noreturn_);
     if (type.isAny(BasicType.void_))
         return Value.init;
-    if (isLeaving) {
-        reading.drop(result);
-        return Value.unusedOf(BasicType.noreturn_);
-    }
     if (function_.returnsPlace)
         return ofPlaceReturned(result.place, type, owners.isAnyOwn);
     const canRefer = owners.isAnyOwn && !type.isBasic

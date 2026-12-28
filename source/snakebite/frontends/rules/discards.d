@@ -77,7 +77,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const use = isZero ? Use.accepted : Use.effect;
             return Discarded(value.withNoUse, use);
         }
-        case new_:
+        case new_, assert_:
             return dropped(Use.effect);
         case call, name, lateName, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
@@ -148,7 +148,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:

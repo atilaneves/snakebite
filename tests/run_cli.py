@@ -11437,6 +11437,62 @@ def test_failed_block_precondition_stops_function_body(
     assert "function body ran" not in result.stdout
 
 
+# CTFE cannot call the external puts used to count evaluations of the message.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize("form", ["statement", "void-return", "value-return"])
+def test_assertion_message_runs_only_on_failure(
+    tmp_path: Path, runner: str, form: str,
+) -> None:
+    condition = "false" if form == "value-return" else "condition"
+    return_type = "int" if form == "value-return" else "void"
+    return_keyword = "" if form == "statement" else "return "
+    successful_call = "" if form == "value-return" else "apply(true);"
+    type_checks = ""
+    if form != "statement":
+        type_checks = """
+auto noReturn() {
+    return assert(false);
+}
+int rejectsVoid(bool condition)() {
+    return assert(condition);
+}
+static assert(is(typeof(noReturn()) == noreturn));
+static assert(is(typeof(assert(false)) == noreturn));
+static assert(is(typeof(assert(true)) == void));
+static assert(!__traits(compiles, rejectsVoid!true()));
+"""
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+import core.stdc.stdio: puts;
+string message() {{
+    puts("message");
+    return "assertion detail";
+}}
+{return_type} apply(bool condition) {{
+    {return_keyword}assert({condition}, message());
+}}
+{type_checks}
+void main() {{
+    assert(true, message());
+    {successful_call}
+    puts("passed");
+    apply(false);
+}}
+""",
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode != 0, output(result)
+    assert guest_lines(result) == ["passed", "message"], output(result)
+    assert "assertion detail" in result.stderr
+    assert re.search(r"app\.d(?:\(8\)|:8)", result.stderr)
+
+
 # DMD's CTFE interpreter reports ambiguous virtual methods in this case.
 @pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
 def test_future_method_keeps_its_virtual_slot(

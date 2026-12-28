@@ -840,7 +840,6 @@ package(snakebite.frontends) struct Parser {
             case case_: return caseStatement(place);
             case default_: return defaultStatement(place);
             case foreach_, foreach_reverse_: return foreachStatement(this);
-            case assert_: return assertStatement;
             case version_, debug_: return versionStatement(place);
             case ref_:
                 return startsFunction(this)
@@ -850,7 +849,7 @@ package(snakebite.frontends) struct Parser {
                 if (startsFunction(this))
                     return functionIn(place);
                 break;
-            case true_, false_, cast_, is_, null_, __traits_, this_,
+            case assert_, true_, false_, cast_, is_, null_, __traits_, this_,
                     super_, new_, typeid_:
                 return expressionStatement(place);
             case import_:
@@ -1581,8 +1580,8 @@ package(snakebite.frontends) struct Parser {
         _nodes.close(for_);
     }
 
-    // `assert(condition, message);`
-    private void assertStatement() {
+    // `assert(condition, message)`
+    private void assertExpression() {
         const assert_ = open(Node.Kind.assert_);
         advance;
         expect(Token.Kind.parenOpen);
@@ -1593,9 +1592,6 @@ package(snakebite.frontends) struct Parser {
             absent;
         accept(Token.Kind.comma);
         expect(Token.Kind.parenClose);
-        if (token != Token.Kind.semicolon && !isInvalid)
-            missing("an `assert` in an expression");
-        expect(Token.Kind.semicolon);
         _nodes.close(assert_);
     }
 
@@ -2619,6 +2615,8 @@ package(snakebite.frontends) struct Parser {
                     missingAtToken("an expression");
                 functionLiteral(this);
                 return;
+            case assert_:
+                return assertExpression;
             case is_:
                 isExpression(this);
                 return;

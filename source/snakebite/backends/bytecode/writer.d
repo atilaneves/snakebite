@@ -1332,6 +1332,33 @@ package(snakebite) struct CodeWriter {
         emit(&opAssert, place, code.assertSites.length - 1, width);
     }
 
+    // Raises an assertion with a message stored as a slice in the frame.
+    package(snakebite) void raiseAssertion(
+        const(CallPlan)* plan,
+        in size_t message,
+        in size_t fileLength,
+        in Address fileName,
+        in size_t line,
+    ) {
+        import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
+
+        const sourceLength = reserveTemporary(pointerFacts);
+        loadWord(sourceLength, cast(long) fileLength);
+        const location = fileAndLine(fileName, line);
+        callNative(
+            plan,
+            [
+                Arg(message + arrayLengthOffset, 0, size_t.sizeof),
+                Arg(message + arrayPointerOffset, 0, size_t.sizeof),
+                Arg(sourceLength, 0, size_t.sizeof),
+                location[0],
+                location[1],
+            ],
+            /*returnWidth*/ 0,
+            discardResult,
+        );
+    }
+
     // The first arguments of a druntime hook that takes the file and the line
     // of a check that failed.
     package(snakebite) Arg[2] fileAndLine(in Address fileName, in size_t line)

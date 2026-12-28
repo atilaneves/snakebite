@@ -95,7 +95,7 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference, super_, new_, typeid_:
+                addressOf, dereference, super_, new_, typeid_, assert_:
             return readMeaning(elaboration, scope_, node);
         case fileName, lineNumber:
             return placeMeaning(elaboration, scope_, item.kind, node);
@@ -220,7 +220,7 @@ private Meaning anyMeaningOf(Lookup)(
                 enumConstant,
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message, expansion, templateMixin, scopeGuard, tryFinally:
             internalFailure("this node is not a type or an expression");
     }
