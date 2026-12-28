@@ -618,8 +618,13 @@ package Value resultAtEnd(Reading)(
     import snakebite.frontends.rules.lvalues: lvalueOf;
     import snakebite.frontends.rules.order: withOwnPlace;
 
-    if (reading.isInvalid || !reading.hasTemporaries)
+    if (reading.isInvalid)
         return value;
+    if (!reading.hasTemporaries) {
+        // A function can have got the values that the expression made.
+        endExpression(reading, reading.firstTemporary, node);
+        return value;
+    }
     const lvalue = lvalueOf(reading, value, node, reading.lastRead);
     // Not `auto`, which is `const` here: it can get another place.
     Value result = lvalue.isNull ? value : lvalue.get;

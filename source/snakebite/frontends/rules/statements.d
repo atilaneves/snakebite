@@ -242,11 +242,15 @@ package struct Flow {
         const end = reading.numInstructions;
         const canThrow = Reading.hasCode
             && reading.live(index).firstProtected.get != end;
-        if (isThrown.isNull || !canThrow)
+        if (!canThrow)
             dropLast(reading, index);
         else
+            // dmd has a `catch` here that throws the exception again. It ends
+            // the search for the one that takes the exception, and druntime
+            // joins exceptions by the function where that search ends.
             writeInCatch(reading, index, end, {
-                reading.loadFlag(isThrown.get, true);
+                if (!isThrown.isNull)
+                    reading.loadFlag(isThrown.get, true);
                 return true;
             });
         Flow flow;
