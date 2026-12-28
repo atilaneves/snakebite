@@ -295,8 +295,9 @@ package void makeCondition(Reading)(
 }
 
 
-// As `makeCondition`, for a value that is no integer. It is seldom one, and its
-// code would only make that of each condition larger.
+// The condition that `value` is, for a value that is no integer: see
+// `makeCondition`. It is seldom one, and its code would only make that of each
+// condition larger.
 pragma(inline, false)
 private Value otherAsCondition(Reading)(
     ref Reading reading,

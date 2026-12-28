@@ -127,7 +127,7 @@ private Operands operandsInMemory(Reading)(
     import snakebite.frontends.rules.equality: needsParts;
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.order:
-        heldBefore, placedBefore, Taken, takenInTurn;
+        hold, placedBefore, Taken, takenInTurn;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -144,10 +144,12 @@ private Operands operandsInMemory(Reading)(
         && (isRightFirst || !reading.runsOnceSince(start));
     Operands operands;
     operands.left = reading.settled(left);
-    if (isSeen && !isLeftLate)
-        operands.left = kind == TypeTable.Kind.dynamicArray
-            ? heldBefore(reading, operands.left, parts.right)
-            : placedBefore(reading, operands.left, parts.right);
+    if (isSeen && !isLeftLate) {
+        if (kind == TypeTable.Kind.dynamicArray)
+            hold(reading, operands.left, parts.right);
+        else
+            operands.left = placedBefore(reading, operands.left, parts.right);
+    }
     // `auto`: the code of the right operand can move, and what counts is if
     // one of the two has an effect.
     auto turn = reading.turn;
@@ -252,7 +254,8 @@ private Value resultOfAll(Reading)(
 }
 
 
-// As above, for operands that are both integers or both floating point numbers.
+// As `resultOfAll`, for operands that are both integers or both floating point
+// numbers.
 private Value resultOfNumbers(Reading)(
     ref Reading reading,
     in NodeIndex node,

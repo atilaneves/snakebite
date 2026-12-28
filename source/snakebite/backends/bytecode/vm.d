@@ -5667,13 +5667,9 @@ package void recordLocalReferences(Targets, Counting)(
     ref Targets targets,
     ref Counting counting,
 ) {
-    if (instructions.length > uint.max)
-        internalFailure("a function has more instructions than a record can name");
+    checkRecordsCanName(instructions);
     foreach (index, ref instruction; instructions) {
-        auto target = branchTargetField(instruction);
-        if (target !is null)
-            targets ~= TargetWord(cast(uint) index,
-                cast(uint) (target - cast(size_t*) &instruction));
+        const target = recordTarget(instruction, index, targets);
         static if (jitSupported) {
             const counts = target is null
                 ? isCountedCall(instruction.handler)
@@ -5688,6 +5684,40 @@ package void recordLocalReferences(Targets, Counting)(
             }
         }
     }
+}
+
+// As above, for instructions that never count for the JIT.
+package void recordTargets(Targets)(
+    Instruction[] instructions,
+    ref Targets targets,
+) {
+    checkRecordsCanName(instructions);
+    foreach (index, ref instruction; instructions)
+        recordTarget(instruction, index, targets);
+}
+
+private void checkRecordsCanName(in Instruction[] instructions)
+    @safe @nogc nothrow pure
+{
+    if (instructions.length > uint.max)
+        internalFailure("a function has more instructions than a record can name");
+}
+
+// Writes the record of `instruction`, which has the place `index`, when it is a
+// branch. Returns the field of the target, or null.
+private const(size_t)* recordTarget(Targets)(
+    ref Instruction instruction,
+    in size_t index,
+    ref Targets targets,
+) {
+    // Each instruction of each function comes here.
+    pragma(inline, true);
+
+    const target = branchTargetField(instruction);
+    if (target !is null)
+        targets ~= TargetWord(cast(uint) index,
+            cast(uint) (target - cast(size_t*) &instruction));
+    return target;
 }
 
 // The field of `instruction` that holds the instruction of the same function
@@ -5810,7 +5840,7 @@ private struct Specialisation {
     bool right;
     // As a bit mask of `1 << Field`: the fields that name storage in a handler
     // that has no other form. No pass gives such a handler another one, so
-    // only `handlerForms` reads it.
+    // only the forms of the handlers (`HandlerForm`) have it.
     private ubyte aloneStorage;
     // The fused load-then-copy also runs the next instruction.
     bool pairWithNext;
@@ -6305,41 +6335,61 @@ private enum maxForms = 8192;
 
 private alias HandlerForms = HandlerTable!(HandlerForm, maxForms);
 
-private shared(immutable(HandlerForms)*) _handlerForms;
-
-// The form of each handler, made by the first thread that asks: most programs
-// do not need them. Two threads can make them at the same time; the first to
-// publish wins and the other copy is garbage. Nobody waits.
+// The form of each handler.
 package immutable(HandlerForms)* handlerForms() nothrow {
+    return formsOf!(HandlerForms, addAllForms);
+}
+
+private alias GeneralForms = HandlerTable!(HandlerForm, maxSpecialisations);
+
+// The form of each handler that the code has before `chooseHandlers`. There are
+// much fewer of them, so a program that needs no others starts faster.
+package immutable(GeneralForms)* generalForms() nothrow {
+    return formsOf!(GeneralForms, addGeneralForms);
+}
+
+// The table that `fill` fills, made by the first thread that asks: most
+// programs do not need it. Two threads can make it at the same time; the first
+// to publish wins and the other copy is garbage. Nobody waits.
+private immutable(Forms)* formsOf(Forms, alias fill)() nothrow {
     import core.atomic: atomicLoad, cas, MemoryOrder;
 
-    if (const made = atomicLoad!(MemoryOrder.acq)(_handlerForms))
+    static shared(immutable(Forms)*) published;
+    if (const made = atomicLoad!(MemoryOrder.acq)(published))
         return made;
     // `auto`: it gets the forms.
-    auto fresh = new HandlerForms;
+    auto fresh = new Forms;
+    fill(*fresh);
+    const frozen = cast(immutable(Forms)*) fresh;
+    if (cas(&published, cast(immutable(Forms)*) null, frozen))
+        return frozen;
+    return atomicLoad!(MemoryOrder.acq)(published);
+}
+
+private void addGeneralForms(ref GeneralForms forms) nothrow {
     foreach (ref entry; specialisationTable.byEntry)
-        addForms(*fresh, entry);
+        forms.add(generalFormOf(entry));
+}
+
+private void addAllForms(ref HandlerForms forms) nothrow {
+    foreach (ref entry; specialisationTable.byEntry)
+        addForms(forms, entry);
     static if (jitSupported)
         foreach (ref counted; _countingTwins.countedOf.byEntry)
-            if (const known = fresh.find(counted.handler)) {
+            if (const known = forms.find(counted.handler)) {
                 // Not `auto`, which is `const` here: it gets the handler.
                 HandlerForm form = *known;
                 form.handler = cast(Instruction.Handler) counted.twin;
-                fresh.add(form);
+                forms.add(form);
             }
-    const frozen = cast(immutable(HandlerForms)*) fresh;
-    if (cas(&_handlerForms, cast(immutable(HandlerForms)*) null, frozen))
-        return frozen;
-    return atomicLoad!(MemoryOrder.acq)(_handlerForms);
 }
 
 private void addForms(
     ref HandlerForms forms,
     in Specialisation entry,
 ) nothrow {
-    const storage = entry.aloneStorage
-        | maskOf(entry.destination, entry.source, entry.right);
-    const hazard = hazardOf(entry.general);
+    // `auto`: the form of each handler starts as a copy of it.
+    auto general = generalFormOf(entry);
     void add(
         in Instruction.Handler handler,
         in size_t cleared,
@@ -6350,14 +6400,12 @@ private void addForms(
         // `auto`: another form can make it ambiguous.
         auto known = forms.find(handler);
         if (known is null) {
-            forms.add(HandlerForm(
-                cast(Instruction.Handler) handler,
-                cast(Instruction.Handler) entry.general,
-                cast(Instruction.Handler) plain,
-                cast(ubyte) storage,
-                cast(ubyte) cleared,
-                hazard,
-            ));
+            // `auto`: it gets what the handler does not share.
+            auto form = general;
+            form.handler = cast(Instruction.Handler) handler;
+            form.plain = cast(Instruction.Handler) plain;
+            form.cleared = cast(ubyte) cleared;
+            forms.add(form);
             return;
         }
         if (known.general !is entry.general || known.cleared != cleared)
@@ -6371,6 +6419,22 @@ private void addForms(
             foreach (handler; frame)
                 add(handler, index + 1, handler);
     add(entry.withReturn, /*cleared*/ 0, entry.general);
+}
+
+// The form of the general handler of `entry`.
+private HandlerForm generalFormOf(in Specialisation entry) nothrow @nogc {
+    const handler = cast(Instruction.Handler) entry.general;
+    const storage = entry.aloneStorage
+        | maskOf(entry.destination, entry.source, entry.right);
+    // The names of the fields say what each value is, and that needs the type.
+    HandlerForm form = {
+        handler: handler,
+        general: handler,
+        plain: handler,
+        storage: cast(ubyte) storage,
+        hazard: hazardOf(handler),
+    };
+    return form;
 }
 
 // Whether the handler reads an indirect operand in `field`. A handler

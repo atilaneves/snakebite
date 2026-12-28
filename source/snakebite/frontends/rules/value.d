@@ -29,8 +29,9 @@ package struct Targets {
     // one small number does it for both sets.
     private uint _bits;
 
-    private enum numTypes = 16;
-    private enum uint permittedTypes = (1U << numTypes) - 1;
+    // The number of bits of one set.
+    private enum bitsOfSet = 16;
+    private enum uint permittedTypes = (1U << bitsOfSet) - 1;
 
     package Answer answerFor(in BasicType type) const
         @safe @nogc nothrow pure
@@ -38,7 +39,7 @@ package struct Targets {
         // A type that is no integer type has no bit in either set, also when its
         // number is more than the number of the bits.
         const permitted = _bits & permittedTypes;
-        const possible = _bits >> numTypes;
+        const possible = _bits >> bitsOfSet;
         if (permitted >> type & 1)
             return Answer.permitted;
         return possible >> type & 1 ? Answer.undecided : Answer.refused;
@@ -49,7 +50,7 @@ package struct Targets {
     in (type.isIntegerOrVoid)
     {
         const permittedBit = 1U << type;
-        const possibleBit = permittedBit << numTypes;
+        const possibleBit = permittedBit << bitsOfSet;
         final switch (answer) with (Answer) {
             case refused:
                 break;
