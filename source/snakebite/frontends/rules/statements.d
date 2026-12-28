@@ -1552,7 +1552,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.pointers: makeCondition;
     import snakebite.frontends.rules.typetable: isClassOrInterface;
-    import snakebite.frontends.rules.value: Assignment;
+    import snakebite.frontends.rules.value: isSeen;
     import snakebite.language.call.druntimehook: defaultAssertMessage;
 
     const parts = reading.parts!AssertParts(node);
@@ -1567,7 +1567,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
     reading.settle(value);
     if (reading.isInvalid)
         return Flow.init;
-    if (value.assignment != Assignment.none)
+    if (value.assignment.isSeen)
         reading.notImplemented(node, "an `assert` of an assignment");
     const message = reading.isAbsent(parts.message)
         ? defaultAssertMessage(isInUnittest(reading))

@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart;
+    Condition, decidingValueOf, joined, logicalStart,
+    stopAtAssignmentOfTwoTypes;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -269,7 +270,7 @@ private Discarded discardedLogical(Reading)(
     else
         right = discarded(reading, rightNode);
     joinRight(reading, before, isRead);
-    checkCondition(reading, right.value);
+    checkCondition(reading, right.value, rightNode);
     if (reading.isInvalid)
         return Discarded.init;
     const use = right.use == Use.useless ? Use.useless : Use.accepted;
@@ -343,6 +344,7 @@ private Discarded discardedConditional(Reading)(
             node,
             "a `?:` with an arm that is not an integer",
         );
+    stopAtAssignmentOfTwoTypes(reading, first.value, second.value, node);
     const firstType = first.value.basic;
     const secondType = second.value.basic;
     // D casts both arms to `void` when one of them is.

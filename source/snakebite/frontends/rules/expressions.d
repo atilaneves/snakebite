@@ -820,7 +820,18 @@ private Assignment assignmentAfterCast(Reading)(
         elaboration.valuesOf(type) == elaboration.valuesOf(value.type);
     const isConstForm = !kind.isClassOrInterface
         && type == elaboration.qualified(value.type, Qualifiers.const_);
-    return isSame || isConstForm ? value.assignment : Assignment.none;
+    if (isSame || isConstForm)
+        return value.assignment;
+    // `visitCast` of `optimize.d` takes a cast away that changes only the
+    // qualifiers, and one to a base class.
+    const areClasses = kind.isClassOrInterface
+        && elaboration.kindOf(type).isClassOrInterface;
+    const isTakenAway = areClasses
+        || elaboration.valuesOf(type).unqualified
+            == elaboration.valuesOf(value.type).unqualified;
+    return isTakenAway && value.assignment != Assignment.inDroppedArm
+        ? Assignment.belowCast
+        : Assignment.none;
 }
 
 

@@ -28,15 +28,14 @@ import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.types: commonType, factsOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
-    Addressable, Assignment, Conversions, doubted, EnumTarget, Owner, Truth,
-    truthOf, Value;
+    Addressable, Assignment, assignmentOfBoth, assignmentWithDropped,
+    Conversions, doubted, EnumTarget, isSeen, Owner, Truth, truthOf, Value;
 import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, isFloating, Node, OperandParts;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import snakebite.native.value: TypeFacts;
-import std.algorithm.comparison: max;
 
 
 // What D knows of a condition after it folded the constants.
@@ -66,7 +65,7 @@ package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
 package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = reading.firstChild(node);
     const value = conditionAt(reading, operand);
-    checkCondition(reading, value);
+    checkCondition(reading, value, operand);
     if (reading.isInvalid)
         return Value.init;
     if (value.isConstant)
@@ -85,6 +84,9 @@ package enum ConditionOf {
     other,
     // It is the operand of a `!`, whose result is the condition.
     negation,
+    // It is the right operand of a `&&` or a `||`. dmd looks for an assignment
+    // in it at once, and again when the `&&` is the condition of a loop.
+    right,
 }
 
 
@@ -105,13 +107,24 @@ package void checkWritten(Reading)(ref Reading reading, in NodeIndex node) {
 package void checkCondition(Reading)(
     ref Reading reading,
     auto ref in Value value,
+    in NodeIndex node,
     in ConditionOf place = ConditionOf.other,
 ) {
+    const isOfLoop = place == ConditionOf.loop;
     final switch (value.assignment) with (Assignment) {
         case none:
             break;
         case inDroppedArm:
-            if (place != ConditionOf.loop)
+            if (!isOfLoop)
+                reading.invalid;
+            break;
+        case belowCast, belowCastAndDropped:
+            if (isOfLoop || place == ConditionOf.right)
+                reading.notImplemented(
+                    node,
+                    "a cast of an assignment as a condition here",
+                );
+            if (value.assignment.isSeen)
                 reading.invalid;
             break;
         case itself:
@@ -166,7 +179,7 @@ package Condition branchOn(Reading)(
                 FullExpressionEnd.Position.condition,
                 node,
             );
-    checkCondition(reading, value, place);
+    checkCondition(reading, value, node, place);
     if (reading.isInvalid)
         return Condition.init;
     const condition = Condition.of(value);
@@ -295,7 +308,7 @@ private Condition branchOnLogical(Reading)(
 private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
     Value truthAt(in NodeIndex operandNode) {
         const value = conditionAt(reading, operandNode);
-        checkCondition(reading, value);
+        checkCondition(reading, value, operandNode);
         return castTo(reading, value, BasicType.bool_);
     }
     const deciding = decidingValueOf(reading.node(node).kind);
@@ -375,10 +388,22 @@ private Condition branchOnRight(Reading)(
     if (!isRead)
         reading.readDropped({
             CodeWriter.PendingJumps unused;
-            branchOn(reading, rightNode, jumpWhen, unused);
+            branchOn(
+                reading,
+                rightNode,
+                jumpWhen,
+                unused,
+                ConditionOf.right,
+            );
         });
     else
-        right = branchOn(reading, rightNode, jumpWhen, jumps);
+        right = branchOn(
+            reading,
+            rightNode,
+            jumpWhen,
+            jumps,
+            ConditionOf.right,
+        );
     joinRight(reading, before, isRead);
     const result = joined(reading, start, left, right, deciding, leftJumps);
     if (result.truth == Truth.unknown)
@@ -550,7 +575,7 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
                 "an operand of `&&` or `||` that has no value",
             );
         makeCondition(reading, value, rightNode);
-        checkCondition(reading, value);
+        checkCondition(reading, value, rightNode, ConditionOf.right);
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
         result.type = Type(BasicType.bool_);
@@ -700,7 +725,7 @@ package Value conditionalValue(Reading)(
         const isDowncast = first.isDowncast != IsDowncast.no
             || second.isDowncast != IsDowncast.no;
         value.isDowncast = isDowncast ? IsDowncast.inArm : IsDowncast.no;
-        value.assignment = max(first.assignment, second.assignment);
+        value.assignment = first.assignment.assignmentOfBoth(second.assignment);
         value.rounded =
             roundedArms(reading, first, second, first.basic, node);
         value.hasExcess = first.hasExcess || second.hasExcess;
@@ -833,7 +858,8 @@ package Assignment assignmentOf(
     in ref Value second,
     in BasicType type,
 ) @safe @nogc nothrow pure {
-    return max(assignmentOfArm(first, type), assignmentOfArm(second, type));
+    return assignmentOfArm(first, type)
+        .assignmentOfBoth(assignmentOfArm(second, type));
 }
 
 
@@ -843,19 +869,8 @@ package Assignment assignmentOfChosen(
     in ref Value other,
     in BasicType type,
 ) @safe @nogc nothrow pure {
-    return assignmentOfEither(
-        assignmentOfArm(chosen, type),
-        assignmentOfArm(other, type),
-    );
-}
-
-
-private Assignment assignmentOfEither(in Assignment chosen, in Assignment other)
-    @safe @nogc nothrow pure
-{
-    return chosen == Assignment.none && other != Assignment.none
-        ? Assignment.inDroppedArm
-        : chosen;
+    return assignmentOfArm(chosen, type)
+        .assignmentWithDropped(assignmentOfArm(other, type));
 }
 
 
@@ -864,6 +879,26 @@ private Assignment assignmentOfArm(in ref Value arm, in BasicType type)
     @safe @nogc nothrow pure
 {
     return arm.basic == type ? arm.assignment : Assignment.none;
+}
+
+
+// Stops at a `?:` whose arms are values of one kind but have two types, such as
+// `int` and `const int`, when one is an assignment: which arm D then casts, so
+// that D does not see the assignment, is not implemented.
+package void stopAtAssignmentOfTwoTypes(Reading)(
+    ref Reading reading,
+    in ref Value first,
+    in ref Value second,
+    in NodeIndex node,
+) {
+    const isAssignment = first.assignment != Assignment.none
+        || second.assignment != Assignment.none;
+    if (isAssignment && first.type != second.type
+            && first.basic == second.basic)
+        reading.notImplemented(
+            node,
+            "a `?:` with an assignment and arms of two types",
+        );
 }
 
 
@@ -901,6 +936,7 @@ private Value chosenArm(Reading)(
     joinPaths(reading, setInChosen);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
+    stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
     const isUnified =
         chosen.type != other.type && Operands(chosen, other).areFloating;
     if (isUnified && isOtherRefused)
@@ -926,7 +962,7 @@ private Value chosenArm(Reading)(
             : asChoice(reading, arm, other, chosen, parts.first);
         value.addressable = chosen.addressable.doubted;
         value.assignment =
-            assignmentOfEither(chosen.assignment, other.assignment);
+            chosen.assignment.assignmentWithDropped(other.assignment);
         return value;
     }
     const type = commonTypeOfNumbers(chosen.type, other.type);

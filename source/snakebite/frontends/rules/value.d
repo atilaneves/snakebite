@@ -181,10 +181,47 @@ package Truth truthOf(in bool value) @safe @nogc nothrow pure {
 // is usually a `==` with a fault.
 package enum Assignment : ubyte {
     none,
+    // It is below a cast that hides it. But dmd folds the condition of a loop
+    // before it looks for an assignment, and that can take the cast away.
+    belowCast,
     // It is the arm of a `?:` that D does not choose. D refuses this too, but
     // for the condition of a loop.
     inDroppedArm,
+    // One arm is as `belowCast`, and another one as `inDroppedArm`.
+    belowCastAndDropped,
     itself,
+}
+
+
+// Whether D refuses such an expression as a condition that is not the one of a
+// loop.
+package bool isSeen(in Assignment assignment) @safe @nogc nothrow pure {
+    return assignment >= Assignment.inDroppedArm;
+}
+
+
+// What a `?:` is whose arms are `first` and `second`, when D keeps both.
+package Assignment assignmentOfBoth(in Assignment first, in Assignment second)
+    @safe @nogc nothrow pure
+{
+    import std.algorithm.comparison: max, min;
+
+    const less = min(first, second);
+    const more = max(first, second);
+    return less == Assignment.belowCast && more == Assignment.inDroppedArm
+        ? Assignment.belowCastAndDropped
+        : more;
+}
+
+
+// As `assignmentOfBoth`, when D always chooses the arm `chosen` and drops `other`.
+package Assignment assignmentWithDropped(
+    in Assignment chosen,
+    in Assignment other,
+) @safe @nogc nothrow pure {
+    return chosen.assignmentOfBoth(
+        other.isSeen ? Assignment.inDroppedArm : Assignment.none,
+    );
 }
 
 
