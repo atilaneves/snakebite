@@ -1,15 +1,12 @@
-// The names that dmd makes from a position or from a number.
+// The names that dmd makes from a position.
 module snakebite.frontend.madenames;
 
 
 private:
 
 
-// dmd has two kinds of such names. The one of a unit test, a function literal
-// or a static constructor ends with the line and the column of the
-// declaration: `__unittest_L3_C12`. The one of a class with no name, or of a
-// variable that dmd adds, ends with the number of a counter for all files:
-// `__anonclass7`.
+// The name of a unit test, a function literal or a static constructor ends with
+// the line and the column of the declaration: `__unittest_L3_C12`.
 //
 // It has no GC arrays: dmd calls it from its analysis (ADR-0015).
 package struct MadeNames {
@@ -26,10 +23,6 @@ package struct MadeNames {
     }
 
     private Array!Located _located;
-    // What the names have before their number. The texts are in the table of
-    // identifiers of dmd.
-    private Array!(const(char)[]) _prefixes;
-
     // Adds a name with the start `prefix` for what is at `location`, which has
     // the line `line` and the column `column`.
     package void addLocated(
@@ -41,66 +34,61 @@ package struct MadeNames {
         _located.insertBack(Located(prefix, location, line, column));
     }
 
-    // Adds `name`, which ends with a number and which dmd keeps.
-    package void addNumbered(const(char)[] name) nothrow {
-        import std.algorithm.searching: canFind;
-
-        const prefix = withoutNumber(name);
-        if (!_prefixes[].canFind(prefix))
-            _prefixes.insertBack(prefix);
-    }
-
-    private static const(char)[] withoutNumber(return scope const(char)[] name)
-        @safe @nogc nothrow pure
-    {
-        import std.algorithm.mutation: stripRight;
+    // Whether `text` can have the name of a mixin of a template that has no
+    // name in the source: `__mixin5`. dmd makes it from how many names the
+    // scope of the mixin has, and a unit test is one of them. Another name can
+    // look the same: the worst is a check that is not needed.
+    package static bool hasMixin(in char[] text) @safe @nogc nothrow pure {
+        import std.algorithm.searching: find, startsWith;
         import std.ascii: isDigit;
         import std.utf: byCodeUnit;
 
-        return name.byCodeUnit.stripRight!isDigit.source;
+        enum mark = "__mixin";
+        // `auto`: the loop goes to the next one.
+        auto rest = text.byCodeUnit;
+        while (true) {
+            rest = rest.find(mark.byCodeUnit);
+            if (rest.length <= mark.length)
+                return false;
+            rest = rest[mark.length .. $];
+            if (rest.startsWith!isDigit)
+                return true;
+        }
     }
 
     // As `findIn`, for a name that the program looks for. It counts also when
     // nothing has the name now: a declaration that moves can get it. So the
     // locations are those of each declaration whose name can become this one.
-    package bool findSearched(in char[] name, ref Array!Loc locations) const
+    package void findSearched(in char[] name, ref Array!Loc locations) const
         nothrow
     {
         import std.algorithm.searching: canFind, startsWith;
 
-        const prefix = withoutNumber(name);
-        // Most names are neither.
-        if (prefix.length == name.length)
-            return false;
-        if (name.canFind(lineMark))
-            foreach (ref const made; _located[])
-                if (name.startsWith(made._prefix)
-                        && name[made._prefix.length .. $].startsWith(lineMark))
-                    locations.insertBack(made._location);
-        return _prefixes[].canFind(prefix);
+        // Most names are not one.
+        if (!name.canFind(lineMark))
+            return;
+        foreach (ref const made; _located[])
+            if (name.startsWith(made._prefix)
+                    && name[made._prefix.length .. $].startsWith(lineMark))
+                locations.insertBack(made._location);
     }
 
-    // Finds the names in `text`. Adds the locations that they are made from to
-    // `locations`, and returns whether one of them has a number. Another name
-    // can look the same: the worst is a check that is not needed.
-    package bool findIn(in char[] text, ref Array!Loc locations) const nothrow {
-        import std.algorithm.searching: any, endsWith;
+    // Finds the names in `text` and adds the locations that they are made from
+    // to `locations`. Another name can look the same: the worst is a check that
+    // is not needed.
+    package void findIn(in char[] text, ref Array!Loc locations) const nothrow {
         import std.ascii: isDigit;
 
-        bool hasNumbered;
         foreach (index, c; text) {
             const isStart = c.isDigit
                 && (index == 0 || !text[index - 1].isDigit);
-            if (!isStart)
-                continue;
-            const before = text[0 .. index];
-            findLocated(before, digitsAt(text[index .. $]), locations);
-            hasNumbered = hasNumbered || _prefixes[].any!(
-                prefix => before.endsWith(prefix)
-                    && !startsInstance(before, prefix, text[index .. $]),
-            );
+            if (isStart)
+                findLocated(
+                    text[0 .. index],
+                    digitsAt(text[index .. $]),
+                    locations,
+                );
         }
-        return hasNumbered;
     }
 
     // Adds the locations whose line ends `before` and whose column starts
@@ -138,34 +126,5 @@ package struct MadeNames {
 
         const rest = text.byCodeUnit.find!(c => !c.isDigit);
         return text[0 .. $ - rest.length];
-    }
-
-    // Whether `prefix`, the end of `before`, starts the mangled name of a
-    // template instance, and not a name that dmd made: the two starts are the
-    // same text. The mangled name of a name has the length of the name before
-    // it.
-    private static bool startsInstance(
-        in char[] before,
-        in char[] prefix,
-        in char[] rest,
-    ) nothrow {
-        import std.algorithm.searching: any, endsWith;
-        import std.ascii: isAlphaNum;
-        import std.conv: text;
-        import std.range: iota;
-
-        if (prefix != "__T")
-            return false;
-        const outer = before[0 .. $ - prefix.length];
-        const isInName = outer.length
-            && (outer[$ - 1].isAlphaNum || outer[$ - 1] == '_');
-        const numDigits = digitsAt(rest).length;
-        // A number has at least one digit.
-        enum minDigits = 1;
-        return isInName && !iota(numDigits).any!(
-            numMore => outer.endsWith(
-                text(prefix.length + minDigits + numMore),
-            ),
-        );
     }
 }
