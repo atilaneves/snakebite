@@ -255,8 +255,13 @@ private struct Compilation {
     ) {
         import snakebite.native.address: Target;
 
-        _plans.store.callbacks.register(code, signature);
-        return Address(Target.Kind.functionWord, code);
+        // The program can store the pointer in data that native code reads, so
+        // its value is the entry that native code calls, as for the dmd
+        // frontend (`StaticWorld.callableAddress`).
+        // `auto`: the store changes the bridge.
+        auto callbacks = _plans.store.callbacks;
+        callbacks.register(code, signature);
+        return Address(Target.Kind.callbackEntry, callbacks.entryOf(code));
     }
 
     // Where `address` is while the program compiles. Data of the program that
