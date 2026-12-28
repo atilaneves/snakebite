@@ -774,7 +774,7 @@ final class Compiler {
                 // Not `this._loading`: the closure of this function is in
                 // the arena, and `this` is a GC object (ADR-0015).
                 if (auto loading = compiler._loading)
-                    loading.noteGaggedError(fmt, args);
+                    loading.noteGaggedError(loc, fmt, args);
                 return true;
             }
             if (!header || strcmp(header, "Error: ") != 0)
@@ -956,13 +956,8 @@ final class Compiler {
         // handler too.
         verbosity.showGaggedErrors = true;
         const analysisStarts = DmdCompiler.onStatementSemanticStart;
-        const analysisEnds = DmdCompiler.onStatementSemanticDone;
         DmdCompiler.onStatementSemanticStart = &startLoadedStatement;
-        DmdCompiler.onStatementSemanticDone = &endLoadedStatement;
-        scope(exit) {
-            DmdCompiler.onStatementSemanticStart = analysisStarts;
-            DmdCompiler.onStatementSemanticDone = analysisEnds;
-        }
+        scope(exit) DmdCompiler.onStatementSemanticStart = analysisStarts;
         static if (hasObserver) {
             import dmd.location: Observer;
             import snakebite.frontend.loaded: LoadingObserver;
@@ -977,10 +972,6 @@ final class Compiler {
     // The analysis of the statement `statement` in `scope_` starts.
     private void startStatement(Statement statement, Scope* scope_) {
         _loading.startStatement(statement, scope_);
-    }
-
-    private void endStatement() {
-        _loading.endStatement;
     }
 
     // The declarations of the root modules are analysed. The analysis of their
@@ -1317,21 +1308,14 @@ final class Compiler {
     }
 }
 
-// dmd calls these two around the analysis of each statement. No function
-// literals: dmd takes functions with C++ linkage, and the name of a literal in
-// a template with a delegate has no C++ form.
+// dmd calls this before the analysis of each statement. No function literal:
+// dmd takes a function with C++ linkage, and the name of a literal in a template
+// with a delegate has no C++ form.
 private extern(C++) void startLoadedStatement(
     imported!"dmd.statement".Statement statement,
     imported!"dmd.dscope".Scope* scope_,
 ) {
     compiler.startStatement(statement, scope_);
-}
-
-private extern(C++) void endLoadedStatement(
-    imported!"dmd.statement".Statement,
-    imported!"dmd.dscope".Scope*,
-) {
-    compiler.endStatement;
 }
 
 // Drive dmd's shared semantic phases (the ones that must see every root

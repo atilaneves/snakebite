@@ -892,7 +892,7 @@ private void keepBefore(Reading)(
     in NodeIndex later,
 ) {
     import snakebite.frontends.rules.order:
-        canAssign, heldBefore, placedBefore;
+        canAssign, hold, placedBefore;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -913,10 +913,13 @@ private void keepBefore(Reading)(
         return;
     }
     final switch (taken) with (Taken) {
-        case value:
-            elaboration.callArguments[index].value =
-                heldBefore(reading, argument.value, later);
+        case value: {
+            // Not `auto`, which is `const` here: it gets a place that stays.
+            Value held = argument.value;
+            hold(reading, held, later);
+            elaboration.callArguments[index].value = held;
             break;
+        }
         case place:
             elaboration.callArguments[index].value =
                 placedBefore(reading, argument.value, later);
@@ -924,7 +927,9 @@ private void keepBefore(Reading)(
         case unknown: {
             if (!argument.kept.isNull)
                 break;
-            const kept = heldBefore(reading, argument.value, later);
+            // Not `auto`, for the same reason.
+            Value kept = argument.value;
+            hold(reading, kept, later);
             if (kept.isShared)
                 break;
             // The function can take the address of what is not there.

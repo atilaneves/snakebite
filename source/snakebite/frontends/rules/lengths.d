@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.rules.assignments: canChange, Kept;
 import snakebite.frontends.rules.entities: lengthOf;
 import snakebite.frontends.rules.functions: Finding;
-import snakebite.frontends.rules.order: heldBefore, isStoredArray, placedBefore;
+import snakebite.frontends.rules.order: hold, isStoredArray, placedBefore;
 import snakebite.frontends.rules.reading: unplaced;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Assignment, Truth, Unused, Value;
@@ -69,7 +69,9 @@ package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid)
         return Value.init;
     noteReference(reading, parts.target);
-    const old = heldBefore(reading, lengthOf(reading, array), parts.value);
+    // `auto`: it gets a place that stays.
+    auto old = lengthOf(reading, array);
+    hold(reading, old, parts.value);
     const operand = lastNumber(reading, parts.value);
     if (reading.isInvalid)
         return Value.init;
