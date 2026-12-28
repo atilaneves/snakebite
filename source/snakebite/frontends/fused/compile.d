@@ -197,8 +197,8 @@ private struct Compilation {
 
     // What the rules ask: see `Elaboration`.
 
-    // It writes to the place of the writer: a writer is large, and each
-    // function needs one.
+    // Sets `writer`, which is where the caller keeps it: a writer is large, and
+    // each function needs one.
     package(snakebite.frontends) void lendWriter(ref CodeWriter writer) {
         writer = _writers.length == 0
             ? CodeWriter(_program)
@@ -207,7 +207,7 @@ private struct Compilation {
 
     package(snakebite.frontends) Function* newFunction() {
         // `auto`: the compile fills it.
-        auto function_ = &_functions.take(1)[0];
+        auto function_ = &_functions.take(numItems: 1)[0];
         _module.addFunction(function_);
         return function_;
     }

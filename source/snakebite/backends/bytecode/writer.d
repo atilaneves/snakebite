@@ -1507,7 +1507,7 @@ package(snakebite) struct CodeWriter {
         const siteIndex = code.callSites.length;
         site.useWindow(window);
         site.calleeNumber = calleeNumber;
-        code.callSites.addUnset = site;
+        code.callSites.append(site);
         emit(windowCallHandler(destination), destination, siteIndex, unused);
         _callsEnd = numInstructions;
     }
@@ -1524,7 +1524,7 @@ package(snakebite) struct CodeWriter {
         site.kind = CallSite.Kind.value;
         site.value.signature = signature;
         site.useWindow(window);
-        code.callSites.addUnset = site;
+        code.callSites.append(site);
         emit(
             indirectWindowCallHandler(destination),
             destination,

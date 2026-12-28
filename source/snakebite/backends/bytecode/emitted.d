@@ -22,12 +22,11 @@ package static struct CompileBuffer(T) {
     alias data this;
 
     void opOpAssign(string op)(T value) if (op == "~") {
-        addUnset = value;
+        append(value);
     }
 
-    // Adds an element and returns it for the caller to set: a large element
-    // goes there with no other copy of it.
-    package ref T addUnset() return {
+    // As `~=`, for a large element: it is copied one time.
+    package void append(ref T value) {
         const count = data.length;
         if (count == _storage.length) {
             const capacity = count == 0 ? 4 : count * 2;
@@ -37,8 +36,8 @@ package static struct CompileBuffer(T) {
             storage[0 .. count] = data[];
             _storage = storage;
         }
+        _storage[count] = value;
         data = _storage[0 .. count + 1];
-        return data[count];
     }
 
     // Takes back the elements after the first `numElements`.
