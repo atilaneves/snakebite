@@ -24,6 +24,7 @@ package void checkHiddenFunctions(Lookup)(
     in FunctionIndex[] functions,
 ) {
     import snakebite.frontends.rules.aggregates: declares;
+    import snakebite.frontends.rules.classes: isFuture;
     import snakebite.frontends.rules.functions: isWithoutBody;
 
     auto nameOf(in FunctionIndex index) {
@@ -32,7 +33,7 @@ package void checkHiddenFunctions(Lookup)(
         return scope_.identifierOf(elaboration.templateOf(instance).name);
     }
     foreach (i, inherited; ofBase) {
-        if (functions[i] != inherited)
+        if (functions[i] != inherited || isFuture(elaboration, inherited))
             continue;
         const name = nameOf(inherited);
         if (!declares(elaboration, type, name))
@@ -42,6 +43,7 @@ package void checkHiddenFunctions(Lookup)(
             continue;
         foreach (j, other; functions) {
             const canBeEither = j != i && nameOf(other) == name
+                && !isFuture(elaboration, other)
                 && canOverlap(
                     elaboration,
                     function_,

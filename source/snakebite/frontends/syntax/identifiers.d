@@ -35,7 +35,7 @@ package(snakebite) struct Identifiers {
         "isAbstractFunction", "isArithmetic", "isAssociativeArray",
         "isCOMClass", "isCopyable", "isDisabled", "isFinalClass",
         "isFinalFunction",
-        "isFloating", "isIntegral", "isLazy", "isNested", "isOut",
+        "isFloating", "isFuture", "isIntegral", "isLazy", "isNested", "isOut",
         "isOverrideFunction", "isPOD", "isRef", "isSame", "isScalar",
         "isStaticArray", "isStaticFunction", "isTemplate", "isUnsigned",
         "isVirtualFunction", "isVirtualMethod", "isZeroInit",
@@ -43,7 +43,7 @@ package(snakebite) struct Identifiers {
         "nogc", "property", "safe", "system", "trusted",
         "object", "Throwable", "Error",
         "__ctfe",
-        "disable", "live",
+        "disable", "live", "__future",
         // The languages that a function can have, and what a `pragma` says of
         // one.
         "C", "D", "System", "Windows", "Objective",

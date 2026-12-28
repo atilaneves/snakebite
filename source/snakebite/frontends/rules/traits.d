@@ -129,6 +129,8 @@ package Meaning traitsMeaning(Lookup)(
                 ? Meaning.ofBool(isDisabled(elaboration, meaning))
                 : meaning;
         }
+        case isFuture_.value:
+            return futureOf(elaboration, scope_, arguments);
         case isLazy_.value, isOut_.value, isRef_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (meaning.isLocal)
@@ -403,9 +405,39 @@ private bool isDisabled(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    return functionHas!(attributes => attributes.isDisabled)(
+        elaboration, meaning,
+    );
+}
+
+
+private Meaning futureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    if (!holdArguments(elaboration, scope_, arguments))
+        return Meaning.invalid;
+    const numArguments = elaboration.heldFrom(first).length;
+    foreach (i; 0 .. numArguments) {
+        const meaning = elaboration.heldFrom(first)[i];
+        if (!functionHas!(attributes => attributes.isFuture)(
+                elaboration, meaning))
+            return Meaning.ofBool(false);
+    }
+    return Meaning.ofBool(numArguments != 0);
+}
+
+
+private bool functionHas(alias has, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
     if (meaning.isFunction) {
         const instance = elaboration.functionAt(meaning.function_).instance;
-        return elaboration.templateOf(instance).attributes.isDisabled;
+        return has(elaboration.templateOf(instance).attributes);
     }
     if (!meaning.isSymbol)
         return false;
@@ -413,7 +445,7 @@ private bool isDisabled(Lookup)(
     const template_ = &elaboration.scopeOf(symbol.module_)
         .template_(symbol.template_);
     return template_.form == Template.Form.function_
-        && template_.attributes.isDisabled;
+        && has(template_.attributes);
 }
 
 

@@ -1760,6 +1760,8 @@ package(snakebite.frontends) struct FunctionAttributes {
     // Whether the source declares the function only to refuse its use.
     package(snakebite.frontends) bool isDisabled;
     package(snakebite.frontends) bool isLive;
+    // Whether an implicit override introduces its own virtual method.
+    package(snakebite.frontends) bool isFuture;
     // Whether the text has `__gshared`, which has an effect on a variable
     // only: see `VariableRecord`.
     package(snakebite.frontends) bool isGshared;
@@ -1831,6 +1833,7 @@ package(snakebite.frontends) struct FunctionAttributes {
         result.isProperty = isProperty || outer.isProperty;
         result.isDisabled = isDisabled || outer.isDisabled;
         result.isLive = isLive || outer.isLive;
+        result.isFuture = isFuture || outer.isFuture;
         result.isExtern = isExtern || outer.isExtern;
         result.isOverride = isOverride || outer.isOverride;
         result.isFinal = isFinal || outer.isFinal;

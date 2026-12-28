@@ -40,6 +40,8 @@ package void variables(
     if (isOther)
         parser.missing("this attribute of a variable");
     const all = attributes.within(parser.outerAttributes);
+    if (all.isFuture)
+        parser.missing("`@__future` on a variable");
     const isLikeField = !all.isStatic && parser.isInTemplate
         && isInTemplateOfStruct(parser);
     if (isLikeField) {

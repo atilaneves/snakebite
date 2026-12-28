@@ -11390,6 +11390,75 @@ def test_failed_block_precondition_stops_function_body(
     assert "function body ran" not in result.stdout
 
 
+# DMD's CTFE interpreter reports ambiguous virtual methods in this case.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_future_method_keeps_its_virtual_slot(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        class Base {
+            @__future int value() { return 1; }
+        }
+
+        class Derived : Base {
+            int value() { return 2; }
+        }
+
+        class Final : Derived {
+            override int value() { return 3; }
+        }
+
+        static assert(__traits(isFuture, Base.value));
+        static assert(!__traits(isFuture, Derived.value));
+
+        void main() {
+            auto last = new Final;
+            Base first = last;
+            Derived middle = last;
+            assert(first.value() == 1);
+            assert(middle.value() == 3);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+def test_throw_statement_runs_finally(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "main.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+
+        int main() {
+            try {
+                throw new Exception("throw probe");
+            } finally {
+                puts("finally");
+            }
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    for result in (native, fused):
+        assert result.returncode == 1, output(result)
+        assert "throw probe" in result.stderr
+        assert guest_lines(result) == ["finally"]
+
+
 def test_throw_statement_can_reach_a_return_on_another_path(
     tmp_path: Path,
 ) -> None:

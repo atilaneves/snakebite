@@ -994,6 +994,8 @@ private void enumDeclaration(ref Parser parser) @safe {
         return enumType(parser);
     const enum_ = openWithAttributes(parser, Node.Kind.enumConstant);
     parser.advance;
+    if (parser.outerAttributes.isFuture)
+        return missingInstead(parser, enum_, "`@__future` on a constant");
     // dmd permits some of them only, by rules for each combination.
     if (hasBareQualifier(parser) || parser.token == Token.Kind.at_)
         return missingInstead(parser, enum_, "an `enum` with an attribute");
