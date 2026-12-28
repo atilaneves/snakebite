@@ -57,9 +57,13 @@ public struct SourceSet {
     public string[] files;
     public string[] importPaths;
     public string[] stringImportPaths;
+    // The arguments of the native link, in the order of dub: the files that
+    // the project names, then the flags. The libraries of the D dependencies
+    // are not in it.
     public string[] linkerFlags;
     public FrontendFlags flags;
     public string[string] sourceOverrides;
+    // The libraries of the D dependencies, which dub makes.
     public string[] linkerFiles;
     public DubDependencies dependencies;
     // Where `dub test` runs the test binary; empty when the recipe sets no
@@ -586,9 +590,13 @@ public SourceSet dubSources(
 ) {
     import snakebite.frontend.compiler: FrontendFlags;
     import std.algorithm.iteration: filter, map;
-    import std.array: array;
+    import std.algorithm.searching: canFind, startsWith;
+    import std.array: array, replace;
     import std.conv: text;
-    import dub.compilers.buildsettings: BuildOption, BuildSettings;
+    import dub.compilers.buildsettings:
+        BuildOption, BuildSettings, TargetType;
+    import dub.compilers.utils: resolveLibs;
+    import dub.platform: BuildPlatform;
     import dub.description: SourceFileRole;
     import std.path: buildNormalizedPath, buildPath;
     import std.traits: EnumMembers;
@@ -610,6 +618,8 @@ public SourceSet dubSources(
                 settings.dflags = package_.dflags.dup;
                 settings.lflags = package_.lflags.dup;
                 settings.libs = package_.libs.dup;
+                settings.targetPath =
+                    buildPath(package_.path, package_.targetPath);
                 settings.versions = package_.versions.dup;
                 settings.debugVersions = package_.debugVersions.dup;
                 options = package_.options.map!(option => text(option)).array;
@@ -640,9 +650,20 @@ public SourceSet dubSources(
     // copy (issue #401). The artifact in dub's build cache is keyed by
     // compiler and build settings, so that is what the image links.
     const artifacts = cacheArtifacts(project);
-    const linkerFiles = (settings.linkerFiles ~ sourceFiles.filter!(isLinkerFile).array)
-        .map!(file => artifacts.get(file.buildNormalizedPath, file))
+    const allLinkerFiles = settings.linkerFiles
+        ~ sourceFiles.filter!(isLinkerFile).array;
+    bool isArtifact(in string file) {
+        return (file.buildNormalizedPath in artifacts) !is null;
+    }
+    const dependencyLibraries = allLinkerFiles
+        .filter!isArtifact
+        .map!(file => artifacts[file.buildNormalizedPath])
         .array;
+    string[] otherFiles;
+    foreach (file; allLinkerFiles)
+        // Two times the same object file defines its symbols two times.
+        if (!isArtifact(file) && !otherFiles.canFind(file))
+            otherFiles ~= file;
 
     if (files.length == 0)
         throw new Exception(text("dub describe found no sources in ", directory));
@@ -661,16 +682,39 @@ public SourceSet dubSources(
 
     import snakebite.frontend.checks: expandedCompilerArguments;
 
+    // As `dub.compilers` does for the link of an executable: `resolveLibs` asks
+    // pkg-config for the flags of each library in `libs`, and does nothing for
+    // a target that is a library.
+    settings.targetType = TargetType.executable;
+    // It asks only if the platform is Windows.
+    const BuildPlatform platform;
+    settings.resolveLibs(platform);
+    const flags = settings.lflags.filter!(flag => flag.length > 0).array
+        ~ settings.libs.map!(library => "-l" ~ library).array;
+    // The dynamic loader reads `$ORIGIN` as the directory of the file that
+    // names it. For the project that is its executable, which dub puts in the
+    // target path, and an image is in another directory.
+    const targetDirectory = buildPath(directory, settings.targetPath);
+    const linkerFlags = otherFiles
+        ~ (flags.map!(flag => "-L" ~ flag).array
+            ~ settings.dflags.filter!(flag => flag.startsWith("-L", "-Xcc="))
+                .array)
+            .map!(flag => flag
+                .replace("$ORIGIN", targetDirectory)
+                .replace("${ORIGIN}", targetDirectory))
+            .array;
+
     auto sources = SourceSet(
         files.dup,
         importPaths.dup,
         stringImportPaths.dup,
-        settings.lflags.map!(flag => "-L" ~ flag).array
-            ~ settings.libs.map!(library => "-L-l" ~ library).array,
+        linkerFlags.dup,
         FrontendFlags(expandedCompilerArguments(compilerArguments)),
         null,
-        linkerFiles.dup,
-        DubDependencies(directory, description, linkerFiles.dup),
+        dependencyLibraries.dup,
+        DubDependencies(
+            directory, description, (dependencyLibraries ~ otherFiles).dup,
+        ),
     );
     // dub describe makes the directory absolute and leaves it empty when
     // the recipe names none.

@@ -57,6 +57,28 @@ public struct Program {
         startData.dependencyModules = dependencyModulesOf(image);
     }
 
+    // The linked symbols of a compiled program, sorted. A module that the
+    // program imports counts as one with a record: that the module has none is
+    // known only after an analysis of it.
+    public imported!"snakebite.image.linkedsymbols".LinkedSymbol[]
+    linkedSymbols() {
+        import snakebite.image.linkedsymbols: LinkedSymbol, moduleRecord;
+        import std.algorithm.iteration: map, uniq;
+        import std.algorithm.searching: canFind;
+        import std.algorithm.sorting: sort;
+        import std.array: array;
+
+        // `auto`: the sort changes it.
+        auto symbols = plans.names.linkedSymbols;
+        const roots = startData.modules.map!(root => root.name).array;
+        if (!startData.betterC)
+            foreach (root; startData.modules)
+                foreach (name; root.importNames)
+                    if (!roots.canFind(name))
+                        symbols ~= name.moduleRecord;
+        return symbols.sort.uniq.array;
+    }
+
     // The memory of a program that a load made; a compile to RAM takes
     // none.
     @setBy("loadProgram")

@@ -269,8 +269,8 @@ unittest {
 
     const sources = dubSources(directory, description);
     sources.files.should == ["/projects/root/source/root.d"];
-    sources.linkerFiles.should == ["/cache/ldc/libdep.a", "/cache/ldc/libdep.a",
-        "/projects/root/extra.o"];
+    sources.linkerFiles.should == ["/cache/ldc/libdep.a", "/cache/ldc/libdep.a"];
+    sources.linkerFlags.should == ["/projects/root/extra.o"];
     const inputs = sources.dependencies.inputs;
     "/packages/dep/source/dep.d".should.be in inputs;
     "/projects/root/source/root.d".should.not.be in inputs;

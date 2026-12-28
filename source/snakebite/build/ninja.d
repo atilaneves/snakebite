@@ -168,7 +168,9 @@ private string buildFileText(
         imageSourcePath;
     import snakebite.frontend.hostcompiler: compilerConfigurationFiles, hostCompiler,
         hostConfigurationFiles;
+    import snakebite.image.linkarguments: LinkArguments;
     import snakebite.image.preparation: compilerPath, defaultCompiler;
+    import snakebite.project.dependencies: decidesSymbols;
     import std.algorithm.iteration: filter, map, uniq;
     import std.algorithm.searching: canFind;
     import std.algorithm.sorting: sort;
@@ -228,6 +230,7 @@ private string buildFileText(
         ["depfile = $out.dep", "deps = gcc", "pool = console"],
     );
 
+    const namedFiles = LinkArguments(sources.linkerFlags).files;
     // The outputs are the libraries that dub's build makes. A linker file
     // that exists before the build is an input of the image. `inputs` names
     // each name that the recipe of a package can have: only the files that
@@ -239,7 +242,8 @@ private string buildFileText(
     // each input that no statement makes, so that a removed input is not an
     // error.
     const sourceInputs = (generatorInputs ~ (libraries.length ? dependencyInputs : null)
-            ~ sources.files ~ frontendConfiguration ~ sources.linkerFiles)
+            ~ sources.files ~ frontendConfiguration ~ sources.linkerFiles
+            ~ namedFiles)
         .filter!(path => !libraries.canFind(path)).array.dup.sort.uniq.array;
 
     text ~= statement(
@@ -253,9 +257,9 @@ private string buildFileText(
         generatorInputs,
     );
     text ~= statement(sourceInputs, "phony", null, null);
-    const compileOptions = sources.importedCFilesAreRoots
-        ? ["--c-imports-are-roots"]
-        : null;
+    const compileOptions =
+        (sources.importedCFilesAreRoots ? ["--c-imports-are-roots"] : null)
+        ~ (sources.decidesSymbols ? ["--linker-decides-symbols"] : null);
     // The compile statements depend on no other statement: an edit of an
     // imported module starts each compile whose dependency file names it.
     foreach (compile; compiles) {
@@ -284,7 +288,7 @@ private string buildFileText(
         [files.image],
         "image",
         imageSources ~ sources.linkerFiles,
-        [sb, compiler] ~ compilerConfiguration,
+        [sb, compiler] ~ compilerConfiguration ~ namedFiles,
     );
     foreach (name; compilerVariables)
         text ~= statementVariable(name, variables[name]);

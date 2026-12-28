@@ -88,6 +88,8 @@ private bool isWritten(in string path) {
 // together with the image module (`imageModuleText`), which imports each
 // image source by its module name.
 public struct ImageSource {
+    import snakebite.image.linkedsymbols: LinkedSymbol;
+
     // The name of the module: a different one for each image source of an
     // image.
     public string moduleName;
@@ -96,45 +98,73 @@ public struct ImageSource {
     public bool defersStartup;
     // The declarations of the module, with no module declaration.
     public string declarations;
+    // The linked symbols of the program of the compile, sorted. None for a
+    // program whose linker arguments decide no symbol.
+    public const(LinkedSymbol)[] linkedSymbols;
 
     // The module name of the only image source of an image that the cache
     // builds, so that the root modules of a project do not change its identity.
     public enum soleModuleName = "snakebite_image_source";
 
     // The image source of a program with no instance that the image must hold.
-    public static ImageSource withNoInstance(in bool defersStartup) {
+    public static ImageSource withNoInstance(
+        in bool defersStartup,
+        const(LinkedSymbol)[] linkedSymbols,
+    ) {
         enum noDeclarations = "";
-        return ImageSource(soleModuleName, defersStartup, noDeclarations);
+        return ImageSource(
+            soleModuleName, defersStartup, noDeclarations, linkedSymbols,
+        );
     }
 
     // The module declaration of the text of the file is `keyword`, the module
     // name and `end`.
     private enum keyword = "module ", end = ";";
 
-    // The text of the file of the image source: the line of `startupFact`,
-    // the module declaration, then the declarations.
+    // The lines of the linked symbols start with one of these.
+    private enum linkedLine = "// linked symbol: ",
+        threadLocalLine = "// linked thread-local symbol: ";
+
+    // The text of the file of the image source: the line of `startupFact`, a
+    // line for each linked symbol, the module declaration, then the
+    // declarations.
     public string text() const {
-        return startupFact(defersStartup) ~ "\n" ~ keyword ~ moduleName ~ end
-            ~ "\n" ~ declarations;
+        string result = startupFact(defersStartup) ~ "\n";
+        foreach (symbol; linkedSymbols)
+            result ~= (symbol.isThreadLocal ? threadLocalLine : linkedLine)
+                ~ symbol.name ~ "\n";
+        return result ~ keyword ~ moduleName ~ end ~ "\n" ~ declarations;
     }
 
     // The image source of the file text `fileText` (`text`).
     public static ImageSource parse(in string fileText) {
         import std.algorithm.searching: endsWith, findSplit, startsWith;
 
-        // The parts of a result of `findSplit` before and after the line end.
-        enum before = 0, after = 2;
-        const startupLine = fileText.findSplit("\n");
-        const moduleLine = startupLine[after].findSplit("\n");
-        const fact = startupLine[before];
-        const defers = fact == startupFact(deferStartup: true);
-        if (fact != startupFact(defers))
+        string rest = fileText;
+        string line;
+        void readLine() {
+            const parts = rest.findSplit("\n");
+            line = parts[0];
+            rest = parts[2];
+        }
+        readLine;
+        const defers = line == startupFact(deferStartup: true);
+        if (line != startupFact(defers))
             internalFailure("an image source has no line of the startup fact");
-        const declaration = moduleLine[before];
-        if (!declaration.startsWith(keyword) || !declaration.endsWith(end))
+        LinkedSymbol[] linkedSymbols;
+        for (readLine;; readLine) {
+            if (line.startsWith(linkedLine))
+                linkedSymbols ~= LinkedSymbol(line[linkedLine.length .. $]);
+            else if (line.startsWith(threadLocalLine))
+                linkedSymbols ~= LinkedSymbol(
+                    line[threadLocalLine.length .. $], /*isThreadLocal*/ true);
+            else
+                break;
+        }
+        if (!line.startsWith(keyword) || !line.endsWith(end))
             internalFailure("an image source has no module declaration");
-        const moduleName = declaration[keyword.length .. $ - end.length];
-        return ImageSource(moduleName, defers, moduleLine[after]);
+        const moduleName = line[keyword.length .. $ - end.length];
+        return ImageSource(moduleName, defers, rest, linkedSymbols);
     }
 }
 
@@ -149,9 +179,13 @@ private string startupFact(in bool deferStartup) {
 // The commands that compile the image sources of an image to one object file
 // and link it with the libraries of the dependencies to the image.
 public struct ImageBuild {
+    import snakebite.image.linkarguments: LinkArguments;
+    import snakebite.image.linkedsymbols: LinkedSymbol;
+
     // The names of the files of a build in its staging directory.
     private enum sourceFileName = "source.d", objectName = "image.o",
-        imageName = "image.so", linkerResponseName = "linker.rsp";
+        imageName = "image.so", linkerResponseName = "linker.rsp",
+        symbolsSourceName = "symbols.d", symbolsObjectName = "symbols.o";
 
     private string _executable;
     private string[] _compileFlags;
@@ -159,8 +193,12 @@ public struct ImageBuild {
     private string[] _importFlags;
     private string[] _dependencyFlags;
     private string[] _linkerFiles;
-    private string[] _linkerArguments;
+    private LinkArguments _linkArguments;
 
+    // `linkerFiles` are the libraries of the D dependencies. The image takes
+    // each member of them, so that the first use of another function of a
+    // dependency does not need another image. `linkerArguments` are the other
+    // arguments of the native link, in their order.
     public this(
         in string compiler,
         in string[] importPaths,
@@ -229,8 +267,7 @@ public struct ImageBuild {
             static assert(false, "Dependency images require DMD or LDC");
         }
         // A linker response file stops DMD from moving archives
-        // outside the whole-archive pair. Guest calls do not create undefined
-        // symbols in image.o, so ordinary archive extraction loses their code.
+        // outside the whole-archive pair.
         import std.algorithm: endsWith;
         bool[string] linked;
         foreach (file; linkerFiles) {
@@ -245,7 +282,26 @@ public struct ImageBuild {
             else
                 _dependencyFlags ~= path;
         }
-        _linkerArguments = linkerArguments.dup;
+        _linkArguments = LinkArguments(linkerArguments);
+        _linkerFiles ~= _linkArguments.files;
+    }
+
+    // Whether the link can give the program code, so that it needs an image
+    // also when no template instance does.
+    public bool linksCode() const @safe pure nothrow @nogc {
+        return _dependencyFlags.length || _linkArguments.decideSymbols;
+    }
+
+    // Whether the arguments of the native link can decide what a symbol of
+    // the program means, so that the image needs the linked symbols.
+    public bool decidesSymbols() const @safe pure nothrow @nogc {
+        return _linkArguments.decideSymbols;
+    }
+
+    // The files that the link reads and the arguments name by their path.
+    public const(string)[] linkerFiles() const return scope
+            @safe pure nothrow @nogc {
+        return _linkerFiles;
     }
 
     // Writes the image module of the image sources at `sourcePaths` to
@@ -274,11 +330,58 @@ public struct ImageBuild {
         modulePath(staging).write(commands.imageModule);
         runCompiler("compilation", commands.compile);
         staging.buildPath(linkerResponseName).write(commands.linkerResponse);
-        runCompiler("linking", commands.link, staging);
+        link(commands, sources, staging);
         // Readers must never observe a partially linked image. Concurrent
         // builders publish equivalent complete files with atomic rename.
         rename(staging.buildPath(imageName), destination);
         return staging.buildPath(objectName);
+    }
+
+    // Links the image. A program that refers to a symbol that nothing defines
+    // is an error only when it uses that symbol (ADR-0009), and the native link
+    // has no reference at all to a symbol of code that the compiler drops. So
+    // the image leaves out each linked symbol that the linker does not find.
+    private void link(
+        in Commands commands,
+        in ImageSource[] sources,
+        in string staging,
+    ) const {
+        import std.algorithm.iteration: joiner, map, uniq;
+        import std.algorithm.sorting: sort;
+        import std.array: array;
+        import std.file: write;
+        import std.path: buildPath;
+        import snakebite.image.linkedsymbols: definedOf, linkedSymbolsModule;
+
+        if (commands.compileSymbols.length == 0) {
+            runCompiler("linking", commands.link);
+            return;
+        }
+        // The arguments of the project can make the linker accept an undefined
+        // symbol. The loader then refuses the image. The last of two such
+        // options counts.
+        enum reportUndefined = ["-L--no-undefined", "-L--no-demangle"];
+        // Each link that fails gives a shorter list.
+        const(LinkedSymbol)[] symbols = sources
+            .map!(source => source.linkedSymbols.dup)
+            .joiner
+            .array
+            .sort
+            .uniq!((a, b) => a.name == b.name)
+            .array;
+        for (;;) {
+            staging.buildPath(symbolsSourceName)
+                .write(linkedSymbolsModule(symbols));
+            runCompiler("compilation", commands.compileSymbols);
+            const linked = compilerResult(commands.link ~ reportUndefined);
+            if (linked.status == 0)
+                return;
+            const defined = symbols.definedOf(linked.output);
+            if (defined.length == symbols.length)
+                break;
+            symbols = defined;
+        }
+        runCompiler("linking", commands.link);
     }
 
     // The path in the directory `staging` of the image module that `make`
@@ -318,10 +421,10 @@ public struct ImageBuild {
         in string staging,
         in string makeDependencies = null,
     ) const {
-        import std.algorithm.iteration: filter, map;
-        import std.algorithm.searching: any, startsWith;
+        import std.algorithm.iteration: map;
+        import std.algorithm.searching: any, countUntil, startsWith;
         import std.array: array, join;
-        import std.path: buildPath;
+        import std.path: absolutePath, buildPath, relativePath;
         import std.string: replace;
 
         // The image source of each compile says whether the program of the
@@ -347,18 +450,34 @@ public struct ImageBuild {
         result.linkerResponse = _dependencyFlags.map!(argument =>
             "\"" ~ argument.replace("\\", "\\\\").replace("\"", "\\\"")
             ~ "\"").join("\n");
-        // A linker that resolves symbols in order, such as GNU ld with
-        // `--as-needed`, drops a library named before the objects that
-        // need it. Libraries therefore follow every object; the other
-        // linker arguments keep their place before them.
-        bool isLibrary(string argument) { return argument.startsWith("-L-l"); }
-        const otherArguments = _linkerArguments
-            .filter!(argument => !isLibrary(argument)).array;
-        const libraryArguments = _linkerArguments.filter!isLibrary.array;
+        const refersToSymbols = decidesSymbols
+            && sources.any!(source => source.linkedSymbols.length != 0);
+        const symbolsObject = staging.buildPath(symbolsObjectName);
+        if (refersToSymbols)
+            result.compileSymbols = [_executable] ~ _compileFlags ~ [
+                "-betterC",
+                staging.buildPath(symbolsSourceName),
+                "-of=" ~ symbolsObject,
+            ];
+        // The compiler gives the linker the path of the response file after a
+        // comma, where a comma of the path would end it. The link runs in the
+        // current directory, as dub runs the native one, so that a relative
+        // path in an argument means the same file.
+        const responseDirectory =
+            staging.length ? staging.absolutePath.relativePath : staging;
+        // dub gives the linker the files first, then this option, then the
+        // flags.
+        const arguments = _linkArguments.arguments;
+        const numFiles = arguments.countUntil!(
+            argument => argument.startsWith("-"));
+        const firstFlag = numFiles < 0 ? arguments.length : numFiles;
         result.link = [_executable] ~ _linkFlags ~ startupFlags
-            ~ otherArguments
-            ~ ["-Xcc=-Wl,@" ~ linkerResponseName]
-            ~ [objectPath] ~ libraryArguments
+            ~ ["-Xcc=-Wl,@" ~ responseDirectory.buildPath(linkerResponseName)]
+            ~ [objectPath]
+            ~ (refersToSymbols ? [symbolsObject] : null)
+            ~ arguments[0 .. firstFlag]
+            ~ ["-L--no-as-needed"]
+            ~ arguments[firstFlag .. $]
             ~ ["-of=" ~ staging.buildPath(imageName)];
         return result;
     }
@@ -370,6 +489,9 @@ public struct ImageBuild {
 // them, so that no input of the build is in one and not in the other.
 private struct Commands {
     string[] compile;
+    // Compiles the references to the linked symbols, or is empty for a build
+    // with none.
+    string[] compileSymbols;
     string[] link;
     // The dependency flags, which the link reads from a file in the staging
     // directory.
@@ -452,19 +574,23 @@ else version (LDC)
     public enum defaultCompiler = "ldc2";
 
 
-private void runCompiler(
-    in string phase, in string[] command, in string directory = null,
-) {
-    import std.process: Config, execute;
+private void runCompiler(in string phase, in string[] command) {
     import std.conv: text;
 
-    const result = execute(command, null, Config.none, size_t.max, directory);
+    const result = compilerResult(command);
     if (result.status != 0) {
         import snakebite.failure.report: SnakebiteException;
 
         throw new SnakebiteException(text("Dependency image ", phase,
             " failed\nCommand: ", command, "\n", result.output));
     }
+}
+
+
+private auto compilerResult(in string[] command) {
+    import std.process: execute;
+
+    return execute(command);
 }
 
 

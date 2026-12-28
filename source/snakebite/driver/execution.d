@@ -394,6 +394,7 @@ public struct CheckedProgram {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
         import snakebite.frontends.syntax.source: CheckBeforeEnd;
+        import snakebite.project.dependencies: linksCode;
         import snakebite.project.loading: Project;
         import core.memory: GC;
         import std.datetime.stopwatch: AutoStart;
@@ -408,7 +409,7 @@ public struct CheckedProgram {
         // The constructors of the dependencies can run when their image
         // loads, and a program that is not valid runs nothing: so the image
         // comes after the compile. A project with no code to link needs none.
-        const hasImage = _sources.linkerFiles.length != 0;
+        const hasImage = _sources.linksCode;
         enum DependencyImage* noImage = null;
         // `auto`: the compile and the run change the program.
         auto made = newProgram(noImage, jit);
@@ -458,12 +459,16 @@ public struct CheckedProgram {
     // Gives the compiled program `made` its dependency image.
     private void addImage(ref LoadedProgram made, in Optimise optimise) {
         import snakebite.image.preparation: ImageSource;
-        import snakebite.project.dependencies: prepareDependencies;
+        import snakebite.project.dependencies:
+            decidesSymbols, prepareDependencies;
 
         // The compile stops at each function that no backend can execute, so
         // the program calls no instance that only the image can hold.
         const source = ImageSource.withNoInstance(
             defersStartup: made.program.startData.hasCEntryPoint,
+            linkedSymbols: _sources.decidesSymbols
+                ? made.program.linkedSymbols
+                : null,
         );
         made.image = prepareDependencies(_directory, _sources, source, optimise);
         made.program.useImage(made.image);
@@ -546,7 +551,9 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
             input.hasDip1000 = true;
         else if (argument == "-revert=dip1000")
             input.hasDip1000 = false;
-        else if (!withNoEffect.canFind(argument)
+        // An argument for the linker is for the image.
+        else if (!argument.startsWith("-L", "-Xcc=")
+                && !withNoEffect.canFind(argument)
                 && !withKnownRules.canFind(argument))
             notImplemented(text("the compiler option `", argument, "`"));
     }

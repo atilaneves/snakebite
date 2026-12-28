@@ -770,33 +770,6 @@ public struct RuntimeTypes {
         return type.vtinfo.ident.toString.idup;
     }
 
-    // The symbol of the class information of `declaration`.
-    private static string classInfoSymbol(ClassDeclaration declaration) {
-        const suffix = declaration.isInterfaceDeclaration is null
-            ? classInfoSuffix
-            : interfaceInfoSuffix;
-        return classSymbol(declaration, suffix);
-    }
-
-    // The symbol of the datum `suffix` of the class `declaration`, as the
-    // code generator of dmd names it.
-    private static string classSymbol(
-        ClassDeclaration declaration, in string suffix,
-    ) {
-        import snakebite.frontend.ast: OutBuffer;
-        import snakebite.frontend.dmd.mangle: completeMangleTargets;
-        import snakebite.frontend.compiler: inFrontend;
-        import std.conv: text;
-
-        // `declaration` can be a class declared local to a function (nested
-        // inside it), whose mangled name recurses through that function's
-        // own mangled signature - see `completeMangleTargets`.
-        completeMangleTargets(declaration);
-        OutBuffer mangled;
-        inFrontend!"mangleToBuffer"(declaration, mangled);
-        return text("_D", mangled[], suffix);
-    }
-
     private Linked!TypeInfo qualified(Type type, Linked!TypeInfo base) {
         import snakebite.language.statics.typedata:
             namedQualifier, qualifiedInfo;
@@ -1076,4 +1049,35 @@ public struct RuntimeTypes {
         }
         return *_structs.insert(declaration, info);
     }
+}
+
+
+// The symbol of the class information of `declaration`.
+public string classInfoSymbol(
+    imported!"snakebite.frontend.ast".ClassDeclaration declaration,
+) {
+    const suffix = declaration.isInterfaceDeclaration is null
+        ? classInfoSuffix
+        : interfaceInfoSuffix;
+    return classSymbol(declaration, suffix);
+}
+
+// The symbol of the datum `suffix` of the class `declaration`, as the
+// code generator of dmd names it.
+private string classSymbol(
+    imported!"snakebite.frontend.ast".ClassDeclaration declaration,
+    in string suffix,
+) {
+    import snakebite.frontend.ast: OutBuffer;
+    import snakebite.frontend.dmd.mangle: completeMangleTargets;
+    import snakebite.frontend.compiler: inFrontend;
+    import std.conv: text;
+
+    // `declaration` can be a class declared local to a function (nested
+    // inside it), whose mangled name recurses through that function's
+    // own mangled signature - see `completeMangleTargets`.
+    completeMangleTargets(declaration);
+    OutBuffer mangled;
+    inFrontend!"mangleToBuffer"(declaration, mangled);
+    return text("_D", mangled[], suffix);
 }

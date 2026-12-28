@@ -294,6 +294,38 @@ public struct Names {
     // lock.
     private SymbolDefinition[string] _definedHere;
 
+    // The names of the thread-local variables that only another object
+    // defines. The program has no `Name` for one: the address is another one
+    // for each thread.
+    private string[] _threadLocal;
+
+    // The program refers to the thread-local variable `symbol`, which only
+    // another object defines.
+    public void referToThreadLocal(string symbol) {
+        // `auto`: `Mutex.lock` is not `const`.
+        auto lock = this.lock;
+        lock.lock;
+        scope(exit) lock.unlock;
+        _threadLocal ~= symbol;
+    }
+
+    // The linked symbols that a compiled program refers to: those with no own
+    // copy in the program. A symbol can be there more than once.
+    public imported!"snakebite.image.linkedsymbols".LinkedSymbol[]
+    linkedSymbols() const {
+        import snakebite.image.linkedsymbols: LinkedSymbol;
+
+        LinkedSymbol[] result;
+        foreach (chunk; _chunks)
+            foreach (ref name; chunk)
+                if (name.symbol.length && name.own is null)
+                    result ~= LinkedSymbol(name.symbol);
+        const isThreadLocal = true;
+        foreach (symbol; _threadLocal)
+            result ~= LinkedSymbol(symbol, isThreadLocal);
+        return result;
+    }
+
     // The class information of `Throwable`: what a cleanup and a handler of
     // each exception catch.
     public Linked!TypeInfo_Class throwableInfo() {

@@ -60,6 +60,22 @@ prepareStartupDependencies(
 }
 
 
+// Whether a program of `sources` can call code that is not D source, so that it
+// needs an image also when no template instance needs one.
+public bool linksCode(in SourceSet sources) @safe {
+    return sources.linkerFiles.length != 0 || sources.decidesSymbols;
+}
+
+
+// Whether the arguments of the native link of `sources` can decide what a
+// symbol of the program means.
+public bool decidesSymbols(in SourceSet sources) @safe {
+    import snakebite.image.linkarguments: LinkArguments;
+
+    return LinkArguments(sources.linkerFlags).decideSymbols;
+}
+
+
 // What the image needs to know of a program.
 private struct Analysis {
     import snakebite.image.preparation: ImageSource;
@@ -72,20 +88,24 @@ private struct Analysis {
 
 
 // The image source of `program`: what the image of a project entry needs
-// from the root code, in the module of `sourceModuleName`.
+// from the root code, in the module of `sourceModuleName`. The caller says if
+// the linker needs the linked symbols (`decidesSymbols`).
 public imported!"snakebite.image.preparation".ImageSource imageSource(
     imported!"snakebite.program".Program program,
+    in imported!"std.typecons".Flag!"withLinkedSymbols" withLinkedSymbols,
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
     import snakebite.image.preparation: ImageSource;
-    import snakebite.project.imagesource: imageDeclarations;
+    import snakebite.project.imagesource: imageNeeds;
 
     ImageSource source;
     withCompilerLock({
+        const needs = imageNeeds(program, withLinkedSymbols);
         source = ImageSource(
             sourceModuleName(program),
             defersStartup(program),
-            imageDeclarations(program),
+            needs.declarations,
+            needs.linkedSymbols,
         );
     });
     return source;
@@ -204,12 +224,11 @@ private struct Preparation {
         }, {
             _sources.dependencies.build;
             DependencyImage built;
-            if (analysis.source.declarations.length
-                    || _sources.linkerFiles.length)
+            if (analysis.source.declarations.length || _build.linksCode)
                 built = prepareImage(_build, analysis.source, analysis.inputs,
                     _imageDirectory);
             return ProjectImageCache.Prepared(built, analysis.inputs
-                ~ _sources.linkerFiles ~ _sources.dependencies.inputs);
+                ~ _build.linkerFiles ~ _sources.dependencies.inputs);
         });
         return hasImage ? image : null;
     }
@@ -236,12 +255,17 @@ private struct Preparation {
         imported!"snakebite.program".Program program,
     ) const {
         import snakebite.image.preparation: ImageSource;
-        import snakebite.project.imagesource: imageDeclarations, imageInputs;
+        import snakebite.project.imagesource: imageInputs, imageNeeds;
+        import std.typecons: Flag;
 
+        const withLinkedSymbols =
+            cast(Flag!"withLinkedSymbols") _build.decidesSymbols;
+        const needs = imageNeeds(program, withLinkedSymbols);
         const source = ImageSource(
             ImageSource.soleModuleName,
             defersStartOf(program),
-            imageDeclarations(program),
+            needs.declarations,
+            needs.linkedSymbols,
         );
         const hasDeclarations = source.declarations.length != 0;
         return Analysis(source, hasDeclarations ? imageInputs(program) : null);

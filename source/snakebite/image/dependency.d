@@ -84,6 +84,8 @@ public struct DependencyImage {
     private alias Modules = extern(C) const(ModuleInfo*)* function(size_t*);
     private Modules _modules;
     import snakebite.host.runtimeentry: RuntimeEntry;
+    import snakebite.image.linkedsymbols: LinkedSymbolTable;
+    private LinkedSymbolTable _linkedSymbols;
     // The image's own function for each function of `RuntimeEntry`, or null.
     // Code in the image calls it and takes its address, so a guest
     // reference must give the same address.
@@ -118,6 +120,8 @@ public struct DependencyImage {
 
         if (_handle is null)
             return null;
+        if (auto address = _linkedSymbols.resolve(name))
+            return address;
         dlerror;
         // const qualifies this description, not the loader's opaque handle.
         const address = dlsym(cast(void*) _handle, name.toStringz);
@@ -159,6 +163,7 @@ private DependencyImage loadImageLocked(in string path) {
     import std.conv: text;
     import snakebite.failure.report: SnakebiteException;
     import snakebite.host.runtimeentry: RuntimeEntry;
+    import snakebite.image.linkedsymbols: LinkedSymbolTable;
 
     const savedHooks = TestHooks.current;
     scope(exit) savedHooks.install;
@@ -187,6 +192,7 @@ private DependencyImage loadImageLocked(in string path) {
     if (image._handle is null)
         throw new SnakebiteException(text("Cannot load dependency image ",
             path, ": ", dlerror.fromStringz));
+    image._linkedSymbols = LinkedSymbolTable.of(image._handle);
     image._modules = cast(DependencyImage.Modules) dlsym(image._handle,
         "snakebite_dependency_image_modules_v1");
     if (image._modules !is null) {

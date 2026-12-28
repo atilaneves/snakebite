@@ -7,25 +7,40 @@ private:
 import std.typecons: Flag, No, Yes;
 
 
-// The declarations of the image source of `program` (`ImageSource`), or
-// empty when the program needs no native template instance. The part of the
+// What the root code of a program needs of the dependency image.
+public struct ImageNeeds {
+    import snakebite.image.linkedsymbols: LinkedSymbol;
+
+    // As in `ImageSource`.
+    public string declarations;
+    public const(LinkedSymbol)[] linkedSymbols;
+}
+
+
+// What `program` needs of the image. The linked symbols are found only with
+// `Yes.withLinkedSymbols`, for a project whose linker arguments can decide what
+// a symbol means. The declarations are those of the image source of `program`
+// (`ImageSource`), or empty when the program needs no native template instance. The part of the
 // registry of the image source is one of them
 // (`DependencyImage.registryPartName`).
 //
 // Takes the frontend lock: a parse on another thread appends template
 // instances to the member list of a root module it does not own, and that
 // must not happen while this walk iterates the list.
-public string imageDeclarations(imported!"snakebite.program".Program program) {
+public ImageNeeds imageNeeds(
+    imported!"snakebite.program".Program program,
+    in Flag!"withLinkedSymbols" withLinkedSymbols,
+) {
     import snakebite.frontend.compiler: withCompilerLock;
 
-    string source;
+    ImageNeeds needs;
     withCompilerLock({
-        scope collector = new Collector(program);
+        scope collector = new Collector(program, withLinkedSymbols);
         foreach (module_; program.rootModules)
             module_.accept(collector);
-        source = collector.source;
+        needs = ImageNeeds(collector.source, collector.linkedSymbols);
     });
-    return source;
+    return needs;
 }
 
 
@@ -34,7 +49,7 @@ public string imageDeclarations(imported!"snakebite.program".Program program) {
 // change of one can change the code of a template instance while its name stays
 // the same.
 //
-// Takes the frontend lock for the same reason as `imageDeclarations`.
+// Takes the frontend lock for the same reason as `imageNeeds`.
 public string[] imageInputs(imported!"snakebite.program".Program program) {
     import std.algorithm.iteration: filter;
     import std.algorithm.sorting: sort;
@@ -105,8 +120,11 @@ private extern(C++) class Collector
     import snakebite.frontend.declarationcollector: DeclarationCollector;
     alias visit = DeclarationCollector.visit;
 
-    import snakebite.frontend.ast: CallExp, DelegateExp, Dsymbol,
-        FuncDeclaration, Module, TemplateInstance, Type, VarExp;
+    import snakebite.frontend.ast: CallExp, ClassDeclaration, Declaration,
+        DelegateExp, Dsymbol, FuncDeclaration, Module, NewExp, SymOffExp,
+        TemplateInstance, Type, VarExp;
+    import snakebite.image.linkedsymbols: LinkedSymbol;
+    import snakebite.language.call.selection: CallSelection;
     import snakebite.program: Program;
     import std.string: fromStringz;
     import std.conv: text;
@@ -140,10 +158,99 @@ private extern(C++) class Collector
         interface_ = "interface",
     }
 
-    this(Program program) {
+    private Flag!"withLinkedSymbols" _withLinkedSymbols;
+    // The symbols that a reference in the program names, by their names.
+    private LinkedSymbol[string] _linkedSymbols;
+    // The declarations that `refer` got.
+    private bool[Declaration] _referred;
+    private CallSelection _selection;
+
+    extern(D) this(
+        Program program, in Flag!"withLinkedSymbols" withLinkedSymbols,
+    ) {
         _program = program;
-        foreach (module_; program.rootModules)
+        _withLinkedSymbols = withLinkedSymbols;
+        _selection.whereDefined = (function_) =>
+            _program.whereDefined(function_);
+        foreach (module_; program.rootModules) {
             collectModules(module_);
+            if (withLinkedSymbols)
+                referToImportsOf(module_);
+        }
+    }
+
+    // The code generator of dmd names only the records of the modules that the
+    // analysis says to have one.
+    private extern(D) void referToImportsOf(Module module_) {
+        import snakebite.frontend.dmd.functions: prettyNameOf;
+        import snakebite.image.linkedsymbols: moduleRecord;
+
+        if (_program.checks.betterC)
+            return;
+        foreach (imported_; module_.aimports)
+            if (imported_.needmoduleinfo && !_program.isRootOwned(imported_))
+                addSymbol(imported_.prettyNameOf.moduleRecord.name);
+    }
+
+    private extern(D) LinkedSymbol[] linkedSymbols() {
+        import std.algorithm.sorting: sort;
+        import std.array: array;
+
+        return _linkedSymbols.values.sort.array;
+    }
+
+    private extern(D) void addSymbol(
+        in string name, in bool isThreadLocal = false,
+    ) {
+        _linkedSymbols[name] = LinkedSymbol(name, isThreadLocal);
+    }
+
+    // The code around the visit refers to `declaration`. The symbol is one for
+    // the linker when the build compiles that code and another object defines
+    // the declaration.
+    private extern(D) void refer(Declaration declaration) {
+        import snakebite.frontend.dmd.mangle: mangledNameOf, nativeSymbolName;
+        import snakebite.frontend.typefacts: isThreadLocalStorage;
+
+        if (!_withLinkedSymbols || declaration in _referred)
+            return;
+        // A function that the build does not compile can come before one that
+        // it does.
+        if (_current !is null && !isDefinedByProgram(_current))
+            return;
+        _referred[declaration] = true;
+        if (isDefinedByProgram(declaration))
+            return;
+        if (auto function_ = declaration.isFuncDeclaration) {
+            if (_program.linkedFunctionOf(function_) is function_
+                    && !function_.isIntrinsic && _selection
+                        .decisionOf(function_).route == CallSelection.Route.native)
+                addSymbol(mangledNameOf(function_).idup);
+        } else if (auto variable = declaration.isVarDeclaration)
+            if (variable.isDataseg
+                    && _program.linkedVariableOf(variable) is variable)
+                addSymbol(
+                    nativeSymbolName(variable), variable.isThreadLocalStorage);
+    }
+
+    private extern(D) void referToClass(ClassDeclaration declaration) {
+        import snakebite.language.statics.typeinfo: classInfoSymbol;
+
+        if (_withLinkedSymbols && !isDefinedByProgram(declaration)
+                && (_current is null || isDefinedByProgram(_current)))
+            addSymbol(classInfoSymbol(declaration));
+    }
+
+    private extern(D) bool isDefinedByProgram(Dsymbol declaration) {
+        import snakebite.language.definition: Definition;
+
+        final switch (_program.whereDefined(declaration)) with (Definition) {
+            case rootOwned:
+            case rootOrElsewhere:
+                return true;
+            case definedElsewhere:
+                return false;
+        }
     }
 
     private extern(D) void collectModules(Module module_) {
@@ -622,22 +729,69 @@ private extern(C++) class Collector
     }
 
     override void visit(CallExp expression) {
-        if (expression.f !is null)
+        import snakebite.frontend.dmd.dispatch: usesVtable;
+
+        if (expression.f !is null) {
+            // A call through the vtable names no symbol.
+            if (!usesVtable(expression.f, expression.directcall))
+                refer(expression.f);
             expression.f.accept(this);
+        }
         super.visit(expression);
+    }
+
+    override void visit(NewExp expression) {
+        import snakebite.frontend.typefacts: baseType;
+
+        if (expression.member !is null)
+            refer(expression.member);
+        if (auto type = expression.newtype.baseType.isTypeClass)
+            referToClass(type.sym);
+        super.visit(expression);
+    }
+
+    override void visit(ClassDeclaration declaration) {
+        if (_withLinkedSymbols && isDefinedByProgram(declaration)) {
+            foreach (base; *declaration.baseclasses)
+                referToClass(base.sym);
+            // The vtable has the inherited functions.
+            foreach (symbol; declaration.vtbl)
+                if (auto function_ = symbol.isFuncDeclaration)
+                    refer(function_);
+        }
+        super.visit(declaration);
+    }
+
+    override void visit(SymOffExp expression) {
+        refer(expression.var);
     }
 
     override void visit(VarExp expression) {
         if (_current !is null && _program.isRootOwned(expression.var))
             _needsRoot[_current] = true;
+        refer(expression.var);
         if (auto function_ = expression.var.isFuncDeclaration)
             function_.accept(this);
     }
 
     override void visit(DelegateExp expression) {
+        refer(expression.func);
         expression.func.accept(this);
         super.visit(expression);
     }
+}
+
+
+// Whether LDC compiles a call of `function_` inline, so that no object has it.
+private bool isIntrinsic(
+    imported!"snakebite.frontend.ast".FuncDeclaration function_,
+) {
+    version (LDC) {
+        import gen.dpragma: LDCPragma;
+
+        return function_.llvmInternal != LDCPragma.LLVMnone;
+    } else
+        return false;
 }
 
 
