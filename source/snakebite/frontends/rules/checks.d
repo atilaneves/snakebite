@@ -827,12 +827,14 @@ private bool isValidNow(Lookup)(
     const kind = declaration.import_.isNone
         ? scope_.node(declaration.node).kind
         : Node.Kind.importedName;
+    const isAlias = kind == Node.Kind.alias_ || kind == Node.Kind.importedName;
+    const read = isAlias ? NameRead.checkAlias : NameRead.resolve;
     const meaning = moduleMeaningAt(
         elaboration,
         scope_,
         declaration.name,
         declaration.start,
-        NameRead.resolve,
+        read,
     );
     if (!meaning.isValid) {
         if (kind == Node.Kind.importedName)

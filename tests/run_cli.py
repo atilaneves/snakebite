@@ -11219,6 +11219,119 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 86, id="mixin_invalidates_a_failed_search_in_its_module",
         ),
+        pytest.param(
+            {
+                "app/a.d": "import mc;\n",
+                "app/mc.d": "import ma;\nstatic import md; alias aa = md.aa;\n",
+                "lib/mb.d": "public import md;\n",
+                "lib/md.d": "void marker() {}\nstatic if (true) enum aa = 1;\n",
+                "lib/ma.d": ASK + "import mc; import mb;\n",
+            },
+            "v", 2, id="early_alias_lookup_reaches_a_condition_after_a_function",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK + "import mb; import mc;\n",
+                "lib/mb.d": "public import md;\n",
+                "lib/mc.d": "static import md; alias aa = md.aa;\n",
+                "lib/md.d": "struct Empty {}\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 2, id="alias_lookup_reaches_a_condition_after_an_empty_struct",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+                "lib/mc.d": "public import md : aa;\n",
+                "lib/md.d": "private enum aa = 1;\n",
+            },
+            "v", 86, id="later_probe_can_use_an_alias_after_the_first_probe_fails",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mc;\n",
+                "app/mc.d": "import ma;\npublic import md;\n",
+                "lib/md.d": "private enum aa = 1;\n",
+                "lib/ma.d": (
+                    "static if (is(typeof(aa))) enum first = true;\n"
+                    "else enum first = false;\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+            },
+            "v", 81, id="condition_applies_protection_before_the_next_declaration",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "enum first = is(typeof(aa));\n"
+                "enum v = 80 + (first ? 1 : 0)\n"
+                "    + (is(typeof(mb.aa)) ? 2 : 0);\nimport mb;\n",
+                "lib/mb.d": "public import mc : aa = outer;\n",
+                "lib/mc.d": "static import md; alias inner = md.aa;\n"
+                "alias outer = inner;\n",
+                "lib/md.d": "enum aa = 1;\n",
+            },
+            "v", 83, id="selective_import_reaches_a_chain_of_deferred_aliases",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mc;\n",
+                "app/mc.d": (
+                    "import ma;\nstatic import md; alias aa = md.aa;\n"
+                    "enum observe(T) = is(typeof(aa));\n"
+                ),
+                "lib/md.d": "static if (true) enum aa = 1;\n",
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (mc.observe!int ? 2 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+            },
+            "v", 87, id="template_can_use_an_alias_read_before_its_declaration",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(bb)) ? 2 : 0);\nimport mc; import md;\n"
+                ),
+                "lib/mc.d": "static import md; alias aa = md.aa;\n",
+                "lib/md.d": "enum aa = 1;\nstatic if (true) enum bb = 2;\n",
+            },
+            "v", 81, id="alias_type_path_can_find_a_member_before_module_analysis",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(bb)) ? 4 : 0);\nimport mc;\n"
+                ),
+                "lib/mc.d": "public import md : aa, bb;\n",
+                "lib/md.d": "enum aa = 1;\nprivate enum bb = 2;\n",
+            },
+            "v", 86, id="first_probe_checks_all_names_in_a_selective_import",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK + "import mb; import mc;\n",
+                "lib/mb.d": "public import md;\n",
+                "lib/mc.d": "static import md; alias aa = md.aa;\n",
+                "lib/md.d": (
+                    "static if (true) enum aa = 1;\n"
+                    "auto marker() { return 1; }\n"
+                ),
+            },
+            "v", 2, id="unproved_later_analysis_keeps_an_earlier_insertion",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(

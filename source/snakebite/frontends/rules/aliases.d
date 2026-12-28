@@ -204,7 +204,7 @@ private Meaning memberOfPath(Lookup)(
     in Meaning base,
     DeclarationSite* target = null,
 ) {
-    import snakebite.frontends.rules.names: memberOfModule;
+    import snakebite.frontends.rules.names: memberOfModule, QualifiedRead;
     import snakebite.frontends.rules.properties: isOfEachType, memberNamed;
     import snakebite.frontends.syntax.representation: DotParts;
 
@@ -214,7 +214,9 @@ private Meaning memberOfPath(Lookup)(
         return base;
     const name = scope_.identifierAt(scope_.parts!DotParts(node).name);
     if (base.isModule)
-        return memberOfModule(elaboration, scope_, node, base, name, target);
+        return memberOfModule(
+            elaboration, scope_, node, base, name, target, QualifiedRead.alias_,
+        );
     const own = typeOfPart(elaboration, base);
     if (own.isNull) {
         const member = memberNamed(elaboration, scope_, node, base, name);

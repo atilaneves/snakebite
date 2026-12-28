@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
-import snakebite.frontends.rules.importedmodules: isAdded;
+import snakebite.frontends.rules.importedmodules: isAdded, OnlyPublic;
 import snakebite.frontends.rules.names: Found;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex, ModuleIndex;
@@ -45,32 +45,43 @@ package struct DeclarationSite {
 // the pass comes to its position in the module.
 package struct AnalysisProgress {
     private enum endOfModule = uint.max;
-    // A null position means that an event could not be analysed.
-    private Nullable!uint[ModuleIndex] _position;
-    private bool[DeclarationSite] _early;
+    // The byte reached even if the next event cannot be analysed.
+    private ModulePlace[ModuleIndex] _places;
+    private Nullable!Found[DeclarationSite] _early;
     private Search[ModuleIndex] _searches;
+
+    private struct ModulePlace {
+        private uint _position;
+        private bool _isUncertain;
+    }
 
     // A module keeps the last search, including a miss. Searches with other
     // flags replace it and adding a member invalidates it.
     private struct Search {
         private IdentifierNumber _name;
+        private OnlyPublic _onlyPublic;
         private Found _found;
     }
 
     package const(Found)* cachedSearch(
         in ModuleIndex module_,
         in IdentifierNumber name,
+        in OnlyPublic onlyPublic,
     ) const {
         const search = module_ in _searches;
-        return search !is null && search._name == name ? &search._found : null;
+        return search !is null && search._name == name
+                && search._onlyPublic == onlyPublic
+            ? &search._found
+            : null;
     }
 
     package void cacheSearch(
         in ModuleIndex module_,
         in IdentifierNumber name,
+        in OnlyPublic onlyPublic,
         in Found found,
     ) {
-        _searches[module_] = Search(name, found);
+        _searches[module_] = Search(name, onlyPublic, found);
     }
 
     package void clearSearch(in ModuleIndex module_) {
@@ -80,17 +91,35 @@ package struct AnalysisProgress {
     package bool completed(in ModuleIndex module_) const
         @safe @nogc nothrow pure
     {
-        const position = module_ in _position;
-        return position !is null && !position.isNull
-            && position.get == endOfModule;
+        const place = module_ in _places;
+        return place !is null && place._position == endOfModule;
+    }
+
+    private void markUncertain(in ModuleIndex module_) {
+        // `auto`: the module can have reached part of its text already.
+        auto place = module_ in _places;
+        if (place is null)
+            _places[module_] = ModulePlace(uint.min, /*isUncertain*/ true);
+        else
+            place._isUncertain = true;
     }
 
     package void noteAnalysis(in DeclarationSite site) {
-        _early[site] = true;
+        if (site !in _early)
+            _early[site] = Nullable!Found.init;
     }
 
     package bool analysedEarly(in DeclarationSite site) const {
         return (site in _early) !is null;
+    }
+
+    package Nullable!Found importedTarget(in DeclarationSite site) const {
+        const target = site in _early;
+        return target is null ? Nullable!Found.init : *target;
+    }
+
+    package void noteImportedTarget(in DeclarationSite site, in Found target) {
+        _early[site] = Nullable!Found(target);
     }
 }
 
@@ -283,11 +312,11 @@ package DeclarationPhase declarationPhase(Lookup)(
         return DeclarationPhase.earlier;
     const progress = progressAtUse(elaboration);
     if (progress !is null) {
-        const reached = module_ in progress._position;
-        if (reached !is null && !reached.isNull && start < reached.get)
+        const reached = module_ in progress._places;
+        if (reached !is null && start < reached._position)
             return DeclarationPhase.earlier;
-        if (progress._position[place.module_].isNull
-                || (reached !is null && reached.isNull))
+        if (progress._places[place.module_]._isUncertain
+                || (reached !is null && reached._isUncertain))
             return DeclarationPhase.uncertain;
         return DeclarationPhase.later;
     }
@@ -311,11 +340,8 @@ package void analyseImportedModule(Lookup)(
     // `auto`: the module can advance the first pass.
     auto progress = progressAtUse(elaboration, ReadOrder.atImport);
     if (progress !is null
-            && !progress._position[elaboration.analysisPlace.module_].isNull
-            && advanceModule(
-            elaboration, *progress, module_, AnalysisPlace.init,
-        ) == Advance.uncertain)
-        progress._position[module_].nullify;
+            && !progress._places[elaboration.analysisPlace.module_]._isUncertain)
+        advanceModule(elaboration, *progress, module_, AnalysisPlace.init);
 }
 
 
@@ -328,9 +354,10 @@ package void applyingSelectiveImport(Lookup)(
     // `auto`: the duration of the lookup gives it a target.
     auto place = elaboration.analysisPlace;
     place.progress = new AnalysisProgress;
-    place.progress._position[place.module_] = Nullable!uint(place.position);
-    place.progress._position[module_] =
-        Nullable!uint(AnalysisProgress.endOfModule);
+    place.progress._places[place.module_] =
+        AnalysisProgress.ModulePlace(place.position);
+    place.progress._places[module_] =
+        AnalysisProgress.ModulePlace(AnalysisProgress.endOfModule);
     elaboration.analysisPlace = place;
 }
 
@@ -342,14 +369,14 @@ package AnalysisProgress* progressAtUse(Lookup)(
     in ReadOrder read = ReadOrder.atName,
 ) {
     const place = elaboration.analysisPlace;
-    if (place.progress !is null && place.module_ in place.progress._position)
+    if (place.progress !is null && place.module_ in place.progress._places)
         return elaboration.analysisPlace.progress;
     if (read == ReadOrder.atName && elaboration.isRoot(place.module_))
         return null;
     // `auto`: the first pass changes it.
     auto progress = new AnalysisProgress;
-    progress._position[elaboration.objectModule] =
-        Nullable!uint(AnalysisProgress.endOfModule);
+    progress._places[elaboration.objectModule] =
+        AnalysisProgress.ModulePlace(AnalysisProgress.endOfModule);
     foreach (root; elaboration.roots) {
         final switch (advanceModule(elaboration, *progress, root, place))
                 with (Advance) {
@@ -359,7 +386,7 @@ package AnalysisProgress* progressAtUse(Lookup)(
                 return progress;
             case uncertain:
                 // A later event cannot undo an import already analysed.
-                progress._position[place.module_] = Nullable!uint.init;
+                progress.markUncertain(place.module_);
                 elaboration.analysisPlace =
                     AnalysisPlace(place.module_, place.position, progress);
                 return progress;
@@ -395,12 +422,16 @@ private Advance advanceModule(Lookup)(
     import snakebite.frontends.syntax.representation: Condition;
     import std.algorithm.comparison: min;
 
-    if (module_ in progress._position)
+    if (module_ in progress._places)
         return Advance.complete;
-    progress._position[module_] = Nullable!uint(uint.min);
+    progress._places[module_] = AnalysisProgress.ModulePlace.init;
     const scope_ = elaboration.scopeOf(module_);
-    if (scope_.hasHiddenNames)
+    Advance stopAdvancing() {
+        progress.markUncertain(module_);
         return Advance.uncertain;
+    }
+    if (scope_.hasHiddenNames)
+        return stopAdvancing;
     // `auto`: the saved first pass can remain active.
     auto saved = elaboration.analysisPlace;
     scope(exit) elaboration.analysisPlace = saved;
@@ -421,8 +452,8 @@ private Advance advanceModule(Lookup)(
             ? end
             : scope_.source.placeInFile(scope_.import_(imports.front).start);
         const next = min(end, nextDeclaration, nextCondition, nextImport);
-        const atInsertion = next != progress._position[module_].get;
-        progress._position[module_] = Nullable!uint(next);
+        const atInsertion = next != progress._places[module_]._position;
+        progress._places[module_]._position = next;
         if (next == end)
             return hasUse ? Advance.atUse : Advance.complete;
         elaboration.analysisPlace = AnalysisPlace(module_, next, &progress);
@@ -460,10 +491,13 @@ private Advance advanceModule(Lookup)(
                 elaboration.pathOf(module_, index),
             );
             if (imported.isNone)
-                return Advance.uncertain;
-            const result = advanceModule(elaboration, progress, imported, use);
-            if (result != Advance.complete)
-                return result;
+                return stopAdvancing;
+            final switch (advanceModule(elaboration, progress, imported, use))
+                    with (Advance) {
+                case complete: break;
+                case atUse: return atUse;
+                case uncertain: return stopAdvancing;
+            }
         } else {
             const index = declarations.front;
             declarations.popFront;
@@ -474,7 +508,7 @@ private Advance advanceModule(Lookup)(
             if (atInsertion && scope_.source.isMixed(item.start))
                 progress.clearSearch(module_);
             if (!advanceDeclaration(elaboration, scope_, index))
-                return Advance.uncertain;
+                return stopAdvancing;
         }
     }
 }
@@ -536,14 +570,15 @@ private bool advanceDeclaration(Lookup)(
 }
 
 
-// A literal of a built-in type requires no name lookup or compile-time call.
+// Whether the first pass can need another declaration.
 private bool canDemandModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
     in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
 ) {
     import snakebite.frontends.syntax.representation:
-        EnumConstantParts, Node, StaticVariableParts, Template,
+        AggregateParts, EnumConstantParts, Node, ParameterParts,
+        StaticVariableParts, Template,
         TemplateParameterParts;
     import snakebite.frontends.rules.declarations: templateOf;
 
@@ -557,6 +592,16 @@ private bool canDemandModule(Lookup)(
     if (kind == Node.Kind.template_) {
         const index_ = templateOf(scope_, node);
         const header = scope_.template_(index_);
+        if (header.form == Template.Form.function_) {
+            if (!isBuiltInType(scope_, header.type))
+                return true;
+            return scope_.calledWith(index_).any!((parameter) {
+                const parts = scope_.parts!ParameterParts(parameter);
+                return !isBuiltInType(scope_, parts.type)
+                    || !scope_.isAbsent(parts.default_)
+                    || !scope_.attributesOf(parameter).isNone;
+            });
+        }
         if (header.form != Template.Form.constant
                 || !scope_.isAbsent(header.type)
                 || !scope_.isAbsent(header.constraint))
@@ -569,6 +614,12 @@ private bool canDemandModule(Lookup)(
                 return true;
         }
         return false;
+    }
+    if (kind == Node.Kind.aggregate) {
+        const parts = scope_.parts!AggregateParts(node);
+        return scope_.node(parts.keyword).kind == Node.Kind.bases
+            || (!scope_.isAbsent(parts.members)
+                && !scope_.children(parts.members).empty);
     }
     if (kind == Node.Kind.staticVariable) {
         const parts = scope_.parts!StaticVariableParts(node);
@@ -585,6 +636,21 @@ private bool canDemandModule(Lookup)(
         || value == Node.Kind.floating_ || value == Node.Kind.string_
         || value == Node.Kind.null_;
     return !hasLiteral || !scope_.isAbsent(parts.type);
+}
+
+
+// Types whose text needs no name lookup or compile-time evaluation.
+private bool isBuiltInType(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) @safe {
+    import snakebite.frontends.syntax.representation: Node;
+
+    const kind = scope_.node(node).kind;
+    if (kind == Node.Kind.basicType)
+        return true;
+    return (kind == Node.Kind.pointer || kind == Node.Kind.qualified)
+        && isBuiltInType(scope_, scope_.firstChild(node));
 }
 
 

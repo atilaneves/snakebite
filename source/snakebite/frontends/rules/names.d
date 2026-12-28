@@ -761,6 +761,7 @@ package enum NameRead {
     lookup,
     analyse,
     resolve,
+    checkAlias,
 }
 
 
@@ -787,7 +788,10 @@ package Meaning moduleMeaningAt(Lookup)(
             && canUseCachedName(elaboration, scope_, name))
         return known;
     elaboration.checkStackAt(scope_, position);
-    elaboration.bindName(scope_.module_, name, Meaning.inProgress);
+    // Following the alias can reconstruct an earlier use of the same name.
+    // The root check has not started analysis of that use.
+    if (read != NameRead.checkAlias)
+        elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const numOrderedUses = elaboration.numOrderedUses;
     const meaning = found(elaboration, scope_, name, position, target);
     const isOrdered = elaboration.numOrderedUses != numOrderedUses;
@@ -1021,6 +1025,7 @@ package Meaning memberOfModule(Lookup)(
     in Meaning base,
     in IdentifierNumber identifier,
     DeclarationSite* target = null,
+    in QualifiedRead read = QualifiedRead.expression,
 ) {
     import snakebite.frontends.rules.properties: isOfEachType, isOfType;
 
@@ -1069,10 +1074,27 @@ package Meaning memberOfModule(Lookup)(
     }
     if (from.isNone)
         return Meaning.invalid;
+    if (read == QualifiedRead.alias_) {
+        // DMD first searches a type path without analysing the module.
+        // Only a miss makes it try the path as an expression.
+        const direct = searchModule(
+            elaboration, scope_.module_, from, identifier, use, OnlyPublic.no,
+        );
+        if (direct.isNamed || direct._hasError)
+            return canUseBinding(elaboration, scope_.module_, direct, use)
+                ? readFound(elaboration, direct, NameAccess.qualified, target)
+                : Meaning.invalid;
+    }
     analyseImportedModule(elaboration, from);
     const found = publicMeaning(elaboration, scope_.module_, from, identifier, use);
     const meaning = readFound(elaboration, found, NameAccess.qualified, target);
     return meaning == Meaning.unset ? Meaning.invalid : meaning;
+}
+
+
+package enum QualifiedRead {
+    expression,
+    alias_,
 }
 
 
@@ -1293,8 +1315,9 @@ package(snakebite.frontends) bool isActive(Lookup)(
             scope_.condition(condition).start,
             "a `static if` with a condition that asks for what is in it",
         );
-    const atDeclaration =
-        state == Condition.State.waiting && read == ConditionRead.declaration;
+    // Reconstructing the first pass must also replay the lookups of a
+    // condition whose branch the rules already know.
+    const atDeclaration = read == ConditionRead.declaration;
     if (state != Condition.State.unknown && !atDeclaration)
         return state == Condition.State.taken;
     if (!isActive(elaboration, scope_, scope_.condition(condition).outer))
@@ -1336,6 +1359,7 @@ package Meaning boundMeaning(Lookup)(
     in Declaration binding,
     in NameAccess access = NameAccess.open,
     DeclarationSite* target = null,
+    in DeclarationSite site = DeclarationSite.init,
 ) {
     // `import a = b;` binds the module.
     if (binding.importedName.isNone)
@@ -1344,25 +1368,78 @@ package Meaning boundMeaning(Lookup)(
             /*isImported*/ true,
         );
     const from = elaboration.importedModule(scope_.module_, binding.import_);
-    const identifier = scope_.identifierOf(binding.importedName);
-    // `auto`: an outer lookup can still be analysing its module.
+    // `auto`: the root check can borrow the target's declarations.
     auto outer = elaboration.analysisPlace;
     const isRootCheck = outer.progress is null
         && elaboration.isRoot(outer.module_);
     if (isRootCheck)
         applyingSelectiveImport(elaboration, from);
-    else
-        analyseImportedModule(elaboration, from);
     scope(exit) {
         if (isRootCheck)
             elaboration.analysisPlace = outer;
     }
+    // `auto`: an inaccessible target needs the order of the actual import.
+    auto found = selectiveTarget(elaboration, scope_, binding, from, site);
+    if (isRootCheck && found._hasError) {
+        elaboration.analysisPlace = outer;
+        found = selectiveTarget(elaboration, scope_, binding, from, site);
+    }
+    const meaning = readFound(elaboration, found, access, target);
+    return meaning == Meaning.unset ? Meaning.invalid : meaning;
+}
+
+
+// A selective import applies its access check once. A gagged diagnostic can
+// fail the current probe while leaving the binding usable by later probes.
+private Found selectiveTarget(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Declaration binding,
+    in ModuleIndex from,
+    in DeclarationSite site,
+) {
+    analyseImportedModule(elaboration, from);
+    // `auto`: the first lookup records the target with the binding.
+    auto progress = elaboration.analysisPlace.progress;
+    if (progress is null || site.declaration.isNone)
+        return searchImportTarget(elaboration, scope_, binding, from);
+    const known = progress.importedTarget(site);
+    if (!known.isNull)
+        return known.get;
+
+    // DMD checks all selected names when it analyses their import.
+    Found result;
+    bool hasError;
+    foreach (index; scope_.declarationIndices) {
+        const selected = scope_.declaration(index);
+        if (selected.import_ != binding.import_)
+            continue;
+        // `auto`: its diagnostic belongs only to this first attempt.
+        auto found = searchImportTarget(elaboration, scope_, selected, from);
+        hasError = hasError || found._hasError;
+        found._hasError = false;
+        progress.noteImportedTarget(DeclarationSite(scope_.module_, index), found);
+        if (index == site.declaration)
+            result = found;
+    }
+    result._hasError = hasError;
+    return result;
+}
+
+
+private Found searchImportTarget(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Declaration binding,
+    in ModuleIndex from,
+) {
     const use = NameUse(scope_.module_, binding.start);
-    const found =
-        publicMeaning(elaboration, scope_.module_, from, identifier, use);
-    return found.isNamed
-        ? readFound(elaboration, found, access, target)
-        : Meaning.invalid;
+    const identifier = scope_.identifierOf(binding.importedName);
+    // `auto`: access to a target can fail the lookup that first resolves it.
+    auto found = searchModule(elaboration, scope_.module_, from, identifier, use);
+    found._hasError = found._hasError || !found.isNamed
+        || !canUseBinding(elaboration, scope_.module_, found, use);
+    return found;
 }
 
 
@@ -1386,7 +1463,7 @@ package void checkMissingName(in Scope scope_, in Declaration binding) @safe {
 package struct Found {
     private Meaning meaning = Meaning.unset;
     private DeclarationSite _binding;
-    private bool _isAmbiguous;
+    private bool _hasError;
 
     private bool isNamed() const @safe @nogc nothrow pure {
         return !_binding.declaration.isNone || meaning != Meaning.unset;
@@ -1413,23 +1490,30 @@ private Meaning readFound(Lookup)(
     in NameAccess access = NameAccess.open,
     DeclarationSite* target = null,
 ) {
-    const meaning = resolveFound(elaboration, found, access, target);
-    return found._isAmbiguous ? Meaning.invalid : meaning;
+    const resolved = resolveFound(elaboration, found, access);
+    if (target !is null && !resolved._target.declaration.isNone)
+        *target = resolved._target;
+    return found._hasError ? Meaning.invalid : resolved._meaning;
 }
 
 
-private Meaning resolveFound(Lookup)(
+private struct ResolvedBinding {
+    private Meaning _meaning;
+    private DeclarationSite _target;
+}
+
+
+private ResolvedBinding resolveFound(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Found found,
     in NameAccess access,
-    DeclarationSite* target = null,
 ) {
     import snakebite.frontends.rules.aliases: aliasedMeaning;
     import snakebite.frontends.syntax.representation: AliasParts;
 
     const binding = found._binding;
     if (binding.declaration.isNone)
-        return found.meaning;
+        return ResolvedBinding(found.meaning);
     const scope_ = elaboration.scopeOf(binding.module_);
     if (scope_.declaration(binding.declaration).import_.isNone)
         elaboration.demandDeclaration(binding.module_, binding.declaration);
@@ -1440,21 +1524,31 @@ private Meaning resolveFound(Lookup)(
             && (access == NameAccess.open
                 || needsDeclaration(scope_, declaration)))
         progress.noteAnalysis(binding);
-    if (target !is null)
-        *target = binding;
-    if (!declaration.import_.isNone)
-        return boundMeaning(elaboration, scope_, declaration, access, target);
+    // `auto`: an alias can give the binding the identity of its target.
+    auto resolved = ResolvedBinding(Meaning.unset, binding);
+    if (!declaration.import_.isNone) {
+        resolved._meaning = boundMeaning(
+            elaboration, scope_, declaration, access, &resolved._target, binding,
+        );
+        return resolved;
+    }
     if (scope_.node(declaration.node).kind == Node.Kind.alias_) {
         const value = scope_.parts!AliasParts(declaration.node).value;
-        return aliasedMeaning(elaboration, scope_, value, target);
+        // A deferred alias can lead to another alias in this module. That
+        // alias also resolves at this use.
+        resolved._meaning = aliasedMeaning(
+            elaboration, scope_, value, &resolved._target,
+        );
+        return resolved;
     }
-    return moduleMeaningAt(
+    resolved._meaning = moduleMeaningAt(
         elaboration,
         scope_,
         declaration.name,
         declaration.start,
         NameRead.resolve,
     );
+    return resolved;
 }
 
 
@@ -1543,23 +1637,27 @@ private Found searchedMeaning(Lookup)(
             identifier,
             use,
         );
-        const isAmbiguous = result._isAmbiguous || found._isAmbiguous;
-        result._isAmbiguous = isAmbiguous;
+        // `auto`: resolving either binding can give an error.
+        auto hasError = result._hasError || found._hasError;
+        result._hasError = hasError;
         if (!found.isNamed)
             return true;
         if (!result.isNamed) {
             result = found;
-            result._isAmbiguous = isAmbiguous;
+            result._hasError = hasError;
             return true;
         }
         if (found.sameBinding(result))
             return true;
-        DeclarationSite prior;
-        DeclarationSite next;
-        const first =
-            resolveFound(elaboration, result, NameAccess.compare, &prior);
-        const second =
-            resolveFound(elaboration, found, NameAccess.compare, &next);
+        const resolvedFirst = resolveFound(elaboration, result, NameAccess.compare);
+        const resolvedNext = resolveFound(elaboration, found, NameAccess.compare);
+        const first = resolvedFirst._meaning;
+        const second = resolvedNext._meaning;
+        const prior = resolvedFirst._target;
+        const next = resolvedNext._target;
+        hasError = hasError
+            || first == Meaning.invalid || second == Meaning.invalid;
+        result._hasError = hasError;
         const hasSameTarget = !prior.declaration.isNone && prior == next;
         const hasNoTarget = prior.declaration.isNone && next.declaration.isNone;
         const isSame =
@@ -1568,7 +1666,7 @@ private Found searchedMeaning(Lookup)(
             const previous = protection(elaboration, result);
             if (previous < protection(elaboration, found)) {
                 result = found;
-                result._isAmbiguous = isAmbiguous;
+                result._hasError = hasError;
             }
             return true;
         }
@@ -1576,7 +1674,7 @@ private Found searchedMeaning(Lookup)(
             && (second.isSymbol || second.isFunction);
         if (canOverload)
             scope_.notImplementedAt(position, "one name in two imported modules");
-        result._isAmbiguous = true;
+        result._hasError = true;
         return false;
     }
 
@@ -1639,30 +1737,38 @@ private Found publicMeaning(Lookup)(
     in IdentifierNumber identifier,
     in NameUse use,
 ) {
-    const found = exportedName(elaboration, user, from, identifier, use);
-    if (found._binding.declaration.isNone)
-        return found;
-    const isVisible = isVisibleAtUse(
+    const found = searchModule(elaboration, user, from, identifier, use);
+    return canUseBinding(elaboration, user, found, use)
+        ? found
+        : Found(Meaning.unset, DeclarationSite.init, found._hasError);
+}
+
+
+private bool canUseBinding(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex user,
+    in Found found,
+    in NameUse use,
+) {
+    return found._binding.declaration.isNone || isVisibleAtUse(
         elaboration,
         user,
         found._binding.module_,
         found._binding.declaration,
         use,
     );
-    return isVisible
-        ? found
-        : Found(Meaning.unset, DeclarationSite.init, found._isAmbiguous);
 }
 
 
-// A public search of a module keeps the binding itself. Its caller can find
-// it inaccessible, or resolve it and change its protection.
-private Found exportedName(Lookup)(
+// A module search keeps the binding itself. Its caller can find it
+// inaccessible, or resolve it and change its protection.
+private Found searchModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     in ModuleIndex user,
     in ModuleIndex from,
     in IdentifierNumber identifier,
     in NameUse use,
+    in OnlyPublic onlyPublic = OnlyPublic.yes,
 ) {
     if (elaboration.setSearched(from, /*isSearched*/ true))
         return Found.init;
@@ -1671,19 +1777,19 @@ private Found exportedName(Lookup)(
     // `auto`: a search can replace the cached binding.
     auto progress = elaboration.analysisPlace.progress;
     if (progress !is null) {
-        const cached = progress.cachedSearch(from, identifier);
+        const cached = progress.cachedSearch(from, identifier, onlyPublic);
         if (cached !is null)
             return *cached;
     }
     const scope_ = elaboration.scopeOf(from);
-    const own = meaningIn(elaboration, user, from, identifier, use);
+    const own = meaningIn(elaboration, user, from, identifier, use, onlyPublic);
     if (own.isNull && scope_.hasHiddenNames)
         scope_.notImplementedAt(/*position*/ 0, hiddenName);
     const found = own.isNull
-        ? importedMeaning(elaboration, scope_, identifier, OnlyPublic.yes, use)
+        ? importedMeaning(elaboration, scope_, identifier, onlyPublic, use)
         : own.get;
-    if (progress !is null && !found._isAmbiguous)
-        progress.cacheSearch(from, identifier, found);
+    if (progress !is null && !found._hasError)
+        progress.cacheSearch(from, identifier, onlyPublic, found);
     return found;
 }
 
@@ -1696,6 +1802,7 @@ private imported!"std.typecons".Nullable!Found meaningIn(Lookup)(
     in ModuleIndex from,
     in IdentifierNumber identifier,
     in NameUse use,
+    in OnlyPublic onlyPublic = OnlyPublic.yes,
 ) {
     const scope_ = elaboration.scopeOf(from);
     // `auto`: it goes to each declaration.
@@ -1709,7 +1816,9 @@ private imported!"std.typecons".Nullable!Found meaningIn(Lookup)(
         checkMixedNames(elaboration, scope_, identifier);
     if (!isNamedByImport(elaboration, scope_, identifier, OnlyPublic.no, use))
         return Nullable!Found.init;
-    if (!isNamedByImport(elaboration, scope_, identifier, OnlyPublic.yes, use))
+    if (onlyPublic && !isNamedByImport(
+            elaboration, scope_, identifier, OnlyPublic.yes, use,
+        ))
         return nullable(Found.init);
     const meaning =
         moduleAs(elaboration, scope_, elaboration.pathOf(identifier), use);
