@@ -70,7 +70,7 @@ package enum Division {
 // expression at `later` ran.
 package Value heldBefore(Reading)(
     ref Reading reading,
-    in Value value,
+    auto ref in Value value,
     in NodeIndex later,
     in Division division = Division.inOrder,
 ) {

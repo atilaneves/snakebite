@@ -9,16 +9,20 @@ import snakebite.memory.arrays: initialItems;
 
 // The hash of numbers that follow each other: `hash` is the one of those before
 // `number`.
-package(snakebite.frontends) uint mixed(in uint hash, in uint number)
+package(snakebite.frontends) uint mixed(in uint hash, in ulong number)
     @safe @nogc nothrow pure
 {
-    // The multiplier of Fibonacci hashing for 64 bits. The upper half of the
-    // product depends on each bit of the two numbers.
+    // The multiplier of Fibonacci hashing for 64 bits.
     enum multiplier = 0x9E37_79B9_7F4A_7C15;
     enum halfBits = 32;
 
-    const product = ((ulong(hash) << halfBits | number) ^ hash) * multiplier;
-    return cast(uint) (product >> halfBits);
+    // A bit of a product depends only on the bits below it, so the upper half
+    // of the first product goes into the lower half before the second one. A
+    // table finds an item by the low bits of the result. With one product, they
+    // are the same for all numbers whose low bits are zero, as `1UL << 48`.
+    const product = ((ulong(hash) << halfBits ^ number) ^ hash) * multiplier;
+    const spread = (product ^ product >> halfBits) * multiplier;
+    return cast(uint) (spread >> halfBits);
 }
 
 

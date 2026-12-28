@@ -70,7 +70,9 @@ package(snakebite.frontends) struct Column(T, Index = uint) {
     pragma(inline, true)
     package(snakebite.frontends) Index put(T item) @safe nothrow pure {
         const index = next;
-        if (_length == _storage.length)
+        // With `>=`, and not `==`, the compiler sees that the store is in the
+        // storage.
+        if (_length >= _storage.length)
             grow(_length + 1);
         _storage[_length++] = item;
         return index;
