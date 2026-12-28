@@ -49,6 +49,7 @@ import snakebite.frontends.syntax.numbers:
     MemberSlot, ModuleIndex, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     Condition, FunctionAttributes, Representation, SlotUse, Template;
+import snakebite.frontends.syntax.versions: Previews;
 import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
@@ -392,8 +393,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // Whether the rules are reading the values that the declaration of an
     // aggregate gives its fields.
     package bool isReadingInitials;
-    // Whether the compile has the option `-preview=dip1000`.
-    package(snakebite.frontends) bool hasDip1000;
+    package(snakebite.frontends) Previews previews;
     // The address of the stack where the compile started.
     private size_t _stackStart;
     // An expression of `addComparison`.

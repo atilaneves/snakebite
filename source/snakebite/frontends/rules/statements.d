@@ -519,6 +519,9 @@ private Flow throwStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.language.traversal.expressionend: FullExpressionEnd;
 
     const operand = reading.firstChild(node);
+    if (reading.elaboration.previews.dip1008
+            && reading.node(operand).kind == Node.Kind.new_)
+        reading.notImplemented(node, "a throw that allocates with `-preview=dip1008`");
     bool isError;
     // dmd counts the type of the operand for a throw statement. In particular
     // the operand of a throw of an Error can call a function that may throw.

@@ -1189,7 +1189,7 @@ private bool readBody(Reading)(
             );
     const ends = ParameterEnds.of(reading);
     beginOut(reading, function_);
-    if (elaboration.hasDip1000)
+    if (elaboration.previews.dip1000)
         noteScope(reading, function_);
     const parsedBody = reading.source.bodyOf(template_);
     const hasPreconditions = reading.node(parsedBody).hasPreconditions;
@@ -1219,7 +1219,7 @@ private bool readBody(Reading)(
     startWithBase(reading, startOfBody, start);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
-    if (elaboration.hasDip1000)
+    if (elaboration.previews.dip1000)
         checkReturnedScope(reading, function_, index);
     const returnsValue =
         !reading.findings.returnType.get.isAny(BasicType.void_);
@@ -1421,7 +1421,7 @@ private auto scopeParameters(Reading)(
 
 // D checks which `scope` references a throw can let escape.
 package void checkThrownScope(Reading)(ref Reading reading, in NodeIndex node) {
-    if (!reading.elaboration.hasDip1000 || reading.function_.isNone)
+    if (!reading.elaboration.previews.dip1000 || reading.function_.isNone)
         return;
     const function_ = reading.elaboration.functionAt(reading.function_);
     foreach (each; scopeParameters(reading, function_))

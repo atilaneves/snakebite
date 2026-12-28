@@ -975,7 +975,7 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // dmd permits the address of a field and of an element in `@safe` code.
     // With `-preview=dip1000` it permits that of a variable too.
     if (isVariable(reading, operandNode)
-            && !reading.elaboration.hasDip1000)
+            && !reading.elaboration.previews.dip1000)
         reading.findings.safe = Finding.broken;
     const type = reading.elaboration.pointerTo(value.type);
     // `&*a` is `a`, which can be null.
