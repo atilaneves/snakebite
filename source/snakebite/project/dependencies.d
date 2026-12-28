@@ -106,6 +106,7 @@ public imported!"snakebite.image.preparation".ImageSource imageSource(
             defersStartup(program),
             needs.declarations,
             needs.linkedSymbols,
+            needs.rootExports,
         );
     });
     return source;
@@ -190,7 +191,7 @@ private struct Preparation {
 
         // `auto`: the loader changes the image.
         auto image = new DependencyImage;
-        const restored = cache.restoreUnanalysed(*image, _sources.files);
+        const restored = cache.restoreUnanalysed(*image, _sources.files, &loadImage);
         if (!restored.isNull)
             return restored.get ? image : null;
         // End scratch analysis before the cache can build or load an image:
@@ -223,14 +224,25 @@ private struct Preparation {
             return analysis.source;
         }, {
             _sources.dependencies.build;
-            DependencyImage built;
+            ProjectImageCache.Prepared built;
             if (analysis.source.declarations.length || _build.linksCode)
                 built = prepareImage(_build, analysis.source, analysis.inputs,
-                    _imageDirectory);
-            return ProjectImageCache.Prepared(built, analysis.inputs
-                ~ _build.linkerFiles ~ _sources.dependencies.inputs);
-        });
+                    _imageDirectory, &loadImage);
+            built.inputs ~= _sources.dependencies.inputs;
+            return built;
+        }, &loadImage);
         return hasImage ? image : null;
+    }
+
+    // Relative loader paths use the directory where dub runs the program.
+    private DependencyImage loadImage(in string path) const {
+        import snakebite.image.dependency: openImage = loadImage;
+        import snakebite.project.loading: ProjectDirectory;
+
+        if (!_sources.workingDirectory.length)
+            return openImage(path);
+        scope entered = ProjectDirectory(_sources.workingDirectory);
+        return openImage(path);
     }
 
     private imported!"snakebite.image.preparation".ProjectImageCache cache()
@@ -266,6 +278,7 @@ private struct Preparation {
             defersStartOf(program),
             needs.declarations,
             needs.linkedSymbols,
+            needs.rootExports,
         );
         const hasDeclarations = source.declarations.length != 0;
         return Analysis(source, hasDeclarations ? imageInputs(program) : null);

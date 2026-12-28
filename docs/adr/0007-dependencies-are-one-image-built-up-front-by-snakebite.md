@@ -20,15 +20,17 @@ is built with dmd, `bin/sb` is built with LDC, and a user's dub
 defaults to dmd.
 
 snakebite builds one shared object, the dependency image, from a
-project's dub dependency archives. It builds this image itself,
-before any guest code runs, the same way `dub test` builds
-dependencies up front. This matches Umbrella #100 decision 4: the
-image always comes from the same compiler family as the host, never
-from the user's dub compiler setting. The user never sees the image.
+project's dub dependency archives and other inputs to its native link.
+It builds this image itself, before any guest code runs, the same way
+`dub test` builds dependencies up front. This matches Umbrella #100
+decision 4. The image always comes from the same compiler family as the
+host, regardless of the user's dub compiler setting. The user never sees
+the image.
 
-snakebite caches the image. It rebuilds the image only when its
-inputs change: the dependency set from `dub describe`, the compiler,
-and the build settings. A second run costs nothing. snakebite never
+snakebite caches the image. It rebuilds the image when its inputs change.
+These include the compiler, build settings, the dependency set from dub
+and the files the linker reads. A second run with the same inputs does
+not build the image again. snakebite never
 builds the image lazily, on first dependency symbol request. With the
 `--build` option, build statements build the image and ninja's rule
 decides when (ADR-0021 item 14).
@@ -39,12 +41,26 @@ that is not valid. With the dmd frontend, the analysis of the program finds
 each error before the image. With the fused frontend, the compile does, so the
 program is compiled first and gets its image then.
 
-A project has one image, which each frontend uses. The dependencies, the
-instances that no backend can execute and the kind of `main` decide it, and
-nothing else does. To find those instances in an analysed program costs time,
-so the record of the image also says which files decided them. While these
-files are the same, the recorded instances are the ones of the program. This
-only saves the time to find them: it does not say if the image is valid.
+A project has one image, which each frontend uses. The dependencies,
+the arguments of the native link, the instances that no backend can
+execute and the kind of entry point decide it. When the native link
+can decide which definition a reference uses, the image gives the linker
+the references from the program. This lets the linker select archive
+members and apply options that change symbol resolution. The image
+is a shared library and must allow the dynamic loader to open it.
+
+When the image needs a root function, the native link can use a callable
+entry for the root definition. The function body still runs in the
+backend. That run loads its own instance of the image. Its native
+addresses stay bound to that runner while a library can use them, also
+when another run starts. The entries and linked addresses are ready
+before the image's initializers run.
+
+It takes time to find these references and instances in an analysed
+program, so the record of the image also says which files decided them.
+While these files are the same, the recorded references and instances
+are the ones of the program. This saves the time to find them. The
+image's validity also depends on its link and build inputs.
 
 The image links against the same shared druntime as the host
 (ADR-0008). Image build time gets its own row in the bench table. It

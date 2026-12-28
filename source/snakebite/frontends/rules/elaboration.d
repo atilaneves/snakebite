@@ -359,7 +359,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // `stopAtLaterName`.
     package bool isInOperand;
     // The linker symbol that a rule is writing.
-    package MangledName mangledName;
+    package MangledName!() mangledName;
     // Whether the rules are reading a default argument of a function, or what
     // one asks for.
     package bool isInDefault;

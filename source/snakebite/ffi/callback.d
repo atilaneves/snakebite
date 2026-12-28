@@ -592,6 +592,7 @@ public struct CallbackBridge {
     private struct Registered {
         NativeSignature signature;
         const(void)* entry;
+        const(void)* original;
     }
 
     private struct Adjusted {
@@ -760,6 +761,29 @@ public struct CallbackBridge {
     public const(void)* wordOf(const(void)* entry) const {
         auto word = entry in _wordOfEntry;
         return word is null ? null : *word;
+    }
+
+    // The image exposes the original definition under its native address.
+    // Its forwarder uses the pool entry of that same function.
+    public const(void)* bindOriginal(const(void)* word, const(void)* original) {
+        auto registered = word in _words;
+        if (registered is null)
+            internalFailure("a root export has no registered callback");
+        registered.original = original;
+        _wordOfEntry.insert(original, word);
+        return entryOf(word);
+    }
+
+    // The address that a reference to the root definition uses. Other
+    // entries, including receiver-adjusted entries, keep their addresses.
+    public const(void)* originalOf(const(void)* entry) const {
+        if (entry in _adjustedGuestEntries)
+            return entry;
+        if (const word = wordOf(entry))
+            if (const registered = word in _words)
+                if (registered.original !is null)
+                    return registered.original;
+        return entry;
     }
 
     public bool contains(const(void)* word) const {

@@ -57,12 +57,31 @@ public struct Program {
         startData.dependencyModules = dependencyModulesOf(image);
     }
 
+    // A loaded program registers callback signatures before the image
+    // resolves its references.
+    public const(void)* rootCallback(
+        in string name, const(void)* original,
+    ) {
+        import snakebite.ffi.names: GuestFunction;
+        import snakebite.native.address: DatumRef;
+        import std.sumtype: match;
+
+        const defined = plans.names.definitionHere(name);
+        if (defined is null)
+            return null;
+        return defined.definition.match!(
+            (in GuestFunction guest) =>
+                plans.callbacks.bindOriginal(guest.code, original),
+            (in DatumRef datum) => cast(const(void)*) null,
+        );
+    }
+
     // The linked symbols of a compiled program, sorted. A module that the
     // program imports counts as one with a record: that the module has none is
     // known only after an analysis of it.
     public imported!"snakebite.image.linkedsymbols".LinkedSymbol[]
-    linkedSymbols() {
-        import snakebite.image.linkedsymbols: LinkedSymbol, moduleRecord;
+    linkedSymbols(alias moduleRecordSymbol)() {
+        import snakebite.image.linkedsymbols: LinkedSymbol;
         import std.algorithm.iteration: map, uniq;
         import std.algorithm.searching: canFind;
         import std.algorithm.sorting: sort;
@@ -75,7 +94,7 @@ public struct Program {
             foreach (root; startData.modules)
                 foreach (name; root.importNames)
                     if (!roots.canFind(name))
-                        symbols ~= name.moduleRecord;
+                        symbols ~= LinkedSymbol(moduleRecordSymbol(name));
         return symbols.sort.uniq.array;
     }
 

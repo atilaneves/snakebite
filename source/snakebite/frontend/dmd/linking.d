@@ -50,6 +50,20 @@ public struct LinkMap {
         return _functions.length != 0;
     }
 
+    // The root functions that another object can reach by name.
+    public void eachFunction(
+        scope void delegate(string, FuncDeclaration) visit,
+    ) const {
+        foreach (name, function_; _functions)
+            visit(name, cast(FuncDeclaration) function_);
+    }
+
+    public FuncDeclaration functionNamed(in string name) const {
+        if (const function_ = name in _functions)
+            return cast(FuncDeclaration) *function_;
+        return null;
+    }
+
     // `declaration` when it has a body, no definition is known for it, or
     // it cannot be linked by name.
     public FuncDeclaration definitionOf(

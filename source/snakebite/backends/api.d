@@ -148,6 +148,14 @@ public abstract class Backend {
     // declaration in this and in `staticStorage`, and nowhere else.
     public abstract FunctionHandle compiledFunction(FuncDeclaration function_);
 
+    // Bind the native address of a root definition to its existing callback
+    // entry, after the image has its linked addresses.
+    public const(void)* rootCallback(in string name, const(void)* original) {
+        import snakebite.failure.report: internalFailure;
+
+        internalFailure("a backend without native callbacks received a root export");
+    }
+
     // The storage of the `ModuleStart` of `module_`. It must stay at its
     // address for the life of the backend. The default is a heap block.
     protected ModuleStart* moduleStartStorage(

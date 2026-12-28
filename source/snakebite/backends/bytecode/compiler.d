@@ -393,6 +393,16 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
             new CompileStep(() => compileFunction(function_)));
     }
 
+    public override const(void)* rootCallback(
+        in string name, const(void)* original,
+    ) {
+        auto function_ = _program.linkableFunctionNamed(name);
+        if (function_ is null)
+            return null;
+        return compiledProgram.plans.callbacks.bindOriginal(
+            guestWord(function_), original);
+    }
+
     private const(FrameLayout)* layoutOf(FuncDeclaration function_) {
         import snakebite.frontend.compiler: withCompilerLock;
 

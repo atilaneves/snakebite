@@ -106,6 +106,16 @@ public final class Interpreter: imported!"snakebite.backends.api".Backend {
         return new DeclarationHandle(this, function_);
     }
 
+    public override const(void)* rootCallback(
+        in string name, const(void)* original,
+    ) {
+        auto function_ = _program.linkableFunctionNamed(name);
+        if (function_ is null)
+            return null;
+        return _shared.planStore.callbacks.bindOriginal(
+            _shared.guestWord(function_), original);
+    }
+
     private void prepareOnEvaluator(FuncDeclaration function_) {
         this.onEvaluator!((evaluator) => evaluator.prepareCallback(function_));
     }
@@ -386,8 +396,8 @@ private struct Shared {
             StaticWorld.Backend(
                 &guestWord,
                 (method, address) {
-                    callableDeclarations.insert(
-                        planStore.ready(address), method);
+                    if (const target = planStore.ready(address))
+                        callableDeclarations.insert(target, method);
                 },
                 (declaration, info) {
                     declarationOf.insert(cast(const(void)*) info, declaration);
@@ -806,8 +816,6 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         void* variadicCursor,
         const(void)* variadicTypes,
     ) {
-        import core.thread: thread_stackBottom;
-
         ubyte entry; // Only its address matters: it marks an active entry.
         auto parent = _frames.backendEntry; // Restored as a mutable entry link.
         const frameMark = _frames.mark;
@@ -824,7 +832,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             cast(void*) this, &guestPosition,
             // The lower end of the native stack that the walker runs on is
             // not known through the public API.
-            null, thread_stackBottom,
+            null, stackEntry.stackTop,
         );
         register(&_guestRun);
         executeHostToGuest(function_, returnPlace, args,

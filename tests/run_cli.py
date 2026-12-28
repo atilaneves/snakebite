@@ -2482,10 +2482,12 @@ def test_fused_frontend_calls_a_library_that_only_the_recipe_names(
 
 
 # The C library `answer`, in the directory `lib` of the project `app`.
-def write_answer_library(tmp_path: Path, is_shared: bool) -> None:
+def write_answer_library(
+    tmp_path: Path, is_shared: bool, value: int = 42,
+) -> None:
     library = tmp_path / "app" / "lib"
     source = library / "answer.c"
-    write(source, "int answer(void) { return 42; }\n")
+    write(source, f"int answer(void) {{ return {value}; }}\n")
     if is_shared:
         commands = [["cc", "-shared", "-fPIC", str(source),
                      "-Wl,-soname,libanswer.so",
@@ -2894,6 +2896,293 @@ def test_missing_symbol_is_an_error_where_code_uses_it(
         assert "value 1" in guest_lines(result), output(result)
 
 
+def test_link_keeps_a_definition_named_undefined(tmp_path: Path) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'libs "foo"\nlflags "-Llib" "--unresolved-symbols=ignore-all" "-z" "lazy"',
+        "extern(C) int undefined(); extern(C) int nowhere();"
+        " __gshared bool callsMissing;"
+        " int either() { return callsMissing ? nowhere() : undefined(); }",
+        "either", "29"))
+    lib = app / "lib"
+    write(lib / "undefined.c", "int undefined(void) { return 29; }\n")
+    for command in (["cc", "-fPIC", "-c", "undefined.c"],
+                    ["ar", "rcs", "libfoo.a", "undefined.o"]):
+        subprocess.run(command, cwd=lib, check=True, timeout=60)
+
+    result = run_native_link(app, "bytecode")
+
+    assert result.returncode == 0, output(result)
+    assert "value 29" in guest_lines(result), output(result)
+
+
+def test_link_can_wrap_an_ldc_weak_declaration(tmp_path: Path) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'sourceFiles "lib/foo.o" "lib/wrap.o"\nlflags "--wrap=foo"',
+        "pragma(LDC_extern_weak) extern(C) int foo();", printed="99"))
+
+    result = run_native_link(app, "bytecode")
+
+    assert result.returncode == 0, output(result)
+    assert "value 99" in guest_lines(result), output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
+@pytest.mark.parametrize("recipe, printed", [
+    pytest.param("", "78", id="undefined"),
+    pytest.param('libs "foo" "data"\nlflags "-Llib"', "78", id="archive"),
+    pytest.param('sourceFiles "lib/foo.o" "lib/data.o"', "15", id="objects"),
+])
+def test_link_of_weak_references(
+    tmp_path: Path, runner: str, recipe: str, printed: str,
+) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        recipe, """
+        pragma(LDC_extern_weak) extern(C) int foo();
+        pragma(LDC_extern_weak) extern(C) extern __gshared int datum;
+        int value() {
+            return 10 * (&foo is null ? 7 : foo()) + (&datum is null ? 8 : datum);
+        }
+        """, "value", printed))
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    assert f"value {printed}" in guest_lines(result), output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
+def test_strong_reference_takes_an_archive_member_used_by_a_weak_reference(
+    tmp_path: Path, runner: str,
+) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'libs "foo"\nlflags "-Llib"',
+        """import strong: strongValue;
+        pragma(LDC_extern_weak) extern(C) int foo();
+        int value() { return strongValue() + (&foo is null ? 7 : foo()); }
+        """, "value", "2"))
+    write(app / "source" / "strong.d", """
+        module strong;
+        extern(C) int foo();
+        int strongValue() { return foo(); }
+        """)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    assert "value 2" in guest_lines(result), output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "module build"])
+@pytest.mark.parametrize("body", [
+    pytest.param("return 77;", id="wrapper"),
+    pytest.param("return __real_foo() + 35;", id="calls-original"),
+])
+def test_link_can_wrap_a_call_to_a_function_of_another_root_module(
+    tmp_path: Path, runner: str, body: str,
+) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'lflags "lib/librootwrap.a" "--wrap=foo"', printed="77"))
+    write(app / "source" / "own.d", """
+        module own;
+        extern(C) int foo() { return 42; }
+        """)
+    lib = app / "lib"
+    write(lib / "rootwrap.c",
+          f"int __real_foo(void); int __wrap_foo(void) {{ {body} }}\n")
+    for command in (["cc", "-fPIC", "-c", "rootwrap.c"],
+                    ["ar", "rcs", "librootwrap.a", "rootwrap.o"]):
+        subprocess.run(command, cwd=lib, check=True, timeout=60)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    assert "value 77" in guest_lines(result), output(result)
+
+
+def test_module_build_reuses_unchanged_root_wrappers(tmp_path: Path) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'sourceFiles "lib/wrap.o"\nlflags "--wrap=foo"',
+        "extern(C) int foo();", "foo", "77"))
+    write(app / "source" / "own.d", """
+        module own;
+        extern(C) int foo() { return 42; }
+        """)
+    lib = app / "lib"
+
+    def make_wrapper(expression: str) -> None:
+        write(lib / "wrap.c", f"""
+            int __real_foo(void);
+            int __wrap_foo(void) {{ return {expression}; }}
+            """)
+        subprocess.run(["cc", "-fPIC", "-c", "wrap.c"], cwd=lib, check=True,
+                       timeout=60)
+
+    def expect(value: int) -> None:
+        result = run_native_link(app, "module build")
+        assert result.returncode == 0, output(result)
+        assert f"value {value}" in guest_lines(result), output(result)
+
+    make_wrapper("__real_foo() + 35")
+    expect(77)
+    image, = app.glob(".snakebite/*/build/module/image.so")
+    built = image.stat().st_mtime_ns
+    expect(77)
+    assert image.stat().st_mtime_ns == built
+
+    companion = image.with_name("image.so.root-provider")
+    companion.unlink()
+    expect(77)
+    assert companion.is_file()
+    assert image.stat().st_mtime_ns != built
+
+    make_wrapper("66")
+    expect(66)
+    built = image.stat().st_mtime_ns
+    expect(66)
+    assert image.stat().st_mtime_ns == built
+
+    make_wrapper("__real_foo() + 36")
+    expect(78)
+
+
+# A native initializer can call the root through another thread. That thread
+# needs the linker addresses before the initializer starts and waits for it.
+@pytest.mark.parametrize("runner", ["bytecode", "interpreter", "module build"])
+@pytest.mark.parametrize("custom_init", [False, True], ids=["default", "custom"])
+def test_root_function_is_available_to_a_native_initializer(
+    tmp_path: Path, runner: str, custom_init: bool,
+) -> None:
+    init_flag = ' "-init=nativeInit"' if custom_init else ""
+    app = native_link_project(tmp_path, NativeLink(
+        'sourceFiles "lib/early.o"\nlflags "--wrap=foo"' + init_flag,
+        """
+        import own: Callback, originalAddress;
+        extern(C) int foo();
+        extern(C) Callback originalFromWrapper();
+        int value() {
+            assert(originalAddress() is originalFromWrapper());
+            assert(&foo !is originalAddress());
+            return foo();
+        }
+        """, "value", "77"))
+    write(app / "source" / "own.d", """
+        module own;
+        extern(C) int nativeAnswer();
+        extern(C) int foo() { return nativeAnswer() + 5; }
+        alias Callback = extern(C) int function();
+        Callback originalAddress() { return &foo; }
+        """)
+    lib = app / "lib"
+    signature = (
+        "void nativeInit(int argc, char** argv, char** environment)"
+        if custom_init else "__attribute__((constructor)) void nativeInit(void)"
+    )
+    arguments_check = (
+        "assert(argc > 0 && argv && environment);" if custom_init else ""
+    )
+    write(lib / "early.c", rf"""
+        #include <assert.h>
+        #include <pthread.h>
+        #include <stdio.h>
+        int __real_foo(void);
+        int nativeAnswer(void) {{ return 37; }}
+        static int value;
+        static void* worker(void* argument) {{
+            value = __real_foo();
+            return argument;
+        }}
+        {signature} {{
+            {arguments_check}
+            pthread_t thread;
+            assert(pthread_create(&thread, NULL, worker, NULL) == 0);
+            assert(pthread_join(thread, NULL) == 0);
+            printf("constructor %d\n", value);
+        }}
+        __attribute__((constructor)) static void after(void) {{
+            assert(value == 42);
+            puts("constructor complete");
+        }}
+        __attribute__((destructor)) static void finish(void) {{
+            assert(__real_foo() == 42);
+        }}
+        int __wrap_foo(void) {{ return value + 35; }}
+        int (*originalFromWrapper(void))(void) {{ return &__real_foo; }}
+        """)
+    subprocess.run(["cc", "-fPIC", "-c", "early.c"], cwd=lib, check=True,
+                   timeout=60)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    lines = [line for line in guest_lines(result)
+             if line.startswith(("constructor", "value"))]
+    assert lines == ["constructor 42", "constructor complete", "value 77"], output(result)
+
+
+@pytest.mark.parametrize("runner", ["bytecode", "module build"])
+def test_native_wrappers_keep_the_guest_function_signature(
+    tmp_path: Path, runner: str,
+) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'sourceFiles "lib/cwrap.o" "lib/dwrap.o"\nlflags "--wrap=aggregate" "--wrap=reference"',
+        """
+        import own: Triple;
+        extern(C) Triple aggregate(int a, double b, ref int c);
+        pragma(mangle, "reference")
+        extern(D) ref int selected(ref int a, double b, int c);
+        int value() {
+            int stored = 4;
+            assert(aggregate(1, 2.0, stored) == Triple(36, 2, 8));
+            assert(stored == 8);
+            selected(stored, 2.0, 3) += 8;
+            return stored;
+        }
+        """, "value", "25"))
+    write(app / "source" / "own.d", """
+        module own;
+        struct Triple { long a, b, c; }
+        extern(C) Triple aggregate(int a, double b, ref int c) {
+            c += 4;
+            return Triple(a, cast(long) b, c);
+        }
+        pragma(mangle, "reference")
+        extern(D) ref int selected(ref int a, double b, int c) {
+            a += cast(int) b + c;
+            return a;
+        }
+        """)
+    lib = app / "lib"
+    write(lib / "cwrap.c", """
+        struct Triple { long a, b, c; };
+        extern struct Triple __real_aggregate(int, double, int*);
+        struct Triple __wrap_aggregate(int a, double b, int* c) {
+            struct Triple result = __real_aggregate(a, b, c);
+            result.a += 35;
+            return result;
+        }
+        """)
+    write(lib / "dwrap.d", """
+        module dwrap;
+        pragma(mangle, "__real_reference")
+        extern(D) ref int original(ref int a, double b, int c);
+        pragma(mangle, "__wrap_reference")
+        extern(D) ref int wrapper(ref int a, double b, int c) {
+            original(a, b, c) += 4;
+            return a;
+        }
+        """)
+    subprocess.run(["cc", "-fPIC", "-c", "cwrap.c"], cwd=lib, check=True,
+                   timeout=60)
+    subprocess.run([IMAGE_COMPILER, "-betterC", "-relocation-model=pic",
+                    "-c", "dwrap.d", "-of=dwrap.o"], cwd=lib, check=True,
+                   timeout=60)
+
+    result = run_native_link(app, runner)
+
+    assert result.returncode == 0, output(result)
+    assert "value 25" in guest_lines(result), output(result)
+
+
 # The first use of another function of the library needs another image. An edit
 # that uses no other symbol does not, and neither does a run with no edit.
 @pytest.mark.parametrize("runner", ["bytecode", "fused"])
@@ -2916,6 +3205,107 @@ def test_edit_that_uses_another_symbol_gives_another_image(
     assert len(built) == 1
     assert images_after(", foo)", ", foo + 6)", "7") == built
     assert len(images_after(", foo + 6)", ", first + 8)", "9")) == 2
+
+
+@pytest.mark.parametrize("runner, recipe, script", [
+    pytest.param("module build", 'lflags "lib/libanswer.a"', None, id="path"),
+    pytest.param("module build", 'libs "answer"\nlflags "-Llib"', None,
+                 id="search-module"),
+    pytest.param("bytecode", 'libs "answer"\nlflags "-Llib"', None,
+                 id="search-direct"),
+    pytest.param("bytecode", 'lflags "lib/inputs.ld"', "INPUT(lib/libanswer.a)\n",
+                 id="linker-script"),
+])
+def test_program_uses_a_rebuilt_library(
+    tmp_path: Path, runner: str, recipe: str, script: str | None,
+) -> None:
+    app = tmp_path / "app"
+    write(app / "dub.sdl", dub_project_recipe("rebuild-library") + recipe + "\n")
+    write(app / "source" / "prog.d", """
+        module prog;
+        import core.stdc.stdio: printf;
+        extern(C) int answer();
+        unittest { printf("value %d\\n", answer()); }
+        void main() { }
+        """)
+    if script is not None:
+        write(app / "lib" / "inputs.ld", script)
+
+    for value in (41, 52):
+        write_answer_library(tmp_path, is_shared=False, value=value)
+        result = run_sb(*LINK_RUNNERS[runner][:-1], str(app), cwd=tmp_path)
+        assert result.returncode == 0, output(result)
+        assert f"value {value}" in guest_lines(result), output(result)
+
+
+# GNU ld lists the archive, but not its member files, in the link depfile.
+@pytest.mark.parametrize("runner", ["bytecode", "module build"])
+def test_program_uses_a_rebuilt_thin_archive_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: str,
+) -> None:
+    if shutil.which("ld.bfd") is None:
+        pytest.skip("needs the GNU BFD linker")
+    if shutil.which("ar") is None:
+        pytest.skip("needs ar to create a thin archive")
+    stub = stub_compiler(tmp_path, 'exec "@REAL@" --linker=bfd "$@"\n')
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+    app = tmp_path / "app"
+    write(app / "dub.sdl", dub_project_recipe("rebuild-thin-archive")
+          + 'libs "answer"\nlflags "-Llib"\n')
+    write(app / "source" / "prog.d", r"""
+        import core.stdc.stdio: printf;
+        extern(C) int answer();
+        unittest { printf("value %d\n", answer()); }
+        """)
+    c_file = app / "members with spaces" / "answer.c"
+    object_path = c_file.with_suffix(".o").relative_to(app)
+    archive = app / "lib" / "libanswer.a"
+    archive.parent.mkdir()
+
+    def compile_member(value: int) -> None:
+        write(c_file, f"int answer(void) {{ return {value}; }}\n")
+        subprocess.run(["cc", "-fPIC", "-c", str(c_file), "-o", object_path],
+                       cwd=app, check=True, timeout=60)
+
+    compile_member(41)
+    subprocess.run(["ar", "crsT", archive.relative_to(app), object_path],
+                   cwd=app, check=True, timeout=60)
+    for value in (41, 52):
+        if value == 52:
+            compile_member(value)
+        result = run_native_link(app, runner)
+        assert result.returncode == 0, output(result)
+        assert f"value {value}" in guest_lines(result), output(result)
+
+
+@pytest.mark.parametrize("recipe, response", [
+    pytest.param('lflags "-znodlopen"', None, id="joined"),
+    pytest.param('lflags "@lib/link.rsp"', "-z nodlopen\n", id="response"),
+    pytest.param('dflags "-Xcc=-Wl,-z,nodlopen"', None, id="driver"),
+])
+def test_executable_loader_flag_does_not_prevent_loading_the_image(
+    tmp_path: Path, recipe: str, response: str | None,
+) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'libs "foo"\nlflags "-Llib"\n' + recipe))
+    if response is not None:
+        write(app / "lib" / "link.rsp", response)
+
+    result = run_native_link(app, "bytecode")
+
+    assert result.returncode == 0, output(result)
+    assert "value 1" in guest_lines(result), output(result)
+
+
+def test_loader_uses_the_working_directory_of_the_program(tmp_path: Path) -> None:
+    app = native_link_project(tmp_path, NativeLink(
+        'libs "shared"\nlflags "-Llib" "-rpath=../lib"\nworkingDirectory "data"'))
+    (app / "data").mkdir()
+
+    result = run_native_link(app, "bytecode")
+
+    assert result.returncode == 0, output(result)
+    assert "value 1" in guest_lines(result), output(result)
 
 
 def test_never_called_absent_function_that_ffi_cannot_call_runs_on_each_backend(

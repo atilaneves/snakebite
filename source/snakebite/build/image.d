@@ -66,13 +66,16 @@ public int image(string[] args) {
     staging.mkdirRecurse;
     scope(exit) staging.rmdirRecurse;
     const compilerRule = staging.buildPath("image.o.dep");
-    const objectPath = build.make(sourcePaths, staging, output, compilerRule);
+    const linkedInputs = build.make(
+        sourcePaths, staging, (in string[]) => output, compilerRule,
+    );
     writeRetargetedDependencyFile(
         output ~ ".dep",
         output,
         compilerRule,
-        objectPath,
+        ImageBuild.objectPath(staging),
         ImageBuild.modulePath(staging),
+        linkedInputs,
     );
     return 0;
 }

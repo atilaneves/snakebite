@@ -11,7 +11,7 @@ import snakebite.frontends.syntax.numbers: IdentifierNumber;
 
 // The text of one linker symbol while the rules write it. The storage goes to
 // the next one.
-package struct MangledName {
+package struct MangledName(Identifier = IdentifierNumber) {
     @safe nothrow pure:
 
     // Where the text has a type or an identifier for the first time.
@@ -22,7 +22,7 @@ package struct MangledName {
 
     private Column!char _text;
     private Column!(First!Type) _types;
-    private Column!(First!IdentifierNumber) _identifiers;
+    private Column!(First!Identifier) _identifiers;
 
     package void clear() @nogc {
         _text.truncate(0);
@@ -63,7 +63,7 @@ package struct MangledName {
     }
 
     // As above.
-    package bool refersBackTo(in IdentifierNumber identifier) {
+    package bool refersBackTo(in Identifier identifier) {
         return refersBack(_identifiers, identifier);
     }
 
@@ -91,4 +91,21 @@ package struct MangledName {
             put(cast(char) ('A' + distance / weight % base));
         put(cast(char) ('a' + distance % base));
     }
+}
+
+
+// The linker symbol for the record (ModuleInfo) that druntime uses to start
+// the module. An importing module names the record, so the linker includes
+// a module even when the program needs only its constructors.
+public string moduleRecordSymbol(in string moduleName) @safe pure {
+    import std.algorithm.iteration: splitter;
+
+    MangledName!string name;
+    name.put("_D");
+    foreach (identifier; moduleName.splitter('.'))
+        if (!name.refersBackTo(identifier))
+            name.putCounted(identifier);
+    name.putCounted("__ModuleInfo");
+    name.put('Z');
+    return name.text.idup;
 }

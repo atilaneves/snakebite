@@ -45,6 +45,7 @@ public struct Name {
     private string _declaredBy;
     private Adjusted* _adjusted;
     private const(void)* _own;
+    private bool _isWeakReference;
 
     // The symbol, as the linker names it. Empty for an adjusted entry.
     public string symbol() const @safe pure nothrow @nogc {
@@ -60,6 +61,11 @@ public struct Name {
     // object defines, or empty.
     public string declaredBy() const @safe pure nothrow @nogc {
         return _declaredBy;
+    }
+
+    // Whether a link can keep the reference without a definition.
+    public bool isWeakReference() const @safe pure nothrow @nogc {
+        return _isWeakReference;
     }
 
     // For the entry that host code calls to reach the code `code` with the
@@ -188,6 +194,7 @@ public struct FileName {
     public string symbol;
     public ptrdiff_t distance;
     public string declaredBy;
+    public bool isWeakReference;
     public bool isAdjusted;
     public size_t code;
     public NativeSignature signature;
@@ -262,6 +269,7 @@ public struct Names {
     private static struct Key {
         string symbol;
         size_t distance;
+        bool isWeakReference;
     }
 
     private static struct AdjustedKey {
@@ -319,7 +327,8 @@ public struct Names {
         foreach (chunk; _chunks)
             foreach (ref name; chunk)
                 if (name.symbol.length && name.own is null)
-                    result ~= LinkedSymbol(name.symbol);
+                    result ~= LinkedSymbol(name.symbol,
+                        /*isThreadLocal*/ false, name.isWeakReference);
         const isThreadLocal = true;
         foreach (symbol; _threadLocal)
             result ~= LinkedSymbol(symbol, isThreadLocal);
@@ -340,9 +349,13 @@ public struct Names {
     // owns what it holds.
     public Name* named(
         Symbol: const(char)[], Declaration: const(char)[] = string,
-    )(Symbol symbol, in size_t distance = 0, Declaration declaredBy = null) {
+    )(
+        Symbol symbol, in size_t distance = 0, Declaration declaredBy = null,
+        in bool isWeakReference = false,
+    ) {
         refuseAfterFile;
-        if (auto found = Key(cast(string) symbol, distance) in _plain)
+        if (auto found = Key(cast(string) symbol, distance, isWeakReference)
+                in _plain)
             return *found;
 
         auto lock = this.lock;
@@ -350,7 +363,7 @@ public struct Names {
         scope(exit) lock.unlock;
         // The name has no own copy.
         enum noOwnCopy = null;
-        return make(symbol, distance, declaredBy, noOwnCopy);
+        return make(symbol, distance, declaredBy, noOwnCopy, isWeakReference);
     }
 
     // As `named`, with `start`, a datum of the static data of the program,
@@ -373,9 +386,10 @@ public struct Names {
     // `start` unless that is null. Under `_lock`.
     private Name* make(Symbol, Declaration)(
         Symbol symbol, in size_t distance, Declaration declaredBy,
-        const(void)* start,
+        const(void)* start, in bool isWeakReference = false,
     ) {
-        if (auto found = Key(cast(string) symbol, distance) in _plain) {
+        if (auto found = Key(cast(string) symbol, distance, isWeakReference)
+                in _plain) {
             if (start !is null)
                 defineOwnLocked(*found, start);
             return *found;
@@ -384,9 +398,10 @@ public struct Names {
         name._symbol = owned(symbol);
         name._distance = distance;
         name._declaredBy = owned(declaredBy);
+        name._isWeakReference = isWeakReference;
         if (start !is null)
             defineOwnLocked(name, start);
-        return *_plain.insert(Key(name._symbol, distance), name);
+        return *_plain.insert(Key(name._symbol, distance, isWeakReference), name);
     }
 
     // The name of the entry that reaches `code` with `adjustment`. `signature`
@@ -447,6 +462,7 @@ public struct Names {
                 name._symbol = made.symbol;
                 name._distance = cast(size_t) made.distance;
                 name._declaredBy = made.declaredBy;
+                name._isWeakReference = made.isWeakReference;
             }
         }
         _fileChunks ~= chunk;
@@ -464,7 +480,7 @@ public struct Names {
             internalFailure("a word points into an entry of host code");
         if (name.own is null)
             return named(name.symbol, name.distance + distance,
-                name.declaredBy);
+                name.declaredBy, name.isWeakReference);
         return namedWithOwn(name.symbol, name.distance + distance,
             name.declaredBy, name.own);
     }

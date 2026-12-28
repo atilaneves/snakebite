@@ -10,10 +10,12 @@ import std.typecons: Flag, No, Yes;
 // What the root code of a program needs of the dependency image.
 public struct ImageNeeds {
     import snakebite.image.linkedsymbols: LinkedSymbol;
+    import snakebite.image.rootexports: RootExport;
 
     // As in `ImageSource`.
     public string declarations;
     public const(LinkedSymbol)[] linkedSymbols;
+    public const(RootExport)[] rootExports;
 }
 
 
@@ -38,9 +40,66 @@ public ImageNeeds imageNeeds(
         scope collector = new Collector(program, withLinkedSymbols);
         foreach (module_; program.rootModules)
             module_.accept(collector);
-        needs = ImageNeeds(collector.source, collector.linkedSymbols);
+        needs = ImageNeeds(collector.source, collector.linkedSymbols,
+            withLinkedSymbols ? rootExportsOf(program) : null);
     });
     return needs;
+}
+
+
+// The host compiler can make the entry of a function with an ordinary
+// parameter list and an exact source signature.
+private imported!"snakebite.image.rootexports".RootExport[] rootExportsOf(
+    imported!"snakebite.program".Program program,
+) {
+    import snakebite.frontend.ast: LINK, STC, VarArg;
+    import snakebite.frontend.dmd.functions:
+        moduleOf, prettyNameOf, typeFunctionOf;
+    import snakebite.image.rootexports: RootExport;
+    import snakebite.language.definition: Definition;
+    import std.algorithm.sorting: sort;
+    import std.array: join;
+    import std.conv: text;
+    import std.string: fromStringz;
+
+    RootExport[] result;
+    program.eachLinkableFunction((name, function_) {
+        if (program.whereDefined(function_) != Definition.rootOwned
+                || function_.isThis !is null || function_ is program.main.func)
+            return;
+        // The source gives this function the same linkage as its definition.
+        const linkage = function_.resolvedLinkage;
+        if (linkage != LINK.c && linkage != LINK.d)
+            return;
+        auto type = typeFunctionOf(function_);
+        if (type.parameterList.varargs != VarArg.none)
+            return;
+        string[] parameters, arguments;
+        foreach (index; 0 .. type.parameterList.length) {
+            auto parameter = type.parameterList[index];
+            const storage = parameter.storageClass;
+            // Forwarding a lazy expression needs its original context.
+            if (storage & STC.lazy_)
+                return;
+            const argument = text("argument", index);
+            const mode = (storage & STC.ref_) != 0 ? "ref "
+                : (storage & STC.out_) != 0 ? "out " : "";
+            parameters ~= mode ~ sourceSpelling(parameter.type.toChars.fromStringz)
+                ~ " " ~ argument;
+            arguments ~= argument;
+        }
+        const link = linkage == LINK.c ? "extern(C) " : "extern(D) ";
+        const returnType = sourceSpelling(type.next.toChars.fromStringz);
+        const refResult = type.isRef ? "ref " : "";
+        const prefix = text(link, refResult, returnType);
+        const parameterList = parameters.join(", ");
+        const declaration = text(prefix, " forward(", parameterList, ")");
+        const pointer = text(prefix, " function(", parameterList, ")");
+        result ~= RootExport(name, function_.moduleOf.prettyNameOf, declaration,
+            pointer, arguments.join(", "));
+    });
+    result.sort!((a, b) => a.symbol < b.symbol);
+    return result;
 }
 
 
@@ -183,13 +242,13 @@ private extern(C++) class Collector
     // analysis says to have one.
     private extern(D) void referToImportsOf(Module module_) {
         import snakebite.frontend.dmd.functions: prettyNameOf;
-        import snakebite.image.linkedsymbols: moduleRecord;
+        import snakebite.frontends.rules.manglednames: moduleRecordSymbol;
 
         if (_program.checks.betterC)
             return;
         foreach (imported_; module_.aimports)
             if (imported_.needmoduleinfo && !_program.isRootOwned(imported_))
-                addSymbol(imported_.prettyNameOf.moduleRecord.name);
+                addSymbol(LinkedSymbol(imported_.prettyNameOf.moduleRecordSymbol));
     }
 
     private extern(D) LinkedSymbol[] linkedSymbols() {
@@ -199,17 +258,19 @@ private extern(C++) class Collector
         return _linkedSymbols.values.sort.array;
     }
 
-    private extern(D) void addSymbol(
-        in string name, in bool isThreadLocal = false,
-    ) {
-        _linkedSymbols[name] = LinkedSymbol(name, isThreadLocal);
+    private extern(D) void addSymbol(in LinkedSymbol symbol) {
+        if (const seen = symbol.name in _linkedSymbols)
+            if (*seen <= symbol)
+                return;
+        _linkedSymbols[symbol.name] = symbol;
     }
 
     // The code around the visit refers to `declaration`. The symbol is one for
     // the linker when the build compiles that code and another object defines
     // the declaration.
     private extern(D) void refer(Declaration declaration) {
-        import snakebite.frontend.dmd.mangle: mangledNameOf, nativeSymbolName;
+        import snakebite.frontend.dmd.mangle:
+            isWeakReference, mangledNameOf, nativeSymbolName;
         import snakebite.frontend.typefacts: isThreadLocalStorage;
 
         if (!_withLinkedSymbols || declaration in _referred)
@@ -222,16 +283,15 @@ private extern(C++) class Collector
         if (isDefinedByProgram(declaration))
             return;
         if (auto function_ = declaration.isFuncDeclaration) {
-            if (_program.linkedFunctionOf(function_) is function_
-                    && !function_.isIntrinsic && _selection
+            if (!_selection.replacesCall(function_) && _selection
                         .decisionOf(function_).route == CallSelection.Route.native
                     && !isMain(function_))
-                addSymbol(mangledNameOf(function_).idup);
+                addSymbol(LinkedSymbol(mangledNameOf(function_).idup,
+                    /*isThreadLocal*/ false, function_.isWeakReference));
         } else if (auto variable = declaration.isVarDeclaration)
-            if (variable.isDataseg
-                    && _program.linkedVariableOf(variable) is variable)
-                addSymbol(
-                    nativeSymbolName(variable), variable.isThreadLocalStorage);
+            if (variable.isDataseg)
+                addSymbol(LinkedSymbol(nativeSymbolName(variable),
+                    variable.isThreadLocalStorage, variable.isWeakReference));
     }
 
     // The C `main` that the compiler adds declares the `main` of the program
@@ -248,7 +308,7 @@ private extern(C++) class Collector
 
         if (_withLinkedSymbols && !isDefinedByProgram(declaration)
                 && (_current is null || isDefinedByProgram(_current)))
-            addSymbol(classInfoSymbol(declaration));
+            addSymbol(LinkedSymbol(classInfoSymbol(declaration)));
     }
 
     private extern(D) bool isDefinedByProgram(Dsymbol declaration) {
@@ -795,19 +855,6 @@ private extern(C++) class Collector
         expression.func.accept(this);
         super.visit(expression);
     }
-}
-
-
-// Whether LDC compiles a call of `function_` inline, so that no object has it.
-private bool isIntrinsic(
-    imported!"snakebite.frontend.ast".FuncDeclaration function_,
-) {
-    version (LDC) {
-        import gen.dpragma: LDCPragma;
-
-        return function_.llvmInternal != LDCPragma.LLVMnone;
-    } else
-        return false;
 }
 
 
