@@ -1995,7 +1995,8 @@ package(snakebite) struct CodeWriter {
     // removes one. `returnFacts` is of the value that it
     // returns, or `init`. The function keeps arrays of `arrays`. Returns the
     // guards of the function, for a run while the program compiles.
-    package(snakebite) Guard[] completeInto(Passes passes)(
+    package(snakebite) Guard[] completeInto(
+        in Passes passes,
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
@@ -2008,7 +2009,7 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
-        static if (passes == Passes.forSpeed)
+        if (passes == Passes.forSpeed)
             code.chooseHandlers;
         guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
@@ -2040,7 +2041,7 @@ package(snakebite) struct CodeWriter {
             _countingSites,
         );
         result.targetWords = arrays.targetWords.keep(_targetWords);
-        static if (passes == Passes.forSpeed)
+        if (passes == Passes.forSpeed)
             result.countingSites = arrays.countingSites.keep(_countingSites);
         writeHostCodeDistances(result);
         *function_ = result;
