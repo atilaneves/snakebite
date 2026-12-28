@@ -39,22 +39,21 @@ package Meaning moduleDeclaration(Lookup)(
         case missing:
             elaboration.stopAt(scope_, node);
         case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, floating_, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, variableRecord, variable, uninitialized,
-                    compound, expression, if_, while_, do_, for_, switch_,
-                    finalSwitch, case_, caseRange, default_, gotoCase, label,
-                    foreach_, return_, comma, assign, with_, conditional,
-                    andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
-                    cast_, call, addressOf, dereference, moduleScope, dot,
-                    instance, index, slice, arrayLiteral, qualified, pointer,
-                    functionType, parameterType, namedArgument, typeof_, vector,
-                    is_, traits, enumMember, successor, field,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, scopeGuard, tryFinally, typeid_,
-                    fileName, lineNumber, new_:
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, variableRecord, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
+                caseRange, default_, gotoCase, label, foreach_, return_, comma,
+                assign, with_, conditional, andAnd, orOr, binary, unary, not,
+                prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral,
+                qualified, pointer, functionType, parameterType, namedArgument,
+                typeof_, vector, is_, traits, enumMember, bases, super_, new_,
+                typeid_, successor, field, templateParameter, aliasAssign,
+                staticIf, staticForeach, staticAssert, assert_, attribute,
+                fullImport, message, lateName, mixedPart, expansion, fileName,
+                lineNumber, scopeGuard, tryFinally:
             internalFailure(text(kind, " is not a declaration of a module"));
     }
 }
@@ -121,22 +120,21 @@ private Meaning declared(Lookup)(
             );
         }
         case basicType, name, parameter, integer, boolean, absent, break_,
-                    continue_, breakTo, continueTo, goto_, gotoDefault, slot,
-                    plainName, null_, floating_, string_, dollar, obsoleteType,
-                    typeKeyword, templateRecord, importedName, functionLiteral,
-                    foreachForm, variableRecord, namedArgument, with_, missing,
-                    variable, uninitialized, compound, expression, if_, while_,
-                    do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                    gotoCase, label, foreach_, return_, comma, assign,
-                    conditional, andAnd, orOr, binary, unary, not, prefixStep,
-                    postfixStep, cast_, call, addressOf, dereference,
-                    moduleScope, dot, instance, index, slice, arrayLiteral,
-                    qualified, pointer, functionType, parameterType, typeof_,
-                    vector, is_, traits, enumMember, successor, field,
-                    templateParameter, aliasAssign, staticIf, staticForeach,
-                    staticAssert, assert_, fullImport, message, lateName,
-                    mixedPart, expansion, templateMixin, scopeGuard, tryFinally,
-                    typeid_, fileName, lineNumber, new_:
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, variableRecord, namedArgument, with_, missing,
+                variable, uninitialized, compound, expression, if_, while_, do_,
+                for_, switch_, finalSwitch, case_, caseRange, default_,
+                gotoCase, label, foreach_, return_, comma, assign, conditional,
+                andAnd, orOr, binary, unary, not, prefixStep, postfixStep,
+                cast_, call, addressOf, dereference, moduleScope, dot, instance,
+                index, slice, arrayLiteral, qualified, pointer, functionType,
+                parameterType, typeof_, vector, is_, traits, enumMember, bases,
+                super_, new_, typeid_, successor, field, templateParameter,
+                aliasAssign, staticIf, staticForeach, staticAssert, assert_,
+                attribute, fullImport, message, lateName, mixedPart, expansion,
+                templateMixin, fileName, lineNumber, scopeGuard, tryFinally:
             internalFailure(
                 text(kind, " declares no alias, constant or template"),
             );
@@ -156,6 +154,7 @@ package Meaning constantMeaning(Lookup)(
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
     import snakebite.frontends.rules.enums: firstOfType;
     import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.variables: checkNamedIsTyped;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
@@ -181,6 +180,8 @@ package Meaning constantMeaning(Lookup)(
         if (!value.isValue)
             return Meaning.invalid;
         const type = elaboration.valueOf(value).type;
+        if (type.isFixed)
+            checkNamedIsTyped(elaboration, inside, part);
         // A trait does not see such a constant as a function.
         if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
             scope_.notImplemented(valueNode, "a constant that is a function");
@@ -275,6 +276,7 @@ package bool declareOne(Lookup)(
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.attributes: isValidAttribute;
     import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.mixins:
@@ -356,6 +358,8 @@ package bool declareOne(Lookup)(
         case message:
             elaboration.noteMessage(scope_, node);
             return true;
+        case attribute:
+            return isValidAttribute(elaboration, scope_, node);
         case missing:
             elaboration.stopAt(scope_, node);
         case variable, uninitialized:
@@ -372,8 +376,8 @@ package bool declareOne(Lookup)(
                 index, slice, arrayLiteral, qualified, pointer, functionType,
                 parameterType, namedArgument, typeof_, vector, is_, traits,
                 enumMember, successor, templateParameter, assert_, lateName,
-                mixedPart, scopeGuard, tryFinally, typeid_, fileName,
-                lineNumber, new_:
+                mixedPart, super_, new_, typeid_, bases, fileName, lineNumber,
+                scopeGuard, tryFinally:
             internalFailure(
                 text(item.kind, " is not a declaration of a template"),
             );

@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NameIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    isIntegerOrVoid, Node, ParameterParts, Qualifiers, Template,
+    isIntegerOrVoid, Node, Operator, ParameterParts, Qualifiers, Template,
     TemplateParameterParts;
 import std.typecons: Nullable;
 
@@ -101,9 +101,9 @@ package InstanceIndex mixinDefinition(Lookup)(
 // The function that a call at `node` of `symbol` means. The arguments for the
 // template are held from `first` on, and those of the call are the last ones
 // of `Elaboration.callArguments`, from `firstCalled` on. What a call means
-// depends only on the types of its arguments and on which of them have an
-// address. `hasReceiver` says whether the first argument is the value that a
-// member of a struct is called on.
+// depends on the types of its arguments, on which of them have an address,
+// and on constants that affect a match. `hasReceiver` says whether the first
+// argument is the value that a member of a struct is called on.
 package Meaning calledMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -187,8 +187,8 @@ package Meaning calledMeaning(Lookup)(
                 "the choice of a function for a zero of an enum",
             );
         const enum_ = value.conversions.enum_;
-        const isOfEnum = !enum_.isNone
-            && (enum_.isFolded || value.type.isBasic);
+        const isOfEnum =
+            !enum_.isNone && !enum_.isFolded && value.type.isBasic;
         if (isNumber)
             elaboration.hold(
                 elaboration.ofValue(TypedValue(value.type, value.constant)),
@@ -198,7 +198,7 @@ package Meaning calledMeaning(Lookup)(
                 elaboration.ofRuntime(value.type, enum_),
             );
         else
-            elaboration.hold(Meaning.ofRuntime(value.type, value.hasAddress));
+            elaboration.hold(runtimeArgument(elaboration, scope_, argument));
     }
     const Arguments arguments = {
         first: first,
@@ -207,6 +207,29 @@ package Meaning calledMeaning(Lookup)(
         hasReceiver: hasReceiver,
     };
     return requested(elaboration, scope_, node, symbol, arguments);
+}
+
+
+// The runtime argument that the overload request holds. D can apply the
+// conversions of a literal to some expressions that give a slice. A slice in
+// storage or one that a call or a runtime `~` gives has only its type.
+private Meaning runtimeArgument(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument argument,
+) {
+    const value = &argument.value;
+    // dmd folds an argument before it looks for the function.
+    const type = value.foldedType;
+    if (!type.isBasic && !value.isConstant
+            && elaboration.kindOf(type) == TypeTable.Kind.dynamicArray) {
+        const item = scope_.node(argument.node);
+        if (value.hasAddress || item.kind == Node.Kind.call
+                || (item.kind == Node.Kind.binary
+                    && item.operator == Operator.concatenate))
+            return Meaning.ofRuntimeSlice(type, value.hasAddress);
+    }
+    return Meaning.ofRuntime(type, value.hasAddress);
 }
 
 
@@ -511,6 +534,7 @@ package Meaning holdArguments(Lookup)(
     in NodeIndex node,
     in Meaning symbol,
 ) {
+    import snakebite.frontends.rules.closures: isNestedFunction;
     import std.algorithm.searching: any;
 
     const templateNode = scope_.firstChild(node);
@@ -525,7 +549,7 @@ package Meaning holdArguments(Lookup)(
         if (!meaning.isValid)
             return Meaning.invalid;
         if (meaning.isLocal || meaning.isRuntime || meaning.isFunction
-                || meaning.isField)
+                || isNestedFunction(elaboration, meaning))
             scope_.notImplemented(
                 argument,
                 "an argument of a template that is a part of a function",
@@ -554,10 +578,19 @@ private Meaning asArgument(Lookup)(
     import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
 
     const typed = elaboration.valueOf(meaning);
+    // D gives an instance another name for a string.
+    const value = valueOfTyped(typed);
+    const isSlice =
+        elaboration.kindOf(typed.type) == TypeTable.Kind.dynamicArray;
+    if (isSlice && value.isText && elaboration.canBeLiteral(value.text))
+        scope_.notImplemented(
+            node,
+            "an array literal of characters as the argument of a template",
+        );
     // A number can have this bit too.
-    if ((typed.bits & keptTypeBit) == 0 || !valueOfTyped(typed).keepsType)
+    if ((typed.bits & keptTypeBit) == 0 || !value.keepsType)
         return meaning;
-    const text = valueOfTyped(typed).text;
+    const text = value.text;
     // The first use of an instance says whether the constant keeps its type.
     if (scope_.node(node).kind != Node.Kind.slice)
         elaboration.addKept(text);
@@ -567,25 +600,36 @@ private Meaning asArgument(Lookup)(
 
 // What the argument at `node` of a template means. D runs an expression that
 // makes a new value; another one can stand for a variable.
-private Meaning argumentMeaning(Lookup)(
+package Meaning argumentMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex written,
 ) {
+    // Nearly each argument is a name or a type. A call for each one costs 0.5 %
+    // of the instructions of a module of templates.
+    pragma(inline, true);
+    import snakebite.frontends.rules.checking: foldedMeaning, withTypeOfArm;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.evaluation: withValue;
     import snakebite.frontends.rules.mixins: unmixed;
 
-    const meaning = meaningOf(elaboration, scope_, written);
+    const node = unmixed(elaboration, scope_, written);
+    if (node.isNone)
+        return Meaning.invalid;
+    const item = scope_.node(node);
+    const meaning = item.kind == Node.Kind.conditional
+        ? foldedMeaning(elaboration, scope_, node)
+        : meaningOf(elaboration, scope_, node);
     if (!meaning.isRuntime)
         return meaning;
-    const node = unmixed(elaboration, scope_, written);
-    const item = scope_.node(node);
     const isMade =
         item.kind == Node.Kind.call || item.kind == Node.Kind.arrayLiteral;
-    return isMade || item.isOperator
-        ? withValue(elaboration, scope_, meaning, node)
-        : meaning;
+    if (!isMade && !item.isOperator)
+        return meaning;
+    const value = withValue(elaboration, scope_, meaning, node);
+    return item.kind == Node.Kind.conditional
+        ? withTypeOfArm(elaboration, scope_, value, node)
+        : value;
 }
 
 
@@ -733,6 +777,7 @@ private Meaning unfinished(Lookup)(
 
 // Makes the instance for `request`, which is the first one for its template,
 // `symbol`, with `arguments`.
+pragma(inline, true)
 private Meaning newMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -741,6 +786,7 @@ private Meaning newMeaning(Lookup)(
     in RequestIndex request,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.laternames: checkNoLaterName;
     import snakebite.frontends.rules.nesting:
         checkOrigin, countedFunction, nestingOfBlock, originIn;
     import snakebite.frontends.rules.overloads: autoRefsOf, choose;
@@ -753,6 +799,8 @@ private Meaning newMeaning(Lookup)(
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const origin = originIn(elaboration, scope_);
+    if (!elaboration.symbolOf(symbol).instance.isNone)
+        checkNoLaterName(elaboration, symbol);
     const chosen = choose(elaboration, symbol, arguments, origin);
     const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
         == Template.Form.functionTemplate;
@@ -794,18 +842,29 @@ private Meaning newMeaning(Lookup)(
 
 // Whether D refuses the instance `chosen` of a function template with no call:
 // only an argument says what an `auto ref` parameter is.
+// It is seldom needed, so its code stays out of its caller.
+pragma(inline, false)
 private bool needsCall(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex chosen,
 ) {
     import snakebite.frontends.rules.functions: defaultOfAutoRef;
+    import snakebite.frontends.rules.parametertypes: parameterTypesAt;
     import snakebite.frontends.syntax.representation: ParameterParts;
     import std.algorithm.searching: any;
 
     const scope_ = elaboration.scopeOf(chosen);
     const parameters =
         scope_.calledWith(elaboration.instance(chosen).template_);
-    if (!parameters.save.any!(node => scope_.node(node).passedAs.isAuto))
+    // An empty sequence gives no parameter.
+    bool isAutoRef(in NodeIndex node) {
+        return scope_.node(node).passedAs.isAuto && parameterTypesAt(
+            elaboration,
+            scope_,
+            scope_.parts!ParameterParts(node).type,
+        ).length != 0;
+    }
+    if (!parameters.save.any!isAutoRef)
         return false;
     // dmd then permits it in some places.
     foreach (node; parameters.save)
@@ -946,14 +1005,15 @@ private Meaning resultOf(Lookup)(
             );
         case alias_:
             return aliasedMeaning(elaboration, scope_, template_.value);
-        case block, struct_, union_:
+        case block, struct_, union_, class_, interface_:
             return memberOfBlock(elaboration, scope_);
         case mixinTemplate:
             readBlock(elaboration, scope_);
             return Meaning(instance);
         case functionTemplate, function_:
             return functionMeaning(elaboration, instance, refs);
-        case literal, members, mixedStatements, mixedDeclarations:
+        case literal, members, classMembers, mixedStatements,
+                mixedDeclarations:
             internalFailure(text(template_.form, " has no name"));
             return Meaning.invalid;
     }

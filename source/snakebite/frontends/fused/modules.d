@@ -12,6 +12,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation: Extent, Representation;
+import snakebite.frontends.syntax.source: isPackageFile;
 import snakebite.frontends.syntax.versions: Versions;
 
 
@@ -517,12 +518,6 @@ package(snakebite.frontends) struct Modules {
         return isPackageFile(syntaxOf(module_).fileName);
     }
 
-    private static bool isPackageFile(in string fileName) @safe nothrow pure {
-        import std.path: baseName, stripExtension;
-
-        return fileName.baseName.stripExtension == "package";
-    }
-
     package(snakebite.frontends) bool isInPackageOf(
         in ModuleIndex user,
         in ModuleIndex module_,
@@ -533,6 +528,19 @@ package(snakebite.frontends) struct Modules {
         // A module with one part in its name is in no package.
         return !package_.isNone
             && _modulePaths.isIn(_modules[user]._path, package_);
+    }
+
+    package(snakebite.frontends) bool isInPackageOf(
+        in ModuleIndex user,
+        in ModuleIndex module_,
+        in uint numNameParts,
+    ) const @safe @nogc nothrow pure {
+        const numParts = syntaxOf(module_).moduleName.length;
+        // Not `const`: the loop goes to the packages around it.
+        ModulePath package_ = _modules[module_]._path;
+        foreach (_; numNameParts .. numParts)
+            package_ = _modulePaths.packageOf(package_);
+        return _modulePaths.isIn(_modules[user]._path, package_);
     }
 
     package(snakebite.frontends) const(char)[] spellingOf(

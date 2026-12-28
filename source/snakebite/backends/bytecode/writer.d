@@ -9,6 +9,8 @@ module snakebite.backends.bytecode.writer;
 private:
 
 
+import snakebite.backends.bytecode.closures:
+    CapturedVariable, copyOfWord, isOfFrame;
 import snakebite.backends.bytecode.emitted: CompileBuffer, EmittedCode,
     FinishedCode, PendingExceptionHandler, pointerFacts, writesReturnPlace;
 import snakebite.backends.bytecode.guarded: Guard;
@@ -19,6 +21,7 @@ import snakebite.backends.bytecode.vm;
 import snakebite.failure.report: internalFailure;
 import snakebite.ffi.callplan: CallPlan;
 import snakebite.ffi.names: Linked;
+import snakebite.language.context.closure: ClosureFrame;
 import snakebite.language.control.protection: CodeRange;
 import snakebite.language.layout.slots: SlotLayout;
 import snakebite.language.operators.equality: EqualityPlan;
@@ -241,6 +244,16 @@ private Instruction.Handler castOp(in CastKind kind) @safe {
 }
 
 
+// The closure of a function, which has some of its variables.
+private struct OwnClosure {
+    // The frame slot with its address.
+    private size_t _slot;
+    private ClosureFrame _layout;
+    // What the VM copies to it when the function starts.
+    private ClosureSlot[] _copied;
+}
+
+
 // The code of one function while a compiler writes it, and the call windows
 // that are open in it.
 package(snakebite) struct CodeWriter {
@@ -269,6 +282,10 @@ package(snakebite) struct CodeWriter {
     // The frame slot that holds the address of the place for the result, or
     // `size_t.max` when no instruction writes to that place.
     private size_t _returnSlot = size_t.max;
+    // Whether an instruction of `loadFrameAddress` is there.
+    private bool _hasFrameAddresses;
+    // What `moveToClosure` made, or null for a function with no closure.
+    private OwnClosure* _closure;
     // The checks for a run while the program compiles.
     private CompileBuffer!Guard _guards;
     // The declarations of the variables that the program takes by their names.
@@ -300,6 +317,26 @@ package(snakebite) struct CodeWriter {
         _countingSites = countingSites;
         _guards = guards;
         _declarations = declarations;
+    }
+
+    // The same code in arrays of its own, for a function that has to run before
+    // its code is final.
+    package(snakebite) CodeWriter copy() {
+        // `auto`: its arrays change.
+        auto result = this;
+        foreach (ref field; result.code.tupleof)
+            separate(field);
+        foreach (ref field; result.tupleof)
+            separate(field);
+        return result;
+    }
+
+    // Gives `field` its own array, if it is a buffer.
+    private static void separate(Field)(ref Field field) {
+        static if (is(Field == CompileBuffer!Item, Item)) {
+            field._storage = field.data.dup;
+            field.data = field._storage;
+        }
     }
 
     // Gives the next instruction a guard for a run while the program compiles.
@@ -1057,6 +1094,27 @@ package(snakebite) struct CodeWriter {
         return indirectStorage(slot);
     }
 
+    // The place that `place`, which is at or after an address in the frame of
+    // another function, has for this one. `frame` is the place of that frame.
+    package(snakebite) size_t behindAddressOf(
+        in size_t frame,
+        in size_t place,
+    )
+    in (!isInFrame(place))
+    {
+        const slot = reserveTemporary(TypeFacts.pointer);
+        copyValue(slot, placeAfter(frame, place.addressSlotOf), size_t.sizeof);
+        return withAddressSlot(place, slot);
+    }
+
+    // Where the frame has what says where `place` is: the storage itself, or
+    // the address before it.
+    package(snakebite) static size_t frameSlotOf(in size_t place)
+        @safe @nogc nothrow pure
+    {
+        return isInFrame(place) ? place : place.addressSlotOf;
+    }
+
     // `place`, which is at or after an address in a frame slot that the program
     // can change, as a place whose address the program cannot change.
     package(snakebite) size_t withOwnAddress(in size_t place)
@@ -1091,6 +1149,119 @@ package(snakebite) struct CodeWriter {
             width,
             named,
         );
+    }
+
+    // Writes the address of the frame to `destination`, for a function in this
+    // one that uses its variables. `settleFrameAddresses` or `moveToClosure`
+    // can give the code another value there. The other parameters are for
+    // `guardNext`: a run while the program compiles stops at it.
+    package(snakebite) void loadFrameAddress(
+        in size_t destination,
+        in uint node,
+        in ubyte construct,
+    ) {
+        guardNext(Guard.Kind.stop, node, construct);
+        loadAddress(destination, firstWord, AddressOf.wholeFrame);
+        _hasFrameAddresses = true;
+    }
+
+    // The place of the word of the frame that a function gets first: where the
+    // variables of the function around it are, or `this`.
+    package(snakebite) enum size_t firstWord = 0;
+
+    // Whether another function gets the address of the frame.
+    package(snakebite) bool givesFrame() const @safe @nogc nothrow pure {
+        return _hasFrameAddresses;
+    }
+
+    // No function uses a variable of this one, so what `loadFrameAddress`
+    // writes is the first word of the frame, or null when the function gets no
+    // such word.
+    package(snakebite) void giveOwnContext(in bool hasFirstWord) {
+        import std.algorithm.mutation: remove;
+
+        if (!_hasFrameAddresses)
+            return;
+        foreach (index, ref instruction; code.instructions.data) {
+            if (!instruction.isOfFrame)
+                continue;
+            const destination = instruction.destination;
+            if (hasFirstWord) {
+                instruction = copyOfWord(destination, firstWord);
+                continue;
+            }
+            instruction = Instruction(
+                handler: &opConstant,
+                destination: destination,
+                source: addConstant(/*value*/ 0),
+                width: size_t.sizeof,
+            );
+            // Nothing differs while the program compiles.
+            _guards.truncate(_guards.data.remove!(each =>
+                each.instruction == index && each.kind == Guard.Kind.stop,
+            ).length);
+        }
+    }
+
+    // Puts `variables` in the closure `closure`, because a function that uses
+    // them can run after this one. `hasFirstWord` is as for `giveOwnContext`. A run while the program compiles stops,
+    // as for `guardNext`.
+    //
+    // This writes the instructions of the function again. It cannot be known
+    // before: see `snakebite.backends.bytecode.closures`. A function with no
+    // closure does not come here.
+    package(snakebite) void moveToClosure(
+        in CapturedVariable[] variables,
+        in ClosureFrame closure,
+        in bool hasFirstWord,
+        in uint node,
+        in ubyte construct,
+    ) {
+        import snakebite.backends.bytecode.closures: useClosure;
+
+        endCode;
+        _closure = new OwnClosure(reserveTemporary(TypeFacts.pointer), closure);
+        code.useClosure(variables, _closure._slot);
+        if (hasFirstWord)
+            _closure._copied ~= ClosureSlot(
+                sourceOffset: firstWord,
+                closureOffset: 0,
+                width: size_t.sizeof,
+            );
+        foreach (ref variable; variables)
+            if (variable.isParameter)
+                _closure._copied ~= ClosureSlot(
+                    sourceOffset: variable.place,
+                    closureOffset: variable.closureOffset,
+                    width: variable.facts.size,
+                );
+        _declarations.truncate(0);
+        _guards.truncate(0);
+        Guard stop = {
+            kind: Guard.Kind.stop,
+            construct: construct,
+            node: node,
+        };
+        _guards ~= stop;
+    }
+
+    // The function around this one whose context is in the frame slots
+    // `contexts` has `variables` in a closure.
+    package(snakebite) void useOuterClosure(
+        in CapturedVariable[] variables,
+        in size_t[] contexts,
+    ) {
+        import snakebite.backends.bytecode.closures: useOuterClosure;
+
+        code.useOuterClosure(variables, contexts);
+    }
+
+    // The function around this one whose context is in the frame slots
+    // `contexts` did `giveOwnContext`.
+    package(snakebite) void skipOuterFrame(in size_t[] contexts) {
+        import snakebite.backends.bytecode.closures: skipOuterFrame;
+
+        code.skipOuterFrame(contexts);
     }
 
     // The frame slot that holds the address of `place` already, or null.
@@ -1178,6 +1349,76 @@ package(snakebite) struct CodeWriter {
             Arg(fileOffset, /*calleeOffset*/ 0, size_t.sizeof),
             Arg(lineOffset, /*calleeOffset*/ 0, uint.sizeof),
         ];
+    }
+
+    // Writes the address of the class information of the object that the
+    // reference in the frame at `object` refers to into the frame at
+    // `destination`.
+    package(snakebite) void loadClassInfo(
+        in size_t destination,
+        in size_t object,
+    ) {
+        // The first word of an object has the address of its virtual table, and
+        // the first word of the table the one of the class information.
+        emit(&opLoadIndirect, destination, object, size_t.sizeof);
+        emit(&opLoadIndirect, destination, destination, size_t.sizeof);
+    }
+
+    // The test of the class of an object that a cast to a derived class does.
+    package(snakebite) static struct ClassTest {
+        // The places in the frame of the reference to the object, and of what
+        // only the test uses: the class information of the object and the one
+        // of the class, and the answer. Each has one word.
+        package(snakebite) size_t object;
+        package(snakebite) size_t objectInfo;
+        package(snakebite) size_t targetInfo;
+        package(snakebite) size_t result;
+        // The class information of the class.
+        package(snakebite) Address target;
+        // Whether no class derives from the class.
+        package(snakebite) bool isFinal;
+    }
+
+    // Makes the reference of `test` null when its object is not of the class.
+    // `isBaseOf` is the plan of that hook of druntime.
+    package(snakebite) void castObject(
+        in ClassTest test,
+        const(CallPlan)* isBaseOf,
+    ) {
+        PendingJumps isDone;
+        addPending(
+            isDone,
+            branch(/*jumpWhen*/ false, test.object, size_t.sizeof),
+        );
+        loadClassInfo(test.objectInfo, test.object);
+        loadFixedAddress(test.targetInfo, test.target);
+        // The `final` rule of druntime's `_d_cast`: no class derives from a
+        // `final` target, so `_d_paint_cast` compares the exact class of the
+        // object.
+        if (test.isFinal) {
+            emit(&opEqual, test.objectInfo, test.targetInfo, size_t.sizeof);
+            addPending(
+                isDone,
+                branch(/*jumpWhen*/ true, test.objectInfo, bool.sizeof),
+            );
+        } else {
+            enum resultWidth = int.sizeof;
+            callNative(
+                isBaseOf,
+                [
+                    Arg(test.objectInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                    Arg(test.targetInfo, /*calleeOffset*/ 0, size_t.sizeof),
+                ],
+                resultWidth,
+                test.result,
+            );
+            addPending(
+                isDone,
+                branch(/*jumpWhen*/ true, test.result, resultWidth),
+            );
+        }
+        emit(&opZero, test.object, 0, size_t.sizeof);
+        resolveHere(isDone);
     }
 
     // Calls a druntime hook, which has the call plan `plan`.
@@ -1507,7 +1748,10 @@ package(snakebite) struct CodeWriter {
         site.useWindow(window);
         site.calleeNumber = calleeNumber;
         code.callSites ~= site;
-        emit(windowCallHandler(destination), destination, siteIndex, unused);
+        const handler = site.kind == CallSite.Kind.indirect
+            ? indirectWindowCallHandler(destination)
+            : windowCallHandler(destination);
+        emit(handler, destination, siteIndex, unused);
         _callsEnd = numInstructions;
     }
 
@@ -1573,8 +1817,7 @@ package(snakebite) struct CodeWriter {
             || destination == discardResult
             || isOfFunction
             || (instruction == lastInstruction
-                && code.instructions.data[instruction].handler
-                    !is windowCallHandler(noPlace));
+                && !isWaitingCall(code.instructions.data[instruction]));
         if (!isDirect) {
             const result = reserveTemporary(facts);
             placeResult(instruction, result, facts);
@@ -1582,6 +1825,15 @@ package(snakebite) struct CodeWriter {
             return;
         }
         placeResultThere(instruction, destination);
+    }
+
+    // Whether `instruction` is a call in a window whose result has no place
+    // yet.
+    private static bool isWaitingCall(in Instruction instruction)
+        @safe @nogc nothrow pure
+    {
+        return instruction.handler is windowCallHandler(noPlace)
+            || instruction.handler is indirectWindowCallHandler(noPlace);
     }
 
     // As above, for a `destination` that the instruction can write itself: one
@@ -1600,6 +1852,8 @@ package(snakebite) struct CodeWriter {
         --_numUnplaced;
         if (waiting.handler is windowCallHandler(noPlace))
             waiting.handler = windowCallHandler(destination);
+        else if (waiting.handler is indirectWindowCallHandler(noPlace))
+            waiting.handler = indirectWindowCallHandler(destination);
         waiting.destination = destination;
     }
 
@@ -1611,8 +1865,7 @@ package(snakebite) struct CodeWriter {
     ) {
         // A call has a form with no result. Another instruction stays with its
         // result, because it can fail: a division by zero does.
-        const isCall = code.instructions.data[instruction].handler
-            is windowCallHandler(noPlace);
+        const isCall = isWaitingCall(code.instructions.data[instruction]);
         placeResult(
             instruction,
             isCall ? discardResult : reserveTemporary(facts),
@@ -1980,13 +2233,24 @@ package(snakebite) struct CodeWriter {
         return result;
     }
 
-    // Completes a function that no other function copies and that has no
-    // closure and no context, and makes it ready to run on `runner`. The rules
-    // wrote each instruction with its final operands, so no pass moves or
-    // removes one. `returnFacts` is of the value that it
-    // returns, or `init`. The function keeps arrays of `arrays`. Returns the
-    // guards of the function, for a run while the program compiles.
+    // What the code is. `completeInto` and the run with checks
+    // (`GuardedFunction`) have to agree on it.
+    package(snakebite) enum Kind {
+        // A function of the program. It can run often, so it gets the handlers
+        // of `chooseHandlers`, and it counts its events for the JIT.
+        function_,
+        // An expression that runs one time while the program compiles. To
+        // choose its handlers takes longer than that run, so it keeps the
+        // general ones. The JIT does not compile it, so it counts no events.
+        expression,
+    }
+
+    // Makes the function ready to run on `runner`. The instructions have their
+    // final operands. `returnFacts` describes the returned value, or is `init`.
+    // The function keeps its arrays in `arrays`. This returns the guards for
+    // runs at compile time.
     package(snakebite) Guard[] completeInto(
+        in Kind kind,
         Function* function_,
         in TypeFacts returnFacts,
         const(Signature)* signature,
@@ -1999,7 +2263,8 @@ package(snakebite) struct CodeWriter {
         if (_numUnplaced != 0)
             internalFailure("the result of an instruction has no place");
         endCode;
-        code.chooseHandlers;
+        if (kind == Kind.function_)
+            code.chooseHandlers;
         guardDeclarations;
         const resultPlace = _returnSlot == size_t.max
             ? ReturnPlace.init
@@ -2010,9 +2275,18 @@ package(snakebite) struct CodeWriter {
             arrays.offsets.take(hostCall.parameters.length);
         foreach (i, parameter; hostCall.parameters)
             shape.parameterOffsets[i] = parameter.offset;
+        // The caller gives an object as it gives a context.
+        if (hostCall.hasHiddenThis)
+            shape.contextOffset = hostCall.hiddenThis.offset;
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
+        if (_closure !is null) {
+            shape.closureOffset = _closure._slot;
+            shape.closureSize = _closure._layout.size;
+            shape.closureAlignment = _closure._layout.alignment;
+            shape.closureSlots = _closure._copied;
+        }
         shape.exceptionHandlers = putHandlers(
             arrays.exceptionHandlers.take(numHandlers),
             (in ThrownClass type) =>
@@ -2024,13 +2298,21 @@ package(snakebite) struct CodeWriter {
         code.assertSites.data = arrays.assertSites.keep(code.assertSites);
         // `auto`: it gets its records.
         auto result = withFacts(shape, resultPlace);
-        recordLocalReferences(
-            result.instructions,
-            _targetWords,
-            _countingSites,
-        );
+        final switch (kind) with (Kind) {
+            case function_:
+                recordLocalReferences(
+                    result.instructions,
+                    _targetWords,
+                    _countingSites,
+                );
+                result.countingSites =
+                    arrays.countingSites.keep(_countingSites);
+                break;
+            case expression:
+                recordTargets(result.instructions, _targetWords);
+                break;
+        }
         result.targetWords = arrays.targetWords.keep(_targetWords);
-        result.countingSites = arrays.countingSites.keep(_countingSites);
         writeHostCodeDistances(result);
         *function_ = result;
         if (const reason = Program.complete(
@@ -2110,17 +2392,6 @@ package(snakebite) size_t inWindow(
 }
 
 
-package Instruction.Handler indirectWindowCallHandler(in size_t destOffset)
-    @safe @nogc nothrow pure
-{
-    if (destOffset == discardResult)
-        return &opCallIndirectWindowDiscard;
-    return (destOffset & (1UL << 63)) != 0
-        ? &opCallIndirectWindowIndirect
-        : &opCallIndirectWindowFrame;
-}
-
-
 package Instruction.Handler windowCallHandler(in size_t destOffset)
     @safe @nogc nothrow pure
 {
@@ -2129,4 +2400,16 @@ package Instruction.Handler windowCallHandler(in size_t destOffset)
     return (destOffset & (1UL << 63)) != 0
         ? &opCallWindowIndirect
         : &opCallWindowFrame;
+}
+
+
+// As above, for a call of the function that a word of the frame says.
+package Instruction.Handler indirectWindowCallHandler(in size_t destOffset)
+    @safe @nogc nothrow pure
+{
+    if (destOffset == discardResult)
+        return &opCallIndirectWindowDiscard;
+    return (destOffset & (1UL << 63)) != 0
+        ? &opCallIndirectWindowIndirect
+        : &opCallIndirectWindowFrame;
 }

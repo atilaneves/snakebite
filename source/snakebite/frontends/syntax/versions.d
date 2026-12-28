@@ -33,8 +33,8 @@ package(snakebite.frontends) struct Versions {
         private IdentifierSet _defined;
         // Those that a condition used and that were not defined.
         private IdentifierSet _absent;
-        // Those of `_absent` that were used only in a `static if`.
-        private IdentifierSet _absentInStaticIf;
+        // Those that only a condition used which dmd reads later.
+        private IdentifierSet _absentReadLater;
     }
 
     private const(Common)* _common;
@@ -62,15 +62,17 @@ package(snakebite.frontends) struct Versions {
     }
 
     // A condition of the module used `identifier`, which is not defined.
+    // `isReadLater` says whether dmd reads the condition after the definitions
+    // of the module.
     package void useAbsent(
         in Kind kind,
         in IdentifierNumber identifier,
-        in bool isInStaticIf,
+        in bool isReadLater,
     ) @safe nothrow pure {
         // `auto`: it gets the identifier.
         auto own = &_own[kind];
-        if (isInStaticIf)
-            own._absentInStaticIf.add(identifier);
+        if (isReadLater)
+            own._absentReadLater.add(identifier);
         else
             own._absent.add(identifier);
     }
@@ -80,9 +82,10 @@ package(snakebite.frontends) struct Versions {
         // dmd refuses the definition of an identifier that a condition before
         // it used.
         afterUse,
-        // dmd reads what is in a `static if` after the other declarations of
-        // the module: a condition there sees the definition.
-        afterUseInStaticIf,
+        // dmd reads what is in a `static if` and the members of a type after
+        // the other declarations of the module: a condition there sees the
+        // definition.
+        afterUseReadLater,
     }
 
     package Definition define(in Kind kind, in IdentifierNumber identifier)
@@ -92,8 +95,8 @@ package(snakebite.frontends) struct Versions {
         auto own = &_own[kind];
         if (own._absent.has(identifier))
             return Definition.afterUse;
-        if (own._absentInStaticIf.has(identifier))
-            return Definition.afterUseInStaticIf;
+        if (own._absentReadLater.has(identifier))
+            return Definition.afterUseReadLater;
         own._defined.add(identifier);
         return Definition.valid;
     }

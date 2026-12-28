@@ -7,7 +7,6 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.syntax.declarations: emptyEnum;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, Children, EnumMemberParts, EnumTypeParts, isFloating,
@@ -53,8 +52,10 @@ package Meaning enumType(Lookup)(
         scope_.notImplemented(node, "an enum of a `shared` type");
     const declaration = elaboration.addDeclaredType(scope_, node);
     const typeNode = scope_.parts!EnumTypeParts(node).type;
-    elaboration.addEnumMembers(declaration, scope_
-        .childrenAfter(node, typeNode)
+    const members = scope_.childrenAfter(node, typeNode);
+    foreach (member; members.save)
+        checkNamesInAttributes(elaboration, scope_, members, member);
+    elaboration.addEnumMembers(declaration, members
         .map!(member => EnumMember(nameOfMember(scope_, member), member)));
     return Meaning(
         elaboration.declared(TypeTable.Kind.enum_, declaration, base.get),
@@ -72,9 +73,6 @@ private Nullable!Type baseOf(Lookup)(
     import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
 
     const typeNode = scope_.parts!EnumTypeParts(node).type;
-    const members = scope_.childrenAfter(node, typeNode);
-    if (members.empty)
-        scope_.notImplemented(node, emptyEnum);
     if (!scope_.isAbsent(typeNode)) {
         const type = typeAt(elaboration, scope_, typeNode);
         // dmd: "enum base type must not be `void`".
@@ -82,6 +80,9 @@ private Nullable!Type baseOf(Lookup)(
             ? Nullable!Type.init
             : type;
     }
+    const members = scope_.childrenAfter(node, typeNode);
+    if (members.empty)
+        return Type(BasicType.int_).nullable;
     // The first member gives the type of all of them.
     const first = scope_.parts!EnumMemberParts(members.front);
     if (scope_.isAbsent(first.value))
@@ -117,6 +118,20 @@ private void checkNames(Lookup)(
 }
 
 
+// Stops when an attribute of the member at `node` of an enum with `members`
+// names one of them.
+private void checkNamesInAttributes(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children members,
+    in NodeIndex node,
+) {
+    const value = scope_.parts!EnumMemberParts(node).value;
+    foreach (attribute; scope_.childrenAfter(node, value))
+        checkNames(elaboration, scope_, members, attribute);
+}
+
+
 // The value of the member `identifier` of `enum_`, or `Meaning.unset` when
 // there is none.
 package Meaning memberOf(Lookup)(
@@ -131,11 +146,24 @@ package Meaning memberOf(Lookup)(
 }
 
 
+// The value of the first member of `enum_`. An enum with no members has none:
+// dmd says that it "is opaque and has no default initializer".
 package Meaning firstValueOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
 ) {
+    if (isOpaque(elaboration, enum_))
+        return Meaning.invalid;
     return valueOfMember(elaboration, enum_, /*index*/ 0);
+}
+
+
+// Whether the enum `enum_` has no members, as after `enum E;`.
+package bool isOpaque(Lookup)(
+    in ref Elaboration!Lookup elaboration,
+    in Type enum_,
+) {
+    return elaboration.numEnumMembersOf(enum_) == 0;
 }
 
 
@@ -157,7 +185,8 @@ package Meaning limitOf(Lookup)(
             ? left < right
             : cast(long) left < cast(long) right;
     }
-    if (!demandMembers(elaboration, enum_))
+    if (isOpaque(elaboration, enum_)
+            || !demandMembers(elaboration, enum_))
         return Meaning.invalid;
     const members = elaboration.enumMembersOf(enum_);
     // Not `auto`, which is `const` here: each member can change it.
@@ -187,14 +216,17 @@ package bool hasValidMembers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type enum_,
 ) {
+    import snakebite.frontends.rules.attributes: hasValidAttributes;
     import snakebite.frontends.rules.properties: namesOfNoMember;
     import snakebite.frontends.syntax.numbertable: NumberTable;
     import std.algorithm.searching: canFind;
 
+    const scope_ = elaboration.scopeOfDeclared(enum_);
     NumberTable!(IdentifierNumber, NodeIndex) memberOfName;
     foreach (ref member; elaboration.enumMembersOf(enum_)) {
         if (!memberOfName.find(member.name).isNone
-                || namesOfNoMember[].canFind(member.name))
+                || namesOfNoMember[].canFind(member.name)
+                || !hasValidAttributes(elaboration, scope_, member.node))
             return false;
         memberOfName.add(member.name, member.node);
     }
@@ -361,7 +393,8 @@ private Nullable!ulong startOf(Lookup)(
         case pointer:
             return 0UL.nullable;
         case dynamicArray, staticArray, associativeArray, struct_, union_,
-                class_, functionLiteral, function_, parameter, placeholder:
+                class_, interface_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             return Nullable!ulong.init;
     }
 }
@@ -457,7 +490,8 @@ private Nullable!ulong following(Lookup)(
         // dmd: "base type is an enum; provide an explicit value". The other
         // types have no `max`.
         case enum_, pointer, dynamicArray, staticArray, associativeArray,
-                class_, functionLiteral, function_, parameter, placeholder:
+                class_, interface_, functionLiteral, function_, delegate_,
+                parameter, placeholder:
             return Nullable!ulong.init;
     }
     if (type.basic.isFloating) {

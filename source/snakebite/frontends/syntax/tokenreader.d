@@ -6,9 +6,11 @@ private:
 
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.lexer: Lexer;
+import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.parser: Validity;
-import snakebite.frontends.syntax.representation: Representation;
+import snakebite.frontends.syntax.representation: Representation, Visibility;
 import snakebite.frontends.syntax.token: Keyword, Token;
+import std.typecons: Nullable;
 
 
 // Reads the text of a representation token by token, up to its end or the
@@ -115,6 +117,47 @@ package struct TokenReader {
         advance;
     }
 
+    // Reads the `(name)` after a `package`. Returns the visibility, or null when
+    // the module is not in the package.
+    package Nullable!Visibility readNamedPackage() {
+        import snakebite.frontends.syntax.source: isPackageFile;
+        import std.conv: to;
+        import std.typecons: nullable;
+
+        const moduleName = _syntax.moduleName;
+        // Not `const`: they change with each part.
+        size_t numParts;
+        // `auto`: each part can change it.
+        auto isAround = true;
+        IdentifierNumber last;
+        expect(Token.Kind.parenOpen);
+        do {
+            last = _token.identifier;
+            isAround = isAround && numParts < moduleName.length
+                && moduleName[numParts] == last;
+            ++numParts;
+            expectName;
+        } while (accept(Token.Kind.dot));
+        expect(Token.Kind.parenClose);
+        if (isInvalid)
+            return Nullable!Visibility.init;
+        // dmd compares only this part with the name of the module.
+        const isUnknown = !isAround && moduleName.length != 0
+            && last == moduleName[$ - 1];
+        if (isUnknown)
+            _syntax.notImplementedAt(
+                previousEnd,
+                "a package with the last name of the module",
+            );
+        // The module can name itself only when it is the one of a package.
+        const isIn = isAround && (numParts < moduleName.length
+            || _syntax.fileName.isPackageFile);
+        return isIn
+            ? Visibility(Visibility.Kind.namedPackage, numParts.to!ubyte)
+                .nullable
+            : Nullable!Visibility.init;
+    }
+
     // Reads the declaration of the name of the module, when the token starts
     // one. A `deprecated` before it has no effect on the program.
     package void readModuleName() {
@@ -168,6 +211,17 @@ package struct TokenReader {
         if (!_lexer.skipGroup)
             return failInLexer;
         advance;
+    }
+
+    // Moves after an attribute of the source, whose `@` is before the token.
+    package void skipAttribute() {
+        if (isInvalid)
+            return;
+        // The lexer moves the token too, so that it reads no token twice.
+        const isInText = _lexer.skipAttribute(_token);
+        _isAfterBareName = false;
+        if (!isInText || _token == Token.Kind.malformed)
+            failInLexer;
     }
 
     // Moves after an expression that no other one follows but with a comma.

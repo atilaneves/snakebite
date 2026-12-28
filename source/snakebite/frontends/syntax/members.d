@@ -6,43 +6,50 @@ private:
 
 import snakebite.frontends.syntax.functions: FunctionHead;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    AttributeIndex, IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
     Block, FieldParts, FunctionAttributes, Node, Qualifiers, Template,
     Visibility;
+import snakebite.frontends.syntax.restored: setUntilEnd;
 import snakebite.frontends.syntax.token: Keyword, Token;
-import std.typecons: Nullable;
+import std.typecons: nullable, Nullable;
 
 
-// Whether the struct or the union can use the variables of the function that
-// it is in.
-package enum IsStatic : bool {
+// Whether the members are those of a class or an interface.
+package enum IsClassOrInterface : bool {
     no,
     yes,
 }
 
 
-// The members of a struct or a union, up to its `}` and that `}`. A use of a
-// name can come before its declaration, so the members have a scope of their
-// own. Most structs of C have fields only and use none of their names in the
-// text: such a struct gets no scope.
-package void members(ref Parser parser, in IsStatic isStatic) @safe {
+// The members of a type, up to its `}` and that `}`. A use of a name can come
+// before its declaration, so the members have a scope of their own. Most
+// structs of C have fields only and use none of their names in the text: such a
+// struct gets no scope. `attributes` are those of the declaration.
+package void members(
+    ref Parser parser,
+    in IsClassOrInterface isClassOrInterface,
+    in FunctionAttributes attributes,
+) @safe {
     import snakebite.frontends.syntax.declarations: declarationsUntilClose;
-    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.syntax.templates: bindLaterNames, finish;
 
     const outerAttributes = parser.outerAttributes;
     if (outerAttributes.qualifiers != Qualifiers.none)
-        parser.missing("a qualifier of a struct");
-    const attributesAround =
-        parser.outerAttributes.setUntilEnd(outerAttributes.ofMembers);
-    const isPrivateAround = parser.areMembersPrivate.setUntilEnd(false);
+        parser.missing("a qualifier of a type with members");
+    const attributesAround = parser.outerAttributes
+        .setUntilEnd(attributes.within(outerAttributes).ofMembers);
+    const visibilityAround =
+        parser.memberVisibility.setUntilEnd(Visibility.public_);
     const outer = parser.templatePosition;
-    auto scope_ = MembersScope(isStatic, parser.nextNode);
+    auto scope_ = MembersScope(isClassOrInterface, attributes, parser.nextNode);
     parser.absent;
     const body_ = parser.open(Node.Kind.compound);
-    const isEnd = plainFields(parser, scope_);
+    if (isClassOrInterface)
+        scope_.start(parser);
+    const isEnd = !isClassOrInterface && plainFields(parser, scope_);
     if (!isEnd)
         declarationsUntilClose(parser);
     parser.close(body_);
@@ -57,10 +64,12 @@ package void members(ref Parser parser, in IsStatic isStatic) @safe {
 }
 
 
-// The scope of the members of a struct or a union, a `Template` of the form
-// `members`, which the parser can make after it read some of the fields.
+// The scope of the members of a type, a `Template` of the form `members` or
+// `classMembers`, which the parser can make after it read some of the fields.
 private struct MembersScope {
-    private IsStatic _isStatic;
+    private IsClassOrInterface _isClass;
+    // Those of the declaration of the type.
+    private FunctionAttributes _attributes;
     // The node of the record of the scope, before the one of the members. It is
     // absent when there is no scope.
     private NodeIndex _record;
@@ -96,13 +105,13 @@ private struct MembersScope {
             return;
         const template_ = addTemplate(
             parser,
-            Template.Form.members,
+            _isClass ? Template.Form.classMembers : Template.Form.members,
             /*name*/ NameIndex.init,
         );
         parser.setNode(_record, Node.ofRecord(template_));
         // Not `auto`, which is `const` here: it gets what is known.
         Template record = parser.template_(template_);
-        record.attributes.isStatic = _isStatic;
+        record.attributes = _attributes;
         record.block =
             parser.addBlock(Block(parser.positionOf(members), members));
         parser.setTemplate(template_, record);
@@ -162,7 +171,13 @@ private bool plainFields(ref Parser parser, ref MembersScope scope_) @safe {
             parser.open(Node.Kind.field);
             parser.wholeType;
             if (parser.numTemplates == numTemplates && startsField(parser)) {
-                fieldsAfterType(parser, field, start, scope_);
+                fieldsAfterType(
+                    parser,
+                    field,
+                    TypeOfFields(start),
+                    parser.outerAttributes.lastUserAttribute,
+                    scope_,
+                );
                 if (scope_.isStarted)
                     return false;
                 continue;
@@ -197,33 +212,47 @@ private bool isLiteral(ref Parser parser) @safe {
 }
 
 
-// One declaration of a struct or a union.
+// One declaration of a struct, a union or a class.
 package void memberDeclaration(ref Parser parser) @safe {
-    import snakebite.frontends.syntax.declarations: commonDeclaration;
+    import snakebite.frontends.syntax.declarations:
+        commonDeclaration, declarationsUntilClose;
     import snakebite.frontends.syntax.functions: readVisibility;
 
     Nullable!Visibility visibility;
     // With a `:`, it is for each member after it.
     if (readVisibility(parser, visibility) && parser.accept(Token.Kind.colon)) {
-        parser.areMembersPrivate = visibility.get == Visibility.private_;
+        parser.memberVisibility = visibility.get;
+        return;
+    }
+    // It is for each member in the braces.
+    if (!visibility.isNull && parser.token == Token.Kind.braceOpen) {
+        const outer = parser.memberVisibility;
+        parser.memberVisibility = visibility.get;
+        parser.advance;
+        declarationsUntilClose(parser);
+        parser.memberVisibility = outer;
         return;
     }
     if (parser.accept(Token.Kind.semicolon))
         return;
     const first = parser.nextNode;
+    const aroundThis =
+        parser.ownVisibility.setUntilEnd(Nullable!Visibility.init);
     const isCommon = commonDeclaration(parser);
     if (!isCommon)
         functionOrFields(parser, visibility);
-    const isPrivate = visibility.isNull
-        ? parser.areMembersPrivate
-        : visibility.get == Visibility.private_;
-    if (isPrivate && !parser.isInvalid)
-        makePrivate(parser, first);
+    // dmd: "conflicting visibility attribute".
+    if (!visibility.isNull && !parser.ownVisibility.isNull)
+        return parser.fail;
+    const own = visibility.get(parser.ownVisibility.get(parser.memberVisibility));
+    if (own != Visibility.public_ && !parser.isInvalid)
+        restrictUse(parser, first);
 }
 
 
-// Makes the members whose nodes start at `index` private.
-private void makePrivate(ref Parser parser, NodeIndex index) @safe {
+// Makes the members whose nodes start at `index` ones that not each module can
+// use.
+private void restrictUse(ref Parser parser, NodeIndex index) @safe {
     for (; index != parser.nextNode; index = parser.after(index)) {
         // `auto`: it changes.
         auto node = parser.node(index);
@@ -240,18 +269,29 @@ private void functionOrFields(
     ref Parser parser,
     ref Nullable!Visibility visibility,
 ) @safe {
-    import snakebite.frontends.syntax.declarations: missingInstead;
+    import snakebite.frontends.syntax.declarations:
+        aggregate, commonDeclaration, missingInstead, startsAggregate;
+    import snakebite.frontends.syntax.attributes: passUserAttribute;
     import snakebite.frontends.syntax.functions:
-        readAttributesOfMember, startFunction, startsGroup, startsStartFunction;
+        applyToOthers, hasOnlyUserAttributes, isKnownAttribute,
+        readAttributesOfMember, startFunction, startsGroup,
+        startsNamedDeclaration, startsStartFunction;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.syntax.templates: declaredSlot;
-    import snakebite.frontends.syntax.types: startsType;
+    import snakebite.frontends.syntax.types: functionTypeMessage, startsType;
     import snakebite.frontends.syntax.variables: variables;
 
+    const numPassed = parser.numPassedAttributes;
+    const node = parser.open(Node.Kind.template_);
+    FunctionHead head;
+    while (parser.token == Token.Kind.at_ && !isKnownAttribute(parser.peek)) {
+        parser.advance;
+        passUserAttribute(parser, head.attributes);
+    }
     const start = parser.token.start;
     // Not `auto`, which is `const` here: it can move.
     uint declarationStart = start;
-    const node = parser.open(Node.Kind.template_);
-    FunctionHead head;
+    const firstUser = head.attributes.lastUserAttribute;
     const isKnown = readAttributesOfMember(
         parser,
         head.attributes,
@@ -263,8 +303,19 @@ private void functionOrFields(
         return missingInstead(parser, node, "an attribute of a member");
     if (head.attributes != FunctionAttributes.init) {
         const outer = parser.outerAttributes;
-        if (startsGroup(parser, node, head.attributes))
+        if (startsGroup(parser, node, head.attributes, numPassed))
             return group(parser, outer, visibility);
+        if (startsAggregate(parser.token)) {
+            parser.takeBack(node);
+            return aggregate(parser, head.attributes);
+        }
+        if (hasOnlyUserAttributes(head.attributes)
+                && startsNamedDeclaration(parser)) {
+            applyToOthers(parser, node, head.attributes);
+            commonDeclaration(parser);
+            parser.outerAttributes = outer;
+            return;
+        }
     }
     if (startsStartFunction(parser)) {
         startFunction(parser, head);
@@ -275,10 +326,11 @@ private void functionOrFields(
         const name = parser.identifierOf(parser.node(head.nameNode).name);
         return parser.setMemberSlot(node, declaredSlot(parser, name));
     }
+    head.attributes.visibility = visibility.get(parser.memberVisibility);
     const isDestructor = parser.token == Token.Kind.tilde;
     if (parser.token == Keyword.this_ || isDestructor) {
         if (isDestructor && parser.peek != Keyword.this_)
-            return missingInstead(parser, node, "an unknown struct member");
+            return missingInstead(parser, node, "an unknown member of a type");
         // `static { this() {} }`, and forms like it.
         if (head.attributes.isStatic || parser.outerAttributes.isStatic)
             return missingInstead(
@@ -292,13 +344,22 @@ private void functionOrFields(
     head.typeStart = parser.token.start;
     const isStatic = head.attributes.isStatic || head.attributes.isGshared
         || parser.outerAttributes.isStatic || parser.outerAttributes.isGshared;
-    if (isStatic && parser.token.isName && parser.peek == Token.Kind.assign)
-        return variables(parser, node, head.attributes, start);
+    if (isStatic && parser.token.isName && parser.peek == Token.Kind.assign) {
+        // One has to be directly before the name.
+        const hasStorageClass = declarationStart != parser.token.start
+            || (declarationStart == start && !firstUser.isNone);
+        return hasStorageClass
+            ? variables(parser, node, head.attributes, start)
+            : parser.fail;
+    }
     const hasNoType =
         parser.token.isName && parser.peek == Token.Kind.parenOpen;
     if (!hasNoType) {
         if (!parser.token.isName && !startsType(parser.token))
             return missingInstead(parser, node, missingAt(parser.token));
+        const outerOfType = parser.typeAttributes.setUntilEnd(
+            head.attributes.within(parser.outerAttributes).nullable,
+        );
         const type = parser.nextNode;
         if (isBeforeFunction(parser))
             // Most types have one token.
@@ -314,35 +375,47 @@ private void functionOrFields(
         if (!isFunction) {
             const FunctionAttributes onlyQualified = {
                 qualifiers: head.attributes.qualifiers,
+                visibility: head.attributes.visibility,
             };
-            const isInGroup =
-                parser.outerAttributes.qualifiers != Qualifiers.none;
-            if (head.attributes != onlyQualified || declarationStart != start
-                    || isInGroup)
+            const all = head.attributes.within(parser.outerAttributes);
+            if (head.attributes.withoutUserAttributes != onlyQualified
+                    || parser.outerAttributes.qualifiers != Qualifiers.none)
                 return missingInstead(
                     parser,
                     node,
                     "a field with an attribute",
                 );
-            if (head.typeStart == start)
-                return fieldsAfterType(parser, node, start);
-            // The qualifiers are a part of the type.
+            const TypeOfFields typeOfFields = {
+                start: head.typeStart,
+                qualifiers: all.qualifiers,
+            };
             parser.takeBack(node);
-            parser.moveTo(start);
-            const field = parser.open(Node.Kind.field);
-            parser.wholeType;
-            return fieldsAfterType(parser, field, start);
+            return fieldsAfterType(parser, typeOfFields, all.lastUserAttribute);
         }
         // The parameters are after the type, and it can use them.
         parser.takeBack(type);
         head.result = FunctionHead.Result.typed;
-    } else if (head.typeStart == declarationStart)
+    } else if (head.typeStart == declarationStart && firstUser.isNone)
         // Neither a type nor an attribute is before the name.
         return parser.fail;
 
-    if (Identifiers.isOperator(parser.token.identifier))
-        return missingInstead(parser, node, "an operator of a struct");
     const identifier = parser.token.identifier;
+    // The rules have no comparison of two objects, the one use of these.
+    const canBeInClass = identifier == Identifiers.WellKnown.opEquals_
+        || identifier == Identifiers.WellKnown.opCmp_;
+    // A `foreach` over an aggregate stops at the loop, so its functions
+    // can be kept with the other members and called by name.
+    const isForEach = identifier == Identifiers.WellKnown.opApply_
+        || identifier == Identifiers.WellKnown.opApplyReverse_;
+    const hasRule = identifier == Identifiers.WellKnown.opOpAssign_
+        || identifier == Identifiers.WellKnown.opIndex_
+        || identifier == Identifiers.WellKnown.opSlice_
+        || identifier == Identifiers.WellKnown.opDollar_;
+    const isMissing = Identifiers.isOperator(identifier)
+        && !isForEach && !hasRule
+        && !(canBeInClass && parser.isInClassMembers);
+    if (isMissing)
+        return missingInstead(parser, node, "an operator of a type");
     head.nameNode = parser.nextNode;
     parser.plainName;
     member(parser, node, head, identifier);
@@ -384,17 +457,15 @@ private string missingAt(in Token token) @safe @nogc nothrow pure {
     if (token.isKeyword)
         with (Keyword) switch (token.keyword) {
             case mixin_:
-                return "a `mixin` in a struct";
+                return "a `mixin` in a type";
             case invariant_:
-                return "an invariant of a struct";
+                return "an invariant";
             case unittest_:
-                return "a unittest in a struct";
-            case protected_, package_, export_:
-                return "a member that is `protected`, `package` or `export`";
+                return "a unittest in a type";
             default:
                 break;
         }
-    return "an unknown struct member";
+    return "an unknown member of a type";
 }
 
 
@@ -413,6 +484,21 @@ private void lifetimeFunction(
     auto lexer = parser.lexerAfterToken;
     head.isPostblit = !isDestructor && lexer.next == Token.Kind.parenOpen
         && lexer.next == Keyword.this_ && lexer.next == Token.Kind.parenClose;
+    // A destructor has no parameters, and only a struct has a postblit.
+    const isRefused = isDestructor
+        ? lexer.next != Token.Kind.parenOpen
+            || lexer.next != Token.Kind.parenClose
+        : head.isPostblit && parser.isInClassMembers;
+    if (isRefused)
+        return parser.fail;
+    const isConstructor = !isDestructor && !head.isPostblit;
+    // dmd takes the object for the result, which is not in a place that a
+    // reference could have the address of.
+    if (isConstructor && head.attributes.isRef && parser.isInClassMembers)
+        parser.missing("a `ref` constructor of a class");
+    // It says nothing of a constructor, and D accepts it.
+    if (isConstructor)
+        head.attributes.isAuto = false;
     head.result = FunctionHead.Result.nothing;
     const identifier = isDestructor
         ? WellKnown.__dtor_
@@ -446,18 +532,42 @@ private void member(
 }
 
 
-// As `fieldsAfterType`, in a scope that is started.
+// The type that the fields of one declaration share.
+private struct TypeOfFields {
+    // The byte that it starts at.
+    private uint start;
+    // Those before it in the text: they are for all of it.
+    private Qualifiers qualifiers;
+
+    // Adds the nodes of the type, from its text.
+    private void add(ref Parser parser) const @safe {
+        const isQualified = qualifiers != Qualifiers.none;
+        const outer = isQualified
+            ? parser.open(Node.ofQualified(qualifiers))
+            : NodeIndex.init;
+        parser.typeAt(start);
+        if (isQualified && !parser.isInvalid)
+            parser.close(outer);
+    }
+}
+
+
+// As below, in a scope that is started, before the nodes of the first field.
 private void fieldsAfterType(
     ref Parser parser,
-    in NodeIndex first,
-    in uint start,
+    in TypeOfFields type,
+    in AttributeIndex attributes,
 ) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
 
+    const first = parser.open(Node.Kind.field);
+    type.add(parser);
+    if (parser.isInvalid)
+        return;
     if (!startsField(parser))
         return missingInstead(parser, first, formOfField);
     auto scope_ = MembersScope.started;
-    fieldsAfterType(parser, first, start, scope_);
+    fieldsAfterType(parser, first, type, attributes, scope_);
 }
 
 
@@ -465,14 +575,15 @@ private enum formOfField = "a field that is no name with a plain type";
 
 
 // The names and the values of fields of one type, as in `int a, b = 2;`, up to
-// one that this frontend does not have. The type starts at the byte `start`,
-// and the parser made its nodes in the node `first`. The position is at the
-// first name. What is not a field with
-// at most a literal as its value starts `scope_`.
+// one that this frontend does not have. The parser made the nodes of the type in
+// the node `first`. The position is at the
+// first name. Each field gets `attributes`, the last one of them, or none. What
+// is not a field with at most a literal as its value starts `scope_`.
 private void fieldsAfterType(
     ref Parser parser,
     in NodeIndex first,
-    in uint start,
+    in TypeOfFields type,
+    in AttributeIndex attributes,
     ref MembersScope scope_,
 ) @safe {
     import snakebite.frontends.syntax.declarations: missingInstead;
@@ -501,12 +612,13 @@ private void fieldsAfterType(
         if (parser.isInvalid)
             return;
         parser.close(field);
+        parser.setAttributes(field, attributes);
         if (scope_.isStarted)
             parser.setMemberSlot(field, declaredSlot(parser, identifier));
         if (!parser.accept(Token.Kind.comma))
             return endOfDeclaration(parser);
         field = parser.open(Node.Kind.field);
-        parser.typeAt(start);
+        type.add(parser);
         if (!startsField(parser)) {
             scope_.start(parser, field);
             return missingInstead(parser, field, formOfField);

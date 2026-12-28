@@ -226,6 +226,16 @@ private noreturn endWith(in string message) @trusted {
 }
 
 
+// Whether `fileName` is the one of the module of a package.
+package(snakebite.frontends) bool isPackageFile(in string fileName)
+    @safe nothrow pure
+{
+    import std.path: baseName, stripExtension;
+
+    return fileName.baseName.stripExtension == "package";
+}
+
+
 // Lets another check of the program go before the message of the fused
 // frontend that ends the process. The check gives the message of the errors that
 // it finds, which the user sees in place of the first one, or null.

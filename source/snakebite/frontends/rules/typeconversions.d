@@ -5,9 +5,9 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isRef, Qualifiers, Safety;
+    BasicType, isFloating, Passing, Qualifiers, Safety;
 
 
 // How well a type or an argument goes where another one is asked for, from
@@ -50,37 +50,21 @@ package Match conversionOf(Lookup)(
         }
         case pointer, dynamicArray:
             return ofSlice(elaboration, from, to);
+        case delegate_:
+            return ofDelegate(elaboration, from, to);
         case staticArray:
             return ofStaticArray(elaboration, from, to);
         case associativeArray:
             return ofAssociativeArray(elaboration, from, to);
         case struct_, union_:
             return ofAggregate(elaboration, from, to);
-        case class_:
+        case class_, interface_:
             return ofClass(elaboration, from, to);
         case functionLiteral, function_, parameter, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;
     }
-}
-
-
-// A reference to a class converts to one to a base of it.
-private Match ofClass(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type from,
-    in Type to,
-) {
-    import snakebite.frontends.rules.aggregates: isBaseOf;
-
-    if (to.isAny(BasicType.bool_) || elaboration.kindOf(to)
-            != TypeTable.Kind.class_
-            || !canQualify(from.qualifiers, to.qualifiers))
-        return Match.none;
-    if (from.unqualified == to.unqualified)
-        return Match.qualifies;
-    return isBaseOf(elaboration, to, from) ? Match.converts : Match.none;
 }
 
 
@@ -114,7 +98,8 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
 
 private Match ofNull(ref TypeTable types, in Type to) @safe nothrow pure {
     final switch (types.kindOf(to)) with (TypeTable.Kind) {
-        case pointer, dynamicArray, associativeArray, class_:
+        case pointer, delegate_, dynamicArray, associativeArray, class_,
+                interface_:
             return Match.qualifies;
         case enum_:
             return ofNull(types, types.nextOf(to));
@@ -145,9 +130,11 @@ package bool isArithmetic(in BasicType type) @safe @nogc nothrow pure {
 
 
 // The conversion of a pointer or of a slice.
-private Match ofSlice(ref TypeTable types, in Type from, in Type to)
-    @safe nothrow pure
-{
+private Match ofSlice(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
     import std.algorithm.comparison: min;
 
     if (types.kindOf(from) != types.kindOf(to))
@@ -171,9 +158,11 @@ private Match ofSlice(ref TypeTable types, in Type from, in Type to)
 
 // The conversion of a pointer to a function of the type `from`:
 // `implicitPointerConv` of dmd.
-private Match ofFunction(ref TypeTable types, in Type from, in Type to)
-    @safe nothrow pure
-{
+private Match ofFunction(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
     if (from == to)
         return Match.qualifies;
     if (to.isAny(BasicType.void_))
@@ -185,17 +174,37 @@ private Match ofFunction(ref TypeTable types, in Type from, in Type to)
 }
 
 
+// The conversion of a delegate: `visitDelegate` in `dcast.d` of dmd. One that
+// has only other qualifiers matches no better than another one.
+private Match ofDelegate(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
+    if (types.kindOf(to) != TypeTable.Kind.delegate_)
+        return Match.none;
+    const match = ofFunction(types, types.nextOf(from), types.nextOf(to));
+    return match == Match.none ? Match.none : Match.converts;
+}
+
+
 // Whether a function of the type `from` can take the place of one of the type
 // `to`: `covariant` of dmd.
-private bool isCovariant(ref TypeTable types, in Type from, in Type to)
-    @safe nothrow pure
-{
+private bool isCovariant(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
     const own = types.useOf(from);
     const wanted = types.useOf(to);
     const keepsPromises = own.isPure >= wanted.isPure
         && own.isNothrow >= wanted.isNothrow && own.isNogc >= wanted.isNogc
         && (own.safety != Safety.inferred || wanted.safety == Safety.inferred);
-    if (own.linkage != wanted.linkage || !keepsPromises)
+    const isAlike = own.linkage == wanted.linkage && own.isRef == wanted.isRef
+        && own.extraArguments == wanted.extraArguments;
+    // The function can promise more of the context than what is asked for.
+    if (!isAlike || !keepsPromises
+            || !canQualify(wanted.qualifiers, own.qualifiers))
         return false;
     // `auto`: each loses the parameters that are done.
     auto parameters = types.parameterTypes(from);
@@ -204,24 +213,67 @@ private bool isCovariant(ref TypeTable types, in Type from, in Type to)
             parameters.popFront, others.popFront) {
         const one = parameters.front;
         const other = others.front;
-        const isSame = one.passing == other.passing
-            || (!one.passing.isRef && !other.passing.isRef);
-        if (!isSame || !isCovariantPart(types, other.type, one.type))
+        if (!isCovariantPart(types, other.type, one.type))
             return false;
+        if (!isCovariantPassing(one.passing, other.passing, own.isRef)) {
+            // One that dmd found a `scope` for is another one for dmd.
+            if (other.passing.storage.isScope && !one.passing.storage.isScope)
+                types.stopAtInferred(from);
+            return false;
+        }
     }
     return parameters.empty && others.empty
         && isCovariantResult(types, types.nextOf(from), types.nextOf(to));
 }
 
 
-private bool isCovariantResult(ref TypeTable types, in Type from, in Type to)
-    @safe nothrow pure
-{
+// Whether a parameter that is passed as `own` can take the place of one that is
+// passed as `wanted`: `isCovariant` of `Parameter` in dmd. `returnsRef` is for
+// the function that has them.
+private bool isCovariantPassing(
+    in Passing own,
+    in Passing wanted,
+    in bool returnsRef,
+) @safe @nogc nothrow pure {
+    if (own.isRef != wanted.isRef || own.storage.isOut != wanted.storage.isOut
+            || own.storage.isLazy != wanted.storage.isLazy)
+        return false;
+    static bool isScope(in Passing passing) {
+        // A `return` of the value of a parameter is also a `scope`.
+        return passing.storage.isScope
+            || (passing.storage.isReturn && !passing.isRef);
+    }
+
+    const isReturn = own.storage.isReturn;
+    const isReturnWanted = wanted.storage.isReturn;
+    const isScopeWanted = isScope(wanted);
+    if (isScope(own) == isScopeWanted && isReturn == isReturnWanted)
+        return true;
+    // The address goes nowhere.
+    if (isScope(own) && !isReturn)
+        return true;
+    if (!own.isRef)
+        return isReturn && !isScopeWanted;
+    // Here the address of the argument can go out, or what is in it.
+    if (!isScope(own))
+        return !isReturn && isReturnWanted && !isScopeWanted;
+    return !isScopeWanted && (isReturnWanted || !returnsRef);
+}
+
+
+private bool isCovariantResult(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
     if (from.isAny(BasicType.noreturn_))
         return true;
     if (from.isAny(BasicType.null_))
         return to.isAny(BasicType.null_)
-            || types.kindOf(to) == TypeTable.Kind.pointer;
+            || types.kindOf(to) == TypeTable.Kind.pointer
+            || types.kindOf(to).isClassOrInterface;
+    if (types.kindOf(from).isClassOrInterface)
+        return ofClass(types, from, to) != Match.none;
     // Of two basic types, only one that has other qualifiers converts.
     return isCovariantPart(types, from, to)
         || (types.kindOf(from) == types.kindOf(to)
@@ -230,19 +282,20 @@ private bool isCovariantResult(ref TypeTable types, in Type from, in Type to)
 }
 
 
-private bool isCovariantPart(ref TypeTable types, in Type from, in Type to)
-    @safe nothrow pure
-{
+private bool isCovariantPart(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
     if (from == to)
         return true;
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
         case pointer, dynamicArray:
             return ofSlice(types, from, to) != Match.none;
-        case struct_, union_:
-            return from.unqualified == to.unqualified
-                && canQualify(from.qualifiers, to.qualifiers);
-        // The place of a reference to a class: dmd compares only the class.
-        case class_:
+        case delegate_:
+            return ofDelegate(types, from, to) != Match.none;
+        // For a class, the place of a reference: dmd compares only the class.
+        case struct_, union_, class_, interface_:
             return from.unqualified == to.unqualified
                 && canQualify(from.qualifiers, to.qualifiers);
         case basic, enum_, staticArray, associativeArray, functionLiteral,
@@ -252,11 +305,11 @@ private bool isCovariantPart(ref TypeTable types, in Type from, in Type to)
 }
 
 
-private Match ofAssociativeArray(
-    ref TypeTable types,
+private Match ofAssociativeArray(Lookup)(
+    ref Elaboration!Lookup types,
     in Type from,
     in Type to,
-) @safe nothrow pure {
+) {
     if (types.kindOf(to) != TypeTable.Kind.associativeArray)
         return Match.none;
     const value = types.nextOf(from);
@@ -283,9 +336,15 @@ private Match ofStaticArray(Lookup)(
         if (elaboration.lengthOf(from) != elaboration.lengthOf(to))
             return Match.none;
         const target = elaboration.nextOf(to);
-        return conversionOf(elaboration, next, target) >= Match.qualifies
-            ? Match.qualifies
-            : Match.none;
+        const match = conversionOf(elaboration, next, target);
+        // The elements are copies, so objects can become ones of a base class.
+        // dmd does not permit that for an interface.
+        const isOfBase = match == Match.converts
+            && elaboration.kindOf(next).isClassOrInterface
+            && elaboration.kindOf(target) == TypeTable.Kind.class_;
+        if (isOfBase)
+            return match;
+        return match >= Match.qualifies ? Match.qualifies : Match.none;
     }
     if (kind != TypeTable.Kind.dynamicArray)
         return Match.none;
@@ -338,13 +397,34 @@ private Match ofAggregate(Lookup)(
 }
 
 
-// The conversion of what is behind a pointer: only qualifiers can change, and
-// they can change at one more level only when the level above is `const`.
-private Match constantConversion(
-    ref TypeTable types,
+// The conversion of a reference to an object: to one of the same class, or of a
+// base class.
+private Match ofClass(Lookup)(
+    ref Elaboration!Lookup elaboration,
     in Type from,
     in Type to,
-) @safe nothrow pure {
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
+
+    if (!elaboration.kindOf(to).isClassOrInterface
+            || !canQualify(from.qualifiers, to.qualifiers))
+        return Match.none;
+    if (from.unqualified == to.unqualified)
+        return Match.qualifies;
+    return isSameOrBase(elaboration, to, from) ? Match.converts : Match.none;
+}
+
+
+// The conversion of what is behind a pointer: only qualifiers can change, and
+// they can change at one more level only when the level above is `const`. A
+// reference to an object can also become one to a base class that nothing can
+// change through it.
+private Match constantConversion(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
+    import snakebite.frontends.rules.classes: isSameOrBase;
     import std.algorithm.comparison: min;
 
     if (from == to)
@@ -359,11 +439,28 @@ private Match constantConversion(
             && !canQualify(from.qualifiers, to.qualifiers))
         return Match.none;
     final switch (types.kindOf(from)) with (TypeTable.Kind) {
-        case basic, enum_, struct_, union_, class_, functionLiteral, function_,
-                parameter, placeholder:
+        case basic, enum_, struct_, union_, interface_, functionLiteral,
+                function_, parameter, placeholder:
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;
+        case delegate_: {
+            const source = types.nextOf(from);
+            const target = types.nextOf(to);
+            if (source == target)
+                return Match.qualifies;
+            return to.qualifiers & Qualifiers.const_
+                ? constantDelegateSignature(types, source, target)
+                : Match.none;
+        }
+        case class_: {
+            if (from.unqualified == to.unqualified)
+                return Match.qualifies;
+            enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+            return (to.qualifiers & fixed) && isSameOrBase(types, to, from)
+                ? Match.converts
+                : Match.none;
+        }
         case associativeArray: {
             const values = constantConversion(
                 types,
@@ -391,6 +488,30 @@ private Match constantConversion(
                 : Match.none;
         }
     }
+}
+
+
+// The constant conversion of the signature inside a delegate. D checks the
+// function's attributes and return type here, as in constConv of TypeFunction.
+private Match constantDelegateSignature(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
+    const source = types.useOf(from);
+    const target = types.useOf(to);
+    if (!canQualify(from.qualifiers, to.qualifiers)
+            || source.safety != target.safety || source.isPure != target.isPure
+            || source.isNothrow != target.isNothrow
+            || source.isNogc != target.isNogc)
+        return Match.none;
+    const result = types.nextOf(from);
+    const wanted = types.nextOf(to);
+    if (result == wanted)
+        return Match.qualifies;
+    return to.qualifiers & Qualifiers.const_
+        ? constantConversion(types, result, wanted)
+        : Match.none;
 }
 
 
