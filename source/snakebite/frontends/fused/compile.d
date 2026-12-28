@@ -9,6 +9,7 @@ import snakebite.backends.bytecode.runner: Runner;
 import snakebite.frontends.fused.modules: Modules, RootFile;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.parser: Validity;
+import snakebite.frontends.syntax.versions: Previews;
 import snakebite.language.call.druntimehook: DruntimeHook;
 import snakebite.native.address: Address;
 import snakebite.native.staticstore: Placed;
@@ -28,8 +29,7 @@ package(snakebite) struct Input {
     package(snakebite) const(string)[] libraryVersionIdentifiers;
     // Whether a `debug` with no identifier is true.
     package(snakebite) bool isDebug;
-    // Whether the compile has the option `-preview=dip1000`.
-    package(snakebite) bool hasDip1000;
+    package(snakebite) Previews previews;
     // Called with the name of the file of each imported module before the
     // compile reads the file, or with null when no file has the module.
     package(snakebite) void delegate(string) onImportedFile;
@@ -74,7 +74,7 @@ package(snakebite) Validity compile(
     if (modules.parseProgram(input.roots) == Validity.invalid)
         return Validity.invalid;
     return Compilation(modules, &program, &runner)
-        .compileProgram(input.hasDip1000);
+        .compileProgram(input.previews);
 }
 
 
@@ -169,12 +169,12 @@ private struct Compilation {
         return *_modules;
     }
 
-    private Validity compileProgram(in bool hasDip1000) {
+    private Validity compileProgram(in Previews previews) {
         import snakebite.frontends.rules.checks: checkModules;
 
         // `auto`: the rules change it.
         auto elaboration = Elaboration!Compilation(&this);
-        elaboration.hasDip1000 = hasDip1000;
+        elaboration.previews = previews;
         if (checkModules(elaboration, modules.roots) == Validity.invalid)
             return Validity.invalid;
         if (canForgetText)

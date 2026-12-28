@@ -139,7 +139,8 @@ private bool isType(Reading)(ref Reading reading, in NodeIndex node) {
                 lineNumber, new_, super_, missing, namedArgument:
         // None of these is an expression.
         case parameter, absent, break_, continue_, variable, uninitialized,
-                compound, if_, while_, do_, for_, with_, return_, plainName,
+                compound, if_, while_, do_, for_, with_, return_, throw_,
+                plainName,
                 typeKeyword, templateRecord, importedName, attribute,
                 fullImport, message, foreachForm, variableRecord, breakTo,
                 continueTo, goto_, gotoDefault, switch_, finalSwitch, case_,

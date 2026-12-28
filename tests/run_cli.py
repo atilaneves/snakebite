@@ -10701,6 +10701,46 @@ SMALL_LIBRARY = {
     "viabad.d": "module viabad;\nint viaBad()() { import bad; return 1; }\n",
 }
 
+# A function of the library with an error in its body, which gives the type of
+# the result. dmd reads the body only when something names the function, and it
+# reports the error also when that is in a test for errors.
+BAD_BODIES = {
+    "inferred.d": """module inferred;
+auto bad() { return noSuchName; }
+auto callsBad() { return bad(); }
+auto callsBadInTemplate()() { return bad(); }
+auto importsBad() { import bad; return 1; }
+struct S { auto front() { return noSuchName; } }
+enum isRange(R) = is(typeof(R.init.front));
+enum always(alias a) = true;
+int ifValid()() if (is(typeof(bad()))) { return 1; }
+""",
+    "bad.d": 'module bad;\nint ok;\nint x = "s";\n',
+}
+
+USES_OF_BAD_BODIES = {
+    "type_of_a_call": "static assert(!is(typeof(bad())));",
+    "compiled_call": "static assert(!__traits(compiles, bad()));",
+    "address": "static assert(!__traits(compiles, &bad));",
+    "run_time_assert": "assert(is(typeof(bad())));",
+    "constraint": "static assert(!__traits(compiles, ifValid()));",
+    "method": "static assert(!isRange!S);",
+    "function_that_calls_it": "static assert(!is(typeof(callsBad())));",
+    "template_that_calls_it":
+        "static assert(!is(typeof(callsBadInTemplate())));",
+    "template_argument": "static assert(always!bad);",
+    "late_module": "static assert(__traits(isStaticFunction, importsBad));",
+} | {
+    trait: f"enum x = __traits({trait}, bad);"
+    for trait in (
+        "identifier", "isArithmetic", "isDisabled", "isRef",
+        "isStaticFunction", "isTemplate", "isVirtualMethod",
+    )
+} | {
+    "getAttributes": "alias x = __traits(getAttributes, bad);",
+    "isSame": "enum x = __traits(isSame, bad, bad);",
+}
+
 SMALL_APP = """module app;
 import lib;
 enum tag = 1;
@@ -11100,6 +11140,13 @@ enum e = line!();
         "// here", "// here\n",
         error="another line",
     ),
+} | {
+    f"error_in_an_inferred_body_{name}": EditPair(
+        "module app;\nimport inferred;\nunittest {\n// here\n}\n" + MAIN,
+        "// here", use, BAD_BODIES,
+        error="noSuchName" if name != "late_module" else 'bad.d',
+    )
+    for name, use in USES_OF_BAD_BODIES.items()
 }
 
 
@@ -11873,6 +11920,203 @@ def test_failed_block_precondition_stops_function_body(
     assert "function body ran" not in result.stdout
 
 
+# DMD's CTFE interpreter reports ambiguous virtual methods in this case.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_future_method_keeps_its_virtual_slot(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        class Base {
+            @__future int value() { return 1; }
+        }
+
+        class Derived : Base {
+            int value() { return 2; }
+        }
+
+        class Final : Derived {
+            override int value() { return 3; }
+        }
+
+        static assert(__traits(isFuture, Base.value));
+        static assert(!__traits(isFuture, Derived.value));
+
+        void main() {
+            auto last = new Final;
+            Base first = last;
+            Derived middle = last;
+            assert(first.value() == 1);
+            assert(middle.value() == 3);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+def test_throw_statement_runs_finally(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "main.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+
+        int main() {
+            try {
+                throw new Exception("throw probe");
+            } finally {
+                puts("finally");
+            }
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    for result in (native, fused):
+        assert result.returncode == 1, output(result)
+        assert "throw probe" in result.stderr
+        assert guest_lines(result) == ["finally"]
+
+
+def test_throw_statement_can_reach_a_return_on_another_path(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        int recoverable(bool fails, Exception exception) {
+            if (fails)
+                throw exception;
+            return 42;
+        }
+
+        void fatal(bool fails, const(Error) exception) nothrow {
+            if (fails)
+                throw exception;
+        }
+
+        void main() {
+            fatal(false, null);
+            assert(recoverable(false, null) == 42);
+        }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+
+
+def test_debug_throw_in_nothrow_function(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        debug = Active;
+
+        void call() nothrow {
+            debug (Active) throw new Exception("debug only");
+        }
+
+        void main() { call(); }
+        """,
+    )
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    for result in (native, fused):
+        assert result.returncode == 1, output(result)
+        assert "debug only" in result.stderr
+
+
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_throw_in_nothrow_function_reports_diagnostic(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        void call() nothrow {
+            throw new Exception("ordinary");
+        }
+
+        void main() { call(); }
+        """,
+    )
+
+    result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
+
+    assert result.returncode == 1, output(result)
+    assert "may throw but is marked as `nothrow`" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "is_direct", [True, False], ids=["direct-allocation", "existing-object"],
+)
+def test_fused_dip1008_throw_checks_the_allocation(
+    tmp_path: Path, is_direct: bool,
+) -> None:
+    write(
+        tmp_path / "app" / "dub.sdl",
+        """
+        name "throw-preview"
+        targetType "executable"
+        dflags "-preview=dip1008"
+        configuration "unittest" {
+            targetType "executable"
+            mainSourceFile "source/app.d"
+        }
+        """,
+    )
+    throwing = (
+        'throw new Exception("preview raised");' if is_direct
+        else 'auto exception = new Exception("preview raised"); throw exception;'
+    )
+    write(
+        tmp_path / "app" / "source" / "app.d",
+        f"""
+        module app;
+        import core.stdc.stdio: puts;
+
+        void main() {{
+            try {{
+                {throwing}
+            }} finally {{
+                puts("ran finally");
+            }}
+        }}
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert result.returncode == 1, output(result)
+    if is_direct:
+        assert "a throw that allocates with `-preview=dip1008`" in result.stderr
+        assert guest_lines(result) == []
+    else:
+        assert "preview raised" in result.stderr
+        assert guest_lines(result) == ["ran finally"]
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -11996,6 +12240,66 @@ def test_fixture_fails_a_test_with_a_plain_dub_name(
         assert not (cache / plain).exists()
     finally:
         shutil.rmtree(cache / plain, ignore_errors=True)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_aggregate_template_mixin_declarations(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "mixins.d",
+        """
+        module mixins;
+
+        mixin template Checked(T) {
+            static assert(T.sizeof == int.sizeof);
+            enum injected = 11;
+        }
+
+        mixin template Nested(T) {
+            mixin Checked!T;
+        }
+        """,
+    )
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import mixins: Checked, Nested;
+
+        struct Sample {
+            int first;
+            version (all) { mixin Nested!Sample named; }
+            enum last = injected + 2;
+        }
+
+        struct Shadow {
+            int field;
+            mixin Nested!Shadow;
+            enum injected = 17;
+        }
+
+        static assert(Sample.injected == 11);
+        static assert(Sample.named.injected == 11);
+        static assert(Sample.last == 13);
+        static assert(Shadow.injected == 17);
+        static assert(Sample.sizeof == int.sizeof);
+        alias Names = __traits(allMembers, Sample);
+        alias Own = __traits(derivedMembers, Sample);
+        static assert(Names.length == 3 && Own.length == 3);
+        static assert(Names[0] == "first" && Own[0] == Names[0]);
+        static assert(Names[1] == "injected" && Own[1] == Names[1]);
+        static assert(Names[2] == "last" && Own[2] == Names[2]);
+
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
 
 
 # The tests can run in parallel (see build/pytest-workers.sh) because the

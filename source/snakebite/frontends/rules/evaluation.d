@@ -181,6 +181,7 @@ package(snakebite.frontends) enum StoppedOperation : ubyte {
     guardedResult,
     druntimeFunction,
     typeInformation,
+    throw_,
 }
 
 
@@ -240,6 +241,8 @@ package(snakebite.frontends) void stopAt(
                     ~ " of an array at compile time";
             case typeInformation:
                 return "a `typeid` at compile time";
+            case throw_:
+                return "a `throw` at compile time";
             case unionField:
                 return "a field of a `union` at compile time";
             case pointerCast:

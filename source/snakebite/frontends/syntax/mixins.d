@@ -85,6 +85,13 @@ package void startWaiting(ref Parser parser, in bool isMixin) @safe {
 }
 
 
+// Whether a mixin of a template is at the position.
+package bool startsTemplateMixin(ref Parser parser) @safe {
+    return parser.token == Keyword.mixin_ && parser.peek != Keyword.template_
+        && parser.peek != Token.Kind.parenOpen;
+}
+
+
 // The mixin of a template at the position, as `mixin a!int;` or
 // `mixin a!int name;`. Returns the name, or none.
 package NameIndex templateMixin(ref Parser parser) @safe {

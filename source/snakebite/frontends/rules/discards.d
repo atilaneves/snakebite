@@ -143,7 +143,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
         case parameter, absent, break_, continue_, breakTo, continueTo, goto_,
                 gotoDefault, variable, uninitialized, compound, if_, while_,
                 do_, for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, return_, plainName, with_,
+                gotoCase, label, foreach_, return_, throw_, plainName, with_,
                 typeKeyword, templateRecord, importedName, foreachForm,
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,

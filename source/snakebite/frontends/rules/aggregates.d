@@ -277,6 +277,7 @@ private Aggregate.State readTypes(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.classes: readBase;
+    import snakebite.frontends.rules.mixins: hasWaitingMixin;
 
     const scope_ = elaboration.scopeOfMembers(type);
 
@@ -348,6 +349,12 @@ private Aggregate.State readTypes(Lookup)(
         };
         elaboration.addField(context);
     }
+    // An imported type can be queried for its layout before its declarations
+    // are checked. Check the mixins before relying on the direct fields alone.
+    if (hasScope && !elaboration.isRoot(scope_.module_)
+            && hasWaitingMixin(elaboration, scope_)
+            && readDeclarations(elaboration, type) == Aggregate.State.invalid)
+        return ended(Aggregate.State.invalid, body_);
     return Aggregate.State.known;
 }
 
@@ -732,29 +739,58 @@ package void holdNames(Lookup, NameMeaning)(
             elaboration.hold(nameMeaning(elaboration.field(index).name));
         return;
     }
+    import snakebite.frontends.rules.mixins: hasWaitingMixin;
+
     const own = elaboration.scopeOfMembers(type);
-    const template_ = elaboration.instance(own.instance).template_;
-    const names = own.namesOf(template_);
-    const body_ = bodyOfMembers(elaboration, type);
-    // `auto`: it gets each name.
-    auto isHeld = new bool[own.template_(template_).numSlots];
-    const failed = eachActiveMember(
+    if (hasWaitingMixin(elaboration, own)
+            && readDeclarations(elaboration, type) == Aggregate.State.invalid)
+        scope_.notImplemented(node, "the names in an invalid type");
+    bool[IdentifierNumber] held;
+    if (!holdMemberNames(
         elaboration,
         own,
-        body_,
-        (in NodeIndex member) {
-            const item = own.node(member);
-            if (!isMember(own, member) || isHeld[item.memberSlot.value])
-                return true;
-            isHeld[item.memberSlot.value] = true;
-            foreach (each; names)
-                if (each.slot == item.memberSlot)
-                    elaboration.hold(nameMeaning(each.identifier));
-            return true;
-        },
-    );
-    if (!failed.isNone)
+        bodyOfMembers(elaboration, type),
+        held,
+        nameMeaning,
+    ))
         scope_.notImplemented(node, "the names in a `static if`");
+}
+
+
+// Holds each name from the taken declarations in the order that D sees it.
+private bool holdMemberNames(Lookup, NameMeaning)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex body_,
+    ref bool[IdentifierNumber] held,
+    scope NameMeaning nameMeaning,
+) {
+    const template_ = elaboration.instance(scope_.instance).template_;
+    return eachActiveMember(elaboration, scope_, body_, (in NodeIndex member) {
+        const item = scope_.node(member);
+        if (item.kind == Node.Kind.templateMixin) {
+            const meaning = elaboration.meaningIn(scope_, item.memberSlot);
+            if (!meaning.isContainer)
+                return false;
+            const inner = elaboration.scopeOf(meaning.instance);
+            return holdMemberNames(
+                elaboration,
+                inner,
+                inner.bodyOf(elaboration.instance(meaning.instance).template_),
+                held,
+                nameMeaning,
+            );
+        }
+        if (isMember(scope_, member)) {
+            const identifier =
+                scope_.nameAt(template_, item.memberSlot).identifier;
+            if (identifier !in held) {
+                held[identifier] = true;
+                elaboration.hold(nameMeaning(identifier));
+            }
+        }
+        return true;
+    }).isNone;
 }
 
 
@@ -919,6 +955,7 @@ package Meaning ownMemberOf(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.declarations: demandMember;
+    import snakebite.frontends.rules.mixins: hasWaitingMixin, memberOf;
     import std.conv: text;
 
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
@@ -945,8 +982,25 @@ package Meaning ownMemberOf(Lookup)(
     const own = elaboration.scopeOfMembers(type);
     const template_ = elaboration.instance(own.instance).template_;
     const slot = own.slotOf(template_, name);
-    if (slot.isNone)
-        return Meaning.unset;
+    if (slot.isNone) {
+        if (hasWaitingMixin(elaboration, own)
+                && readDeclarations(elaboration, type) == Aggregate.State.invalid)
+            return Meaning.invalid;
+        if (!elaboration.hasMixins)
+            return Meaning.unset;
+        const mixed = memberOf(elaboration, own.instance, name);
+        if (mixed != Meaning.unset && scope_.module_ != own.module_)
+            scope_.notImplemented(node, "a mixed member of another module");
+        return mixed;
+    }
+    const isMixin = own.nameAt(template_, slot).isMixin;
+    if (isMixin) {
+        if (scope_.module_ != own.module_)
+            scope_.notImplemented(node, "a mixed member of another module");
+        if (elaboration.meaningIn(own, slot) == Meaning.unset
+                && readDeclarations(elaboration, type) == Aggregate.State.invalid)
+            return Meaning.invalid;
+    }
     const known = elaboration.meaningIn(own, slot);
     const meaning = known == Meaning.unset
         ? demandMember(elaboration, own, slot)
@@ -977,7 +1031,10 @@ private bool isHidden(Lookup)(
     import std.algorithm.searching: any;
 
     const declaration = memberAt(elaboration, own, slot);
-    if (declaration.isNone || own.node(declaration).isPrivate)
+    if (declaration.isNone)
+        return true;
+    const item = own.node(declaration);
+    if (!item.declaresMember || item.isPrivate)
         return true;
     const meaning = elaboration.meaningIn(own, slot);
     return meaning.isSymbol

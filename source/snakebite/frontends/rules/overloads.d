@@ -1731,6 +1731,7 @@ private bool isReadable(in Parameters parameters, in NodeIndex node)
                     importedName, functionLiteral, attribute, fullImport,
                     message, foreachForm, missing, variable, uninitialized,
                     compound, expression, if_, while_, do_, for_, return_,
+                    throw_,
                     comma, assign, conditional, andAnd, orOr, binary, unary,
                     not, prefixStep, postfixStep, cast_, call, addressOf,
                     dereference, dot, instance, arrayLiteral, typeof_, vector,

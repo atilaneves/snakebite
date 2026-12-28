@@ -341,7 +341,8 @@ private bool isKnownWithNoRun(Lookup)(
                 templateRecord, importedName, foreachForm, variableRecord,
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
+                gotoCase, label, foreach_, with_, return_, throw_, alias_,
+                enumConstant,
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,
@@ -624,11 +625,13 @@ private Nullable!AttributeOwner ownerAt(Lookup)(
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.entities: isMember, memberAsked;
+    import snakebite.frontends.rules.requests: isNamedValid;
     import snakebite.frontends.rules.samevalues: constantIn, namedConstantAt;
     import snakebite.frontends.rules.traits: isRefusedName;
 
     const meaning = meaningOf(elaboration, scope_, argument);
-    if (isRefusedName(elaboration, scope_, meaning, argument))
+    if (isRefusedName(elaboration, scope_, meaning, argument)
+            || !isNamedValid(elaboration, meaning))
         return Nullable!AttributeOwner.init;
     const isOfValue = meaning.isValue || meaning.isRuntime
         || meaning.kind == Meaning.Kind.runtimeOfEnum;
@@ -714,7 +717,8 @@ private bool canNameNothing(in Node.Kind kind) @safe @nogc nothrow pure {
                 templateRecord, importedName, foreachForm, variableRecord,
                 variable, uninitialized, compound, expression, if_, while_, do_,
                 for_, switch_, finalSwitch, case_, caseRange, default_,
-                gotoCase, label, foreach_, with_, return_, alias_, enumConstant,
+                gotoCase, label, foreach_, with_, return_, throw_, alias_,
+                enumConstant,
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
                 staticForeach, staticAssert, assert_, attribute, fullImport,

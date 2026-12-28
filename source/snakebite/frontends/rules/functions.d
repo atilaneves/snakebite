@@ -1068,6 +1068,8 @@ private void compileWith(Lookup, Writer)(
     const start = elaboration.templateOf(function_.instance).calledWith;
     if (!isValid) {
         dropCode(elaboration, uses);
+        if (elaboration.numTests != 0 && !isSpeculative(elaboration, index))
+            elaboration.hasErrorOutsideTests = true;
         if (function_.isAssumedValid && elaboration.numTests != 0)
             scope_.notImplemented(
                 start,
@@ -1091,6 +1093,32 @@ private void compileWith(Lookup, Writer)(
     }
     static if (reading.hasCode)
         completeCode(elaboration, index, reading.writer, uses);
+}
+
+
+// Whether a test that asks for the body of the function gets the errors in it
+// as its answer. dmd reads the body of another function for the type of the
+// result, and then an error in it is an error of the program
+// (`functionSemantic3` in `funcsem.d`).
+private bool isSpeculative(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.definitions: isInTemplate;
+    import snakebite.frontends.syntax.representation: Template;
+
+    const instance = elaboration.functionAt(index).instance;
+    if (elaboration.templateOf(instance).form != Template.Form.function_
+            || isInTemplate(elaboration, instance))
+        return true;
+    // dmd reads a function in another one at its declaration, so the answer of
+    // the test has the errors in it, or the function around it has them.
+    // Not `auto`, which is `const` here: it goes out.
+    InstanceIndex around = elaboration.instance(instance).outer;
+    for (; !around.isNone; around = elaboration.instance(around).outer)
+        if (elaboration.templateOf(around).isFunction)
+            return true;
+    return false;
 }
 
 
@@ -1189,7 +1217,7 @@ private bool readBody(Reading)(
             );
     const ends = ParameterEnds.of(reading);
     beginOut(reading, function_);
-    if (elaboration.hasDip1000)
+    if (elaboration.previews.dip1000)
         noteScope(reading, function_);
     const parsedBody = reading.source.bodyOf(template_);
     const hasPreconditions = reading.node(parsedBody).hasPreconditions;
@@ -1219,7 +1247,7 @@ private bool readBody(Reading)(
     startWithBase(reading, startOfBody, start);
     if (reading.findings.returnType.isNull)
         reading.findings.returnType = Type(BasicType.void_);
-    if (elaboration.hasDip1000)
+    if (elaboration.previews.dip1000)
         checkReturnedScope(reading, function_, index);
     const returnsValue =
         !reading.findings.returnType.get.isAny(BasicType.void_);
@@ -1416,6 +1444,17 @@ private auto scopeParameters(Reading)(
         ))
         .filter!(each => (each.storage.isScope || each.storage.isIn)
             && hasPointers(*elaboration, each.parameter.type));
+}
+
+
+// D checks which `scope` references a throw can let escape.
+package void checkThrownScope(Reading)(ref Reading reading, in NodeIndex node) {
+    if (!reading.elaboration.previews.dip1000 || reading.function_.isNone)
+        return;
+    const function_ = reading.elaboration.functionAt(reading.function_);
+    foreach (each; scopeParameters(reading, function_))
+        if (usesSlot(reading, node, each.parameter.slot))
+            reading.notImplemented(node, "`throw` of a scope parameter");
 }
 
 

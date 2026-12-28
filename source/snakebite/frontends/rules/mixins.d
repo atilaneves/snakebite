@@ -1086,6 +1086,21 @@ package bool declareMixed(Lookup)(
 }
 
 
+// Whether the declaration in `scope_` comes from a mixin of an aggregate.
+package bool mixesIntoAggregate(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+) {
+    // Not `auto`, which is `const` here: it goes out of the mixin.
+    InstanceIndex around = scope_.instance;
+    if (around.isNone || elaboration.instance(around).mixin_.isNone)
+        return false;
+    while (!around.isNone && !elaboration.instance(around).mixin_.isNone)
+        around = elaboration.instance(around).outer;
+    return !around.isNone && elaboration.templateOf(around).hasMembers;
+}
+
+
 // Reads the declarations of `instance`, what a mixin made. The result says
 // whether they are valid.
 private bool declareIn(Lookup)(

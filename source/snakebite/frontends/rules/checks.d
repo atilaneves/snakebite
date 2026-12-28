@@ -62,6 +62,8 @@ package(snakebite.frontends) Validity checkModules(Lookup, Roots)(
     foreach (root; roots)
         if (!checkFunctions(elaboration, elaboration.scopeOf(root)))
             return Validity.invalid;
+    if (elaboration.hasErrorOutsideTests)
+        return Validity.invalid;
     checkSymbols(elaboration);
     return Validity.valid;
 }
@@ -686,6 +688,7 @@ private bool checkAsked(Lookup)(
     in Scope scope_,
 ) {
     import snakebite.frontends.rules.functions: isInferred, readNow;
+    import snakebite.frontends.rules.requests: isInInstance;
 
     // dmd reads such a function in the order of the text.
     bool hasOwnTurn(in FunctionIndex index) {
@@ -700,8 +703,17 @@ private bool checkAsked(Lookup)(
         const next = elaboration.dequeue;
         if (next.isNone)
             return true;
-        if (!hasOwnTurn(next) && !readNow(elaboration, next))
-            return false;
+        if (hasOwnTurn(next) || readNow(elaboration, next))
+            continue;
+        // dmd reads the bodies in an instance of a struct only for some
+        // instances (`templateInstanceSemantic3` in `templatesem.d`).
+        const instance = elaboration.functionAt(next).instance;
+        if (isInInstance(elaboration, elaboration.instance(instance).outer))
+            elaboration.scopeOf(instance).notImplemented(
+                elaboration.templateOf(instance).calledWith,
+                "a struct of a template with a function that is not valid",
+            );
+        return false;
     }
 }
 
@@ -833,7 +845,8 @@ private bool isValidNow(Lookup)(
                 variableRecord, namedArgument, with_, missing, variable,
                 uninitialized, compound, expression, if_, while_, do_, for_,
                 switch_, finalSwitch, case_, caseRange, default_, gotoCase,
-                label, foreach_, return_, comma, assign, conditional, andAnd,
+                label, foreach_, return_, throw_, comma, assign, conditional,
+                andAnd,
                 orOr, binary, unary, not, prefixStep, postfixStep, cast_, call,
                 addressOf, dereference, moduleScope, dot, instance, index,
                 slice, arrayLiteral, qualified, pointer, functionType,

@@ -129,6 +129,8 @@ package Meaning traitsMeaning(Lookup)(
                 ? Meaning.ofBool(isDisabled(elaboration, meaning))
                 : meaning;
         }
+        case isFuture_.value:
+            return futureOf(elaboration, scope_, arguments);
         case isLazy_.value, isOut_.value, isRef_.value: {
             const meaning = onlyOf(elaboration, scope_, arguments);
             if (meaning.isLocal)
@@ -221,6 +223,7 @@ private Meaning compiles(Lookup)(
     import snakebite.frontends.rules.checking: checkedMeaning, uncalledMeaning;
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.requests: isNamedValid;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
@@ -229,8 +232,12 @@ private Meaning compiles(Lookup)(
         const argument = unmixed(elaboration, inside, written);
         if (argument.isNone)
             return Meaning.ofBool(false);
-        if (uncalledMeaning(elaboration, inside, argument) != Meaning.unset)
+        const function_ = uncalledMeaning(elaboration, inside, argument);
+        if (function_ != Meaning.unset) {
+            if (!isNamedValid(elaboration, function_))
+                return Meaning.ofBool(false);
             continue;
+        }
         // The operands need no value that is known at compile time.
         const isLogical = scope_.node(argument).isLogical;
         const meaning = isLogical
@@ -267,12 +274,11 @@ private Meaning firstOf(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
     import std.range: walkLength;
 
     if (arguments.save.walkLength != 1)
         return Meaning.invalid;
-    const meaning = meaningOf(elaboration, scope_, arguments.front);
+    const meaning = namedMeaning(elaboration, scope_, arguments.front);
     if (!meaning.isSequence)
         return meaning;
     const items = elaboration.itemsOf(meaning);
@@ -403,9 +409,39 @@ private bool isDisabled(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Meaning meaning,
 ) {
+    return functionHas!(attributes => attributes.isDisabled)(
+        elaboration, meaning,
+    );
+}
+
+
+private Meaning futureOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Children arguments,
+) {
+    scope held = elaboration.startHolding;
+    const first = held.first;
+    if (!holdArguments(elaboration, scope_, arguments))
+        return Meaning.invalid;
+    const numArguments = elaboration.heldFrom(first).length;
+    foreach (i; 0 .. numArguments) {
+        const meaning = elaboration.heldFrom(first)[i];
+        if (!functionHas!(attributes => attributes.isFuture)(
+                elaboration, meaning))
+            return Meaning.ofBool(false);
+    }
+    return Meaning.ofBool(numArguments != 0);
+}
+
+
+private bool functionHas(alias has, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Meaning meaning,
+) {
     if (meaning.isFunction) {
         const instance = elaboration.functionAt(meaning.function_).instance;
-        return elaboration.templateOf(instance).attributes.isDisabled;
+        return has(elaboration.templateOf(instance).attributes);
     }
     if (!meaning.isSymbol)
         return false;
@@ -413,7 +449,7 @@ private bool isDisabled(Lookup)(
     const template_ = &elaboration.scopeOf(symbol.module_)
         .template_(symbol.template_);
     return template_.form == Template.Form.function_
-        && template_.attributes.isDisabled;
+        && has(template_.attributes);
 }
 
 
@@ -803,10 +839,8 @@ private bool holdArguments(Lookup)(
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-
     foreach (argument; arguments.save) {
-        const meaning = meaningOf(elaboration, scope_, argument);
+        const meaning = namedMeaning(elaboration, scope_, argument);
         if (!meaning.isValid)
             return false;
         elaboration.holdEach(meaning);
@@ -815,12 +849,26 @@ private bool holdArguments(Lookup)(
 }
 
 
+// What the argument of a trait at `node` means. It is not valid when it names a
+// function whose body, which gives the type of the result, is not valid.
+private Meaning namedMeaning(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: meaningOf;
+    import snakebite.frontends.rules.requests: isNamedValid;
+
+    const meaning = meaningOf(elaboration, scope_, node);
+    return isNamedValid(elaboration, meaning) ? meaning : Meaning.invalid;
+}
+
+
 private Meaning areSame(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Children arguments,
 ) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.rules.samevalues: areSameValues;
 
     // `auto`: it goes to the second argument and past it.
@@ -836,8 +884,8 @@ private Meaning areSame(Lookup)(
     if (!nodes.empty)
         return Meaning.invalid;
 
-    const first = meaningOf(elaboration, scope_, firstNode);
-    const second = meaningOf(elaboration, scope_, secondNode);
+    const first = namedMeaning(elaboration, scope_, firstNode);
+    const second = namedMeaning(elaboration, scope_, secondNode);
     if (!first.isValid || !second.isValid)
         return Meaning.invalid;
     if (elaboration.isImportedTwice(first)
