@@ -728,13 +728,32 @@ package void holdNames(Lookup, NameMeaning)(
         // It can declare some of its members only.
         if (item.kind == Node.Kind.staticIf)
             scope_.notImplemented(node, "the names in a `static if`");
-        if (!item.declaresMember || isHeld[item.memberSlot.value])
+        const isHeldOrNone = !isMember(own, member)
+            || isHeld[item.memberSlot.value];
+        if (isHeldOrNone)
             continue;
         isHeld[item.memberSlot.value] = true;
         foreach (each; names)
             if (each.slot == item.memberSlot)
                 elaboration.hold(nameMeaning(each.identifier));
     }
+}
+
+
+// Whether the node at `node` declares a member that has a name in the program.
+// dmd does not count a unit test, whose name it makes, or a name that an import
+// binds (`pushIdentsDg` in `traits.d`).
+private bool isMember(in Scope scope_, in NodeIndex node) @safe {
+    import snakebite.frontends.rules.declarations: templateOf;
+    import snakebite.start.data: StartRole;
+
+    const item = scope_.node(node);
+    if (!item.declaresMember || item.kind == Node.Kind.importedName)
+        return false;
+    if (item.kind != Node.Kind.template_)
+        return true;
+    const role = scope_.template_(templateOf(scope_, node)).startRole;
+    return role.isNull || role.get != StartRole.unitTest;
 }
 
 

@@ -10785,6 +10785,44 @@ def test_edit_after_a_saved_check_is_as_with_dmd(
         assert not did_dmd_run
 
 
+# The members of a struct are those with a name in the program: a unit test has a
+# name that only the compiler knows, and a name that an import binds is not a
+# member.
+@pytest.mark.parametrize("is_imported", [False, True], ids=["root", "library"])
+@pytest.mark.parametrize("trait", ["allMembers", "derivedMembers"])
+@pytest.mark.parametrize(
+    "member",
+    [
+        "unittest { }",
+        "@safe pure unittest { } unittest { }",
+        "version (all) { unittest { } }",
+        "import other : one;",
+    ],
+)
+def test_members_of_a_struct_have_a_name_in_the_program(
+    tmp_path: Path, member: str, trait: str, is_imported: bool,
+) -> None:
+    struct = f"struct S {{ int a; {member} int c; }}\n"
+    write(tmp_path / "lib" / "other.d", "module other;\nenum one = 1;\n")
+    write(
+        tmp_path / "lib" / "lib.d",
+        "module lib;\n" + (struct if is_imported else ""),
+    )
+    write(
+        tmp_path / "app" / "app.d",
+        "module app;\nimport lib;\n"
+        + ("" if is_imported else struct)
+        + f"unittest {{ enum num = __traits({trait}, S).length; "
+        + "assert(num == 2); }\nint main() { return 0; }\n",
+    )
+
+    for frontend in ("dmd", "fused"):
+        result = run_sb(
+            f"--frontend={frontend}", "-I", "lib", "app", cwd=tmp_path
+        )
+        assert result.returncode == 0, output(result)
+
+
 # dmd counts some names while it parses, first those of the root modules. So each
 # of these changes the name of the class in the imported module, also when
 # nothing uses the function that has it.
