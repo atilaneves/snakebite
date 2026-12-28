@@ -10,11 +10,12 @@ import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
 import snakebite.frontends.rules.mergedtypes: checkTables;
 import snakebite.frontends.rules.typetable:
-    isDeclaredByName, Type, TypeTable;
+    combined, isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, IndexParts, isFloating, isIntegerOrVoid,
-    IsParts, Node, OperandParts, Qualifiers, SliceParts, Template;
+    IsParts, makesContainerType, Node, OperandParts, Qualifiers, SliceParts,
+    Template;
 import snakebite.frontends.syntax.types: functionTypeMessage;
 import std.typecons: nullable, Nullable;
 
@@ -104,19 +105,26 @@ private Meaning anyMeaningOf(Lookup)(
         case basicType:
             return Meaning(Type(item.type));
         case qualified: {
-            const child = scope_.firstChild(node);
-            // It is read one time: each level of a type that is read two times
-            // makes the time for the inner one twice as long.
+            // D applies adjacent qualifiers together before it merges the
+            // type. A named alias already has a type that D merged.
+            // `auto`: the loop combines the qualifiers.
+            auto qualifiers = item.qualifiers;
+            // `auto`: the loop moves it past the qualifiers.
+            auto child = scope_.firstChild(node);
+            while (scope_.node(child).kind == Node.Kind.qualified) {
+                qualifiers = combined(qualifiers, scope_.node(child).qualifiers);
+                child = scope_.firstChild(child);
+            }
             const inner = oneMeaningOf(elaboration, scope_, child);
             checkTables(scope_, node);
             if (inner.isType) {
-                const type = elaboration.qualified(inner.type, item.qualifiers);
+                const type = elaboration.qualified(inner.type, qualifiers);
                 checkDelegateOrder(elaboration, scope_, node, type);
                 return Meaning(type);
             }
             // dmd accepts some of these, such as `const(void[int]*)`, although
             // it refuses `void[int]*`.
-            if (hasNext(scope_.node(child).kind))
+            if (scope_.node(child).kind.makesContainerType)
                 scope_.notImplemented(
                     node,
                     "a qualifier on a type that is not valid",
@@ -242,13 +250,6 @@ private Meaning stringMeaning(Lookup)(
     const bits = hasSuffix ? bitsOf(text) | keptTypeBit : bitsOf(text);
     const type = stringTypeOf(elaboration, element);
     return elaboration.ofValue(TypedValue(type, bits));
-}
-
-
-// Whether a node of the kind `kind` can make a type from another type.
-private bool hasNext(in Node.Kind kind) @safe @nogc nothrow pure {
-    return kind == Node.Kind.pointer || kind == Node.Kind.slice
-        || kind == Node.Kind.index;
 }
 
 

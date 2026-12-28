@@ -444,10 +444,15 @@ private Match constantConversion(Lookup)(
             return from.unqualified == to.unqualified
                 ? Match.qualifies
                 : Match.none;
-        case delegate_:
-            return types.nextOf(from) == types.nextOf(to)
-                ? Match.qualifies
+        case delegate_: {
+            const source = types.nextOf(from);
+            const target = types.nextOf(to);
+            if (source == target)
+                return Match.qualifies;
+            return to.qualifiers & Qualifiers.const_
+                ? constantDelegateSignature(types, source, target)
                 : Match.none;
+        }
         case class_: {
             if (from.unqualified == to.unqualified)
                 return Match.qualifies;
@@ -483,6 +488,30 @@ private Match constantConversion(Lookup)(
                 : Match.none;
         }
     }
+}
+
+
+// The constant conversion of the signature inside a delegate. D checks the
+// function's attributes and return type here, as in constConv of TypeFunction.
+private Match constantDelegateSignature(Lookup)(
+    ref Elaboration!Lookup types,
+    in Type from,
+    in Type to,
+) {
+    const source = types.useOf(from);
+    const target = types.useOf(to);
+    if (!canQualify(from.qualifiers, to.qualifiers)
+            || source.safety != target.safety || source.isPure != target.isPure
+            || source.isNothrow != target.isNothrow
+            || source.isNogc != target.isNogc)
+        return Match.none;
+    const result = types.nextOf(from);
+    const wanted = types.nextOf(to);
+    if (result == wanted)
+        return Match.qualifies;
+    return to.qualifiers & Qualifiers.const_
+        ? constantConversion(types, result, wanted)
+        : Match.none;
 }
 
 

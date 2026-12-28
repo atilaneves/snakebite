@@ -445,10 +445,14 @@ package(snakebite.frontends) struct TypeTable {
                 const base = valuesOf(key.unqualified);
                 return hasMutableNext(base) ? key.unqualified : key;
             }
-            case delegate_:
+            case delegate_: {
                 if (!hasMutableNext(key))
                     return key;
-                return delegateOf(nextOf(qualified(key, Qualifiers.const_)));
+                // D applies constOf before mutableOf, so an existing shared
+                // or immutable qualifier of the wrapper does not stay.
+                const constant = qualifiedDelegate(nextOf(key), Qualifiers.const_);
+                return delegateOf(nextOf(constant));
+            }
             case pointer, dynamicArray, staticArray, associativeArray: {
                 if (!hasMutableNext(key))
                     return key;

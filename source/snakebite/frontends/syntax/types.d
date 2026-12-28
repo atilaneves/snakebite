@@ -7,7 +7,7 @@ private:
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.parser: Parser;
 import snakebite.frontends.syntax.representation:
-    BasicType, Node, Qualifiers, Representation;
+    BasicType, makesContainerType, Node, Qualifiers, Representation;
 import snakebite.frontends.syntax.token: Keyword, Token;
 
 
@@ -326,17 +326,11 @@ private void refReturnOfAlias(ref Parser parser, in NodeIndex first) @safe {
     NodeIndex part = first;
     while (part != end) {
         const node = parser.node(part);
-        with (Node.Kind) switch (node.kind) {
-            case functionType:
-                parser.setNode(part, node.withRefReturn);
-                goto default;
-            case qualified, pointer, index, slice:
-                part = Representation.firstChild(part);
-                break;
-            default:
-                part = parser.after(part);
-                break;
-        }
+        if (node.kind == Node.Kind.functionType)
+            parser.setNode(part, node.withRefReturn);
+        part = node.kind == Node.Kind.qualified || node.kind.makesContainerType
+            ? Representation.firstChild(part)
+            : parser.after(part);
     }
 }
 

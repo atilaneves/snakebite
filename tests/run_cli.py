@@ -9630,6 +9630,10 @@ def test_delegate_type_qualifiers_and_layout(
         alias Plain = int delegate();
         alias ConstContext = int delegate() const;
         alias ConstDelegate = const(Plain);
+        alias SharedDelegate = shared(const(Plain));
+        alias SharedContext = shared(const(ConstContext));
+        alias NamedConstContext = const(ConstContext);
+        alias SharedNamedContext = shared(NamedConstContext);
         alias RefReturn = ref int delegate();
         alias RefReturnOfDelegate = ref int delegate() delegate();
         alias RefReturnInArray = ref int delegate()[];
@@ -9651,6 +9655,10 @@ def test_delegate_type_qualifiers_and_layout(
         static assert(is(Plain : ConstDelegate));
         static assert(is(Plain* : ConstDelegate*));
         static assert(!is(ConstDelegate* : Plain*));
+        static assert(!is(SharedDelegate == SharedContext));
+        static assert(!is(ConstDelegate : SharedContext));
+        static assert(is(ConstDelegate : SharedDelegate));
+        static assert(is(SharedNamedContext == SharedDelegate));
         static assert(ConstContext.mangleof == "DxFZi");
         static assert(ConstDelegate.mangleof == "xDFZi");
         static assert(RefReturn.mangleof == "DFNcZi");
@@ -9660,6 +9668,65 @@ def test_delegate_type_qualifiers_and_layout(
         static assert(Fields.after.offsetof == 3 * (void*).sizeof);
 
         void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# A conversion to a const delegate inside a pointer or slice can qualify
+# the context of its function. Its attributes must still match.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+def test_delegate_type_in_pointer_and_slice(
+    tmp_path: Path, frontend: str,
+) -> None:
+    write(tmp_path / "app.d", """
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias ConstDelegate = const(ConstContext);
+        alias Pure = int delegate() pure;
+
+        static assert(is(Plain[] : ConstDelegate[]));
+        static assert(is(Plain* : ConstDelegate*));
+        static assert(!is(Plain* : ConstContext*));
+        static assert(!is(Pure[] : ConstDelegate[]));
+        static assert(!is(Pure* : ConstDelegate*));
+
+        void main() {}
+        """)
+
+    result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+# An associative array takes outer qualifiers off its key. The first key type
+# still determines the context qualifier when the const types share a mangling.
+@pytest.mark.parametrize("frontend", ["dmd", "fused"])
+@pytest.mark.parametrize("first_context", ["Plain", "ConstContext"])
+def test_delegate_type_as_associative_array_key(
+    tmp_path: Path, frontend: str, first_context: str,
+) -> None:
+    mangling = "HDFZii" if first_context == "Plain" else "HDxFZii"
+    write(tmp_path / "app.d", f"""
+        module app;
+
+        alias Plain = int delegate();
+        alias ConstContext = int delegate() const;
+        alias First = int[{first_context}];
+        alias ImmutableContext = int delegate() immutable;
+
+        static assert(is(First == int[Plain]));
+        static assert(is(First == int[ConstContext]));
+        static assert(is(First == int[immutable(ConstContext)]));
+        static assert(is(First == int[shared(ConstContext)]));
+        static assert(!is(First == int[const(ImmutableContext)]));
+        static assert(First.mangleof == "{mangling}");
+
+        void main() {{}}
         """)
 
     result = run_sb(f"--frontend={frontend}", ".", cwd=tmp_path)

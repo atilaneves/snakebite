@@ -1062,6 +1062,15 @@ package(snakebite.frontends) struct Node {
 static assert(Node.sizeof == 8);
 
 
+// Whether a node of the kind `kind` can make a pointer or an array type.
+package(snakebite.frontends) bool makesContainerType(in Node.Kind kind)
+    @safe @nogc nothrow pure
+{
+    return kind == Node.Kind.pointer || kind == Node.Kind.slice
+        || kind == Node.Kind.index;
+}
+
+
 // Each `Parts` structure below names the children of a parent that has a fixed
 // number of them, in the order that the nodes have. A child that the source
 // leaves out is a node of the kind `absent`.
