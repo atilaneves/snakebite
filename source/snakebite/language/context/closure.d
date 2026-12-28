@@ -22,13 +22,15 @@ private:
 // functions around it need a closure too if they have such variables: a
 // function that can run later gets to the outer one through them.
 package(snakebite) bool needsClosure(Facts)(ref Facts facts) {
+    import std.range: enumerate;
+
     bool isNeeded;
     foreach (user; facts.users)
         foreach (function_; facts.outwardFrom(user)) {
             const isMember = facts.isMember(function_);
             if (isMember || facts.hasAddressTaken(function_)) {
                 // The user itself has no variable that matters here.
-                foreach (i, around; facts.outwardFrom(function_))
+                foreach (i, around; facts.outwardFrom(function_).enumerate)
                     if (i != 0 || function_ != user) {
                         facts.requireFrom(around);
                         break;
@@ -50,7 +52,11 @@ private bool hasLeavingCaller(Facts, Function)(
     Function callee,
 ) {
     import std.algorithm.searching: canFind;
+    import std.range: empty;
 
+    // Most functions have no such caller, and the search takes memory.
+    if (facts.callersOf(callee).empty)
+        return false;
     bool leaves;
     // Each function comes one time.
     Function[] found = [callee];

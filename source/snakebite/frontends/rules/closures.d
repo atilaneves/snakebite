@@ -603,15 +603,14 @@ private struct ClosureFacts(Elaboration) {
             .map!(use => use._user);
     }
 
-    public FunctionIndex[] outwardFrom(in FunctionIndex function_) {
-        const outer = _elaboration.functionAt(_outer).instance;
-        FunctionIndex[] result;
-        // Not `auto`, which is `const` here: it goes out.
-        InstanceIndex each = _elaboration.functionAt(function_).instance;
-        for (; !each.isNone && each != outer;
-                each = scopeAround(*_elaboration, each))
-            if (!_elaboration.templateOf(each).hasMembers)
-                result ~= indexOf(*_elaboration, each);
+    public auto outwardFrom(in FunctionIndex function_) {
+        // `auto`: it goes out.
+        auto result = Outward!Elaboration(
+            _elaboration,
+            _elaboration.functionAt(function_).instance,
+            _elaboration.functionAt(_outer).instance,
+        );
+        result.skipOthers;
         return result;
     }
 
@@ -638,6 +637,33 @@ private struct ClosureFacts(Elaboration) {
                     .items[_start._numOpen .. $])
                 if (open._index == each && open._variables.length != 0)
                     open._hasClosure = true;
+    }
+}
+
+
+// The functions from the instance `_each` outward, up to `_outer`.
+private struct Outward(Elaboration) {
+    private Elaboration* _elaboration;
+    private InstanceIndex _each;
+    private InstanceIndex _outer;
+
+    public bool empty() const {
+        return _each.isNone || _each == _outer;
+    }
+
+    public FunctionIndex front() {
+        return indexOf(*_elaboration, _each);
+    }
+
+    public void popFront() {
+        _each = scopeAround(*_elaboration, _each);
+        skipOthers;
+    }
+
+    // A struct with the function is no function.
+    private void skipOthers() {
+        while (!empty && _elaboration.templateOf(_each).hasMembers)
+            _each = scopeAround(*_elaboration, _each);
     }
 }
 
@@ -688,17 +714,15 @@ private void addVariables(ref OpenFunction open, in OuterUse[] uses) {
 // The frame slots of `open` with the address of the variables of `owner`, the
 // first one first.
 private size_t[] slotsFor(ref OpenFunction open, in FunctionIndex owner) {
-    import std.algorithm.iteration: filter, map, uniq;
+    import std.algorithm.searching: canFind;
     import std.algorithm.sorting: sort;
-    import std.array: array;
 
-    return open._contexts
-        .filter!(context => context._owner == owner)
-        .map!(context => context._slot)
-        .array
-        .sort
-        .uniq
-        .array;
+    size_t[] slots;
+    foreach (context; open._contexts)
+        if (context._owner == owner && !slots.canFind(context._slot))
+            slots ~= context._slot;
+    slots.sort;
+    return slots;
 }
 
 
