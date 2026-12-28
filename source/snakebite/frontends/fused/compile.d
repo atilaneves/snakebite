@@ -305,7 +305,7 @@ private struct Compilation {
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, scope_, type));
         const guards = writer.completeInto(
-            CodeWriter.Passes.forSpeed,
+            CodeWriter.Kind.function_,
             function_.code,
             returnFacts,
             signatureOf(elaboration, scope_, function_),
@@ -348,8 +348,8 @@ private struct Compilation {
         return made;
     }
 
-    // What a run needs to know of the function `index`, or of an expression for
-    // none, that has the guards `guards` and gives a value of `type`.
+    // What a run needs to know of the function `index`, which has the guards
+    // `guards` and gives a value of `type`.
     private GuardedFunction.Facts factsForRun(
         ref Elaboration!Compilation elaboration,
         in FunctionIndex index,
@@ -361,13 +361,6 @@ private struct Compilation {
         import std.algorithm.iteration: map;
         import std.array: array;
 
-        if (index.isNone)
-            return GuardedFunction.Facts(
-                guards: guards,
-                key: index.value,
-                givesPointers: canHoldAddress(elaboration, type),
-                isExpression: true,
-            );
         // `auto`: a range of them has no other name.
         auto parameters =
             elaboration.parametersOf(elaboration.functionAt(index));
@@ -408,11 +401,13 @@ private struct Compilation {
         in Type type,
         scope void[] result,
     ) {
-        import snakebite.frontends.rules.layouts: factsOf;
+        import snakebite.frontends.rules.layouts: canHoldAddress, factsOf;
+
+        enum kind = CodeWriter.Kind.expression;
 
         Function code;
         const guards = writer.completeInto(
-            CodeWriter.Passes.none,
+            kind,
             &code,
             factsOf(elaboration, elaboration.running.scope_, type),
             _program.signatureOf(/*parameters*/ null),
@@ -423,7 +418,12 @@ private struct Compilation {
         // `auto`: the run changes it.
         auto guarded = GuardedFunction(
             code,
-            factsForRun(elaboration, FunctionIndex.init, guards, type),
+            GuardedFunction.Facts(
+                guards: guards,
+                key: FunctionIndex.init.value,
+                givesPointers: canHoldAddress(elaboration, type),
+                kind: kind,
+            ),
             &_host,
         );
         return run.execute(guarded, result);

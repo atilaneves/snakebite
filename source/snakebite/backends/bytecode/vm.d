@@ -5665,13 +5665,9 @@ package void recordLocalReferences(Targets, Counting)(
     ref Targets targets,
     ref Counting counting,
 ) {
-    if (instructions.length > uint.max)
-        internalFailure("a function has more instructions than a record can name");
+    checkRecordsCanName(instructions);
     foreach (index, ref instruction; instructions) {
-        auto target = branchTargetField(instruction);
-        if (target !is null)
-            targets ~= TargetWord(cast(uint) index,
-                cast(uint) (target - cast(size_t*) &instruction));
+        const target = recordTarget(instruction, index, targets);
         static if (jitSupported) {
             const counts = target is null
                 ? isCountedCall(instruction.handler)
@@ -5686,6 +5682,40 @@ package void recordLocalReferences(Targets, Counting)(
             }
         }
     }
+}
+
+// As above, for instructions that never count for the JIT.
+package void recordTargets(Targets)(
+    Instruction[] instructions,
+    ref Targets targets,
+) {
+    checkRecordsCanName(instructions);
+    foreach (index, ref instruction; instructions)
+        recordTarget(instruction, index, targets);
+}
+
+private void checkRecordsCanName(in Instruction[] instructions)
+    @safe @nogc nothrow pure
+{
+    if (instructions.length > uint.max)
+        internalFailure("a function has more instructions than a record can name");
+}
+
+// Writes the record of `instruction`, which has the place `index`, when it is a
+// branch. Returns the field of the target, or null.
+private const(size_t)* recordTarget(Targets)(
+    ref Instruction instruction,
+    in size_t index,
+    ref Targets targets,
+) {
+    // Each instruction of each function comes here.
+    pragma(inline, true);
+
+    const target = branchTargetField(instruction);
+    if (target !is null)
+        targets ~= TargetWord(cast(uint) index,
+            cast(uint) (target - cast(size_t*) &instruction));
+    return target;
 }
 
 // The field of `instruction` that holds the instruction of the same function
@@ -5808,7 +5838,7 @@ private struct Specialisation {
     bool right;
     // As a bit mask of `1 << Field`: the fields that name storage in a handler
     // that has no other form. No pass gives such a handler another one, so
-    // only `handlerForms` reads it.
+    // only the forms of the handlers (`HandlerForm`) have it.
     private ubyte aloneStorage;
     // The fused load-then-copy also runs the next instruction.
     bool pairWithNext;
@@ -6394,6 +6424,7 @@ private HandlerForm generalFormOf(in Specialisation entry) nothrow @nogc {
     const handler = cast(Instruction.Handler) entry.general;
     const storage = entry.aloneStorage
         | maskOf(entry.destination, entry.source, entry.right);
+    // The names of the fields say what each value is, and that needs the type.
     HandlerForm form = {
         handler: handler,
         general: handler,
