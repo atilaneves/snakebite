@@ -407,10 +407,12 @@ private void functionOrFields(
     // can be kept with the other members and called by name.
     const isForEach = identifier == Identifiers.WellKnown.opApply_
         || identifier == Identifiers.WellKnown.opApplyReverse_;
-    const isCompoundAssignment =
-        identifier == Identifiers.WellKnown.opOpAssign_;
+    const hasRule = identifier == Identifiers.WellKnown.opOpAssign_
+        || identifier == Identifiers.WellKnown.opIndex_
+        || identifier == Identifiers.WellKnown.opSlice_
+        || identifier == Identifiers.WellKnown.opDollar_;
     const isMissing = Identifiers.isOperator(identifier)
-        && !isForEach && !isCompoundAssignment
+        && !isForEach && !hasRule
         && !(canBeInClass && parser.isInClassMembers);
     if (isMissing)
         return missingInstead(parser, node, "an operator of a type");

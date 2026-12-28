@@ -29,6 +29,9 @@ import snakebite.language.call.druntimehook: DruntimeHook;
 import std.typecons: Flag, nullable, Nullable;
 
 
+private alias WellKnown = Identifiers.WellKnown;
+
+
 // What an expression is before D asks for its value: `f` can be a function
 // that a call follows, and `a.b` a type.
 package struct Entity {
@@ -1827,8 +1830,6 @@ private bool isProperty(Reading)(
     in IdentifierNumber name,
     in NodeIndex node,
 ) {
-    alias WellKnown = Identifiers.WellKnown;
-
     const kind = reading.elaboration
         .kindOf(reading.elaboration.valuesOf(value.type));
     const isArray = kind == TypeTable.Kind.dynamicArray
@@ -1871,8 +1872,6 @@ private Entity property(Reading)(
     import snakebite.frontends.rules.ranges: Range;
     import snakebite.frontends.rules.strings: pointerTo;
     import snakebite.native.value: arrayLengthOffset;
-
-    alias WellKnown = Identifiers.WellKnown;
 
     if (name == WellKnown.classinfo_)
         return Entity(classOfObject(reading, value, node));
@@ -2038,8 +2037,7 @@ private Entity indexed(Reading)(ref Reading reading, in NodeIndex node) {
     const isSeen = isOrderSeen(reading, parts.base, parts.index)
         || isOrderSeen(reading, parts.index, parts.base)
         || (isIndexVariable && canAssign(reading, parts.base));
-    const isMarked = isSeen || canAssign(reading, parts.base);
-    const start = isMarked ? reading.mark : Reading.Mark.init;
+    const start = reading.mark;
     return partOf!(snakebite.frontends.rules.compiletime.indexed)(
         reading,
         node,
@@ -2065,6 +2063,9 @@ private Value elementOf(Reading)(
         canBeSeen, Division, hasDollar, hold;
     import snakebite.frontends.rules.pointers: isPointer, moved;
 
+    const called = bracketCall(reading, node, base, start);
+    if (!called.isNull)
+        return called.get;
     if (!isPointer(reading, base)) {
         if (!isArray(reading, base, node))
             return reading.invalid;
@@ -2125,6 +2126,185 @@ private Value elementOf(Reading)(
     // `escape.d`).
     result.owner = Owner.other;
     return result;
+}
+
+
+// The value of the member call that the brackets at `node` make, or null
+// when they have the rules of the type. The code of `base` starts at `start`.
+private Nullable!Value bracketCall(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value base,
+    in Reading.Mark start,
+) {
+    import snakebite.frontends.rules.calls: operatorCall;
+    import snakebite.frontends.rules.elaboration: CallArgument;
+    import snakebite.frontends.rules.order: hasDollar, withOwnPlace;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+    import std.algorithm.searching: any;
+
+    if (reading.isInvalid || !base.isUsable)
+        return Nullable!Value.init;
+    const subject = reading.withoutEnum(base);
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (!elaboration.kindOf(subject.type).hasMembers)
+        return Nullable!Value.init;
+    const index =
+        bracketMember(reading, subject.type, WellKnown.opIndex_, node);
+    const isSlice = reading.node(node).kind == Node.Kind.slice;
+    const slice = isSlice
+        ? bracketMember(reading, subject.type, WellKnown.opSlice_, node)
+        : Meaning.unset;
+    if (index == Meaning.unset && slice == Meaning.unset)
+        return Nullable!Value.init;
+    const bounds = bracketBounds(reading, node, isSlice);
+    const baseNode = reading.firstChild(node);
+    const usesDollar = bounds.any!(bound => hasDollar(reading, bound));
+    const receiver = usesDollar
+        ? withOwnPlace(reading, subject)
+        : reading.settled(subject);
+    const argument = CallArgument(receiver, baseNode);
+    const member = isSlice
+        ? sliceMember(reading, node, argument, index, slice, bounds.length == 0)
+        : index;
+    if (member == Meaning.unset)
+        return Nullable!Value.init;
+
+    const dollar = usesDollar
+        ? dollarOfOperator(reading, node, argument)
+        : reading.dollar;
+    if (reading.isInvalid)
+        return Nullable!Value(Value.init);
+    const outer = reading.dollar.setUntilEnd(dollar);
+    const beforeBounds = usesDollar ? reading.mark : start;
+    // `auto`: the expression keeps the rules of a call when discarded.
+    auto result =
+        operatorCall(reading, node, member, argument, beforeBounds, bounds);
+    result.unused = Unused.ofCall;
+    return Nullable!Value(result);
+}
+
+
+// A callable member of the aggregate `type` that the brackets at `node` use.
+private Meaning bracketMember(Reading)(
+    ref Reading reading,
+    in Type type,
+    in IdentifierNumber name,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+
+    const member =
+        memberOf(*reading.elaboration, type, name, reading.source, node);
+    return namesFunction(reading, member) ? member : Meaning.unset;
+}
+
+
+// The source nodes that the brackets pass to their call.
+private const(NodeIndex)[] bracketBounds(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in bool isSlice,
+) {
+    if (!isSlice)
+        return [reading.parts!IndexParts(node).index];
+    const parts = reading.parts!SliceParts(node);
+    return reading.isAbsent(parts.first) ? null : [parts.first, parts.end];
+}
+
+
+// D tries `opIndex()` for `a[]` before it tries `opSlice()`. For a bounded
+// slice, only an `opSlice` template can give the argument of `opIndex`.
+private Meaning sliceMember(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument receiver,
+    in Meaning index,
+    in Meaning slice,
+    in bool isWhole,
+) {
+    import snakebite.frontends.rules.calls: operatorCall;
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.compiletime: isPlainFunction;
+
+    if (index == Meaning.unset)
+        return slice;
+    if (!isWhole) {
+        if (slice.isSymbol && !isPlainFunction(*reading.elaboration, slice))
+            reading.notImplemented(
+                node,
+                "a slice that can call `opIndex` with `opSlice`",
+            );
+        return slice;
+    }
+    if (slice == Meaning.unset)
+        return index;
+    // `auto`: the rules change it. Trying `opIndex` must write no code.
+    auto checking = checkingOf(*reading.elaboration, reading.source);
+    const start = checking.mark;
+    operatorCall(checking, node, index, receiver, start, /*arguments*/ null);
+    if (checking.isInvalid)
+        return slice;
+    // dmd checks `nothrow` after it finds calls, since a handler can catch
+    // what the call throws. It checks the other promises during the probe.
+    // `auto`: the probe ignores one flag.
+    auto attributes = checking.promises;
+    attributes.isNothrow = false;
+    if (!checking.findings.keeps(attributes, /*allowsUnknown*/ true))
+        return slice;
+    if (!checking.findings.keeps(attributes))
+        reading.notImplemented(node, "a slice that depends on call attributes");
+    return index;
+}
+
+
+// D gives `$` in the dimension a value before the bounds and only one time.
+private Value dollarOfOperator(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument receiver,
+) {
+    import snakebite.frontends.rules.aggregates: memberOf;
+    import snakebite.frontends.rules.calls: operatorCall;
+    import snakebite.frontends.rules.compiletime: isPlainFunction;
+    import snakebite.frontends.rules.meanings: TypedValue;
+
+    const member = memberOf(
+        *reading.elaboration,
+        receiver.value.type,
+        WellKnown.opDollar_,
+        reading.source,
+        node,
+    );
+    if (member == Meaning.unset)
+        reading.notImplemented(node, "a `$` from outside overloaded brackets");
+    if (member.isField) {
+        const value = fieldValue(reading, receiver.value, member.field, node);
+        return reading.owned(value);
+    }
+    if (!namesFunction(reading, member)) {
+        const value = valueOf(reading, Entity(member), node);
+        return value.isConstant ? value : reading.owned(value);
+    }
+    // D supplies the dimension number only to a template.
+    const isTemplate = member.isSymbol
+        && !isPlainFunction(*reading.elaboration, member);
+    const dimension = TypedValue(Type(BasicType.ulong_), /*number*/ 0);
+    const dimensions =
+        isTemplate ? [reading.elaboration.ofValue(dimension)] : null;
+    const value = operatorCall(
+        reading,
+        node,
+        member,
+        receiver,
+        reading.mark,
+        /*arguments*/ null,
+        dimensions,
+    );
+    if (reading.isInvalid || !value.isUsable)
+        return reading.invalid;
+    return reading.owned(value);
 }
 
 
@@ -2652,6 +2832,9 @@ private Entity sliced(Reading)(
         node,
         parts.base,
         (in Value array) {
+            const called = bracketCall(reading, node, array, start);
+            if (!called.isNull)
+                return called.get;
             const slice = slicedArray(reading, array, node, isSeen, start);
             const isOfArray = !reading.isInvalid && !isPointer(reading, array)
                 && !isSliceValue(reading, array);

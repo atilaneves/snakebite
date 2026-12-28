@@ -645,7 +645,7 @@ private Nullable!Value compoundCall(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
-    const targetType = compoundTargetType(reading, parts.target);
+    const targetType = assignmentTargetType(reading, parts.target);
     if (targetType.isNull)
         return Nullable!Value.init;
     const type = elaboration.valuesOf(targetType.get);
@@ -687,7 +687,7 @@ private Nullable!Value compoundCall(Reading)(
 
 
 // The type of the target before any of its code is written.
-private Nullable!Type compoundTargetType(Reading)(
+package Nullable!Type assignmentTargetType(Reading)(
     ref Reading reading,
     in NodeIndex target,
 ) {

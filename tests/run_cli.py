@@ -11119,6 +11119,93 @@ def test_compound_assignment_calls_member_template(
     assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_index_and_slice_member_calls(tmp_path: Path, runner: str) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Store {
+            int[] values;
+            int dollarReads;
+            int indexReads;
+
+            ref int opIndex(size_t i) {
+                ++indexReads;
+                return values[i];
+            }
+            inout(int)[] opSlice() inout { return values; }
+            int[] opSlice(size_t first, size_t end) {
+                return values[first .. end];
+            }
+            size_t limit() {
+                ++dollarReads;
+                return values.length;
+            }
+            alias opDollar = limit;
+        }
+
+        struct Both {
+            int opIndex() { return 7; }
+            int opSlice() { return 9; }
+        }
+
+        struct SafeSlice {
+            int opIndex() @system { return 7; }
+            int opSlice() @safe { return 9; }
+        }
+
+        @safe int readSafeSlice() {
+            SafeSlice store;
+            return store[];
+        }
+
+        struct SlicePlace {
+            int[] values;
+            ref int[] opSlice() { return values; }
+        }
+
+        ref Store receiver(ref Store value, ref int reads) {
+            ++reads;
+            return value;
+        }
+
+        void main() {
+            Store store;
+            store.values = [3, 4, 5];
+            assert(store[] == [3, 4, 5]);
+            assert(store[1 .. 3] == [4, 5]);
+            store[1] = 6;
+            store[$ - 1] += 2;
+            store[0];
+            assert(store.indexReads == 3);
+            int seen;
+            assert(receiver(store, seen)[$ - 2 .. $] == [6, 7]);
+            assert(seen == 1);
+            assert(store.dollarReads == 2);
+            const copy = store;
+            assert(copy[] == [3, 6, 7]);
+
+            Both both;
+            assert(both[] == 7);
+            assert(readSafeSlice() == 9);
+            SlicePlace place;
+            place.values = [3, 4];
+            place[] = [1, 2, 3];
+            assert(place.values == [1, 2, 3]);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

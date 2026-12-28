@@ -252,6 +252,8 @@ package enum Unused : ubyte {
     // It is a static member of a value, for which dmd makes `value, member`. D
     // permits it, also below a cast.
     ofComma,
+    // An operator makes a call, so the rules for a call decide.
+    ofCall,
 }
 
 
