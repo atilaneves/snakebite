@@ -1905,14 +1905,15 @@ private Value indexOf(Reading)(
     in Value array,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.syntax.restored: setUntilEnd;
     import std.range: only;
 
     const index = reading.parts!IndexParts(node).index;
     const length = lengthBefore(reading, array, only(index));
     // dmd reads an index in a scope that has the `$` of the array.
-    const visible = reading.visible.setUntilEnd(reading.visible);
-    return boundAt(reading, length, index);
+    const visible = reading.visible;
+    const bound = boundAt(reading, length, index);
+    reading.visible = visible;
+    return bound;
 }
 
 

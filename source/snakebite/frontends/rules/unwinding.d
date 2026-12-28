@@ -127,10 +127,11 @@ package struct OpenGuard {
     // The control transfers that go through the statement.
     private ControlTransfer[] _transfers;
     // For a `scope(success)` with a label: the frame slot, one byte, that says
-    // whether an exception left the scope. dmd writes `false` to it before the labels
-    // (`scopeCode` in `statementsem.d`), so a `goto` to one of them skips that,
-    // and the value of an earlier run of the scope stays. Null for the other
-    // ones: with no label, each normal end of the scope finds `false`.
+    // whether an exception left the scope. dmd writes `false` to it before the
+    // labels (`scopeCode` in `statementsem.d`), so a `goto` to one of them
+    // skips that, and the value of an earlier run of the scope stays. Null for
+    // the other ones: with no label, each normal end of the scope finds
+    // `false`.
     package Nullable!size_t isThrown;
 
     package enum size_t atEnd = 0;

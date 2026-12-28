@@ -304,8 +304,8 @@ package struct Reading(Lookup, Writer) {
     // The label of the statement that comes next, or none.
     package IdentifierNumber label;
     package Visible visible;
-    // The slot of `OpenGuard.isThrown` for the labelled statement that comes, or
-    // null when it is no `scope(success)`.
+    // The slot of `OpenGuard.isThrown` for the labelled statement that comes,
+    // or null when it is no `scope(success)`.
     package Nullable!size_t successFlag;
     // How many variables the function declared up to now.
     private uint _numVariables;
@@ -466,7 +466,9 @@ package struct Reading(Lookup, Writer) {
         return _elaboration.lives.length;
     }
 
-    package Live live(in uint index) const @safe @nogc nothrow pure {
+    package ref const(Live) live(in uint index) const return
+        @safe @nogc nothrow pure
+    {
         return _elaboration.lives[index];
     }
 
@@ -690,9 +692,9 @@ package struct Reading(Lookup, Writer) {
             visible.lastForCase = _numVariables;
     }
 
-    // dmd gives a value that the full expression destroys a variable in the
-    // scope of the statement: D permits no `goto` that skips it, but it permits
-    // a case of a `switch` after it.
+    // dmd gives a value in an expression a variable in the scope of the
+    // statement: D permits no `goto` that skips it, but it permits a case of a
+    // `switch` after it.
     package void addTemporaryVariable() @safe @nogc nothrow pure {
         addVariable(/*canCaseSkip*/ true);
     }

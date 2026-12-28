@@ -107,7 +107,7 @@ package Value lengthStep(Reading)(
     const isPostfix = reading.node(node).kind == Node.Kind.postfixStep;
     if (!isPostfix)
         return result;
-    reading.addVariable(/*canCaseSkip*/ true);
+    reading.addTemporaryVariable;
     reading.drop(result);
     // Not `auto`, which is `const` here: dmd makes a variable for it.
     Value variable = old;
@@ -122,7 +122,7 @@ private void noteReference(Reading)(ref Reading reading, in NodeIndex target) {
     import snakebite.frontends.rules.entities: isNamedVariable;
 
     if (!isNamedVariable(reading, reading.parts!DotParts(target).base))
-        reading.addVariable(/*canCaseSkip*/ true);
+        reading.addTemporaryVariable;
 }
 
 

@@ -591,7 +591,10 @@ private void orderProtection(Reading)(ref Reading reading, in uint first) {
     // `auto`: a range is mutable.
     auto ended = iota(first, reading.numLives)
         .filter!(i => reading.live(i).isEndedByThrow);
-    auto completions = ended.map!(i => reading.live(i).firstProtected.get);
+    auto completions = ended.map!(
+        // The numbers change in an array of their own.
+        i => cast(size_t) reading.live(i).firstProtected.get,
+    );
     // Few expressions have a constructor with a value to destroy in it.
     if (completions.save.isSorted)
         return;
@@ -615,21 +618,14 @@ package Value resultAtEnd(Reading)(
     import snakebite.frontends.rules.lvalues: lvalueOf;
     import snakebite.frontends.rules.order: withOwnPlace;
 
-    if (reading.isInvalid)
+    if (reading.isInvalid || !reading.hasTemporaries)
         return value;
-    const hasDestructors = reading.hasTemporaries;
+    const lvalue = lvalueOf(reading, value, node, reading.lastRead);
     // Not `auto`, which is `const` here: it can get another place.
-    Value result = value;
-    bool isLvalue;
-    if (hasDestructors) {
-        const lvalue = lvalueOf(reading, value, node, reading.lastRead);
-        isLvalue = !lvalue.isNull;
-        if (isLvalue)
-            result = lvalue.get;
-    }
+    Value result = lvalue.isNull ? value : lvalue.get;
     const facts = FullExpressionEnd.Result(
-        isLvalue: isLvalue,
-        hasDestructors: hasDestructors,
+        isLvalue: !lvalue.isNull,
+        hasDestructors: true,
     );
     if (!result.isUsable && value.isUsable)
         reading.notImplemented(
@@ -639,7 +635,7 @@ package Value resultAtEnd(Reading)(
         );
     if (FullExpressionEnd.readsResultAfter(position, facts))
         result = withOwnPlace(reading, result);
-    else if (hasDestructors && !value.isConstant)
+    else if (!value.isConstant)
         result = reading.owned(value);
     endExpression(reading, reading.firstTemporary, node);
     return result;

@@ -1083,7 +1083,7 @@ private Value chosenArm(Reading)(
         return Value.init;
     if (reading.hasTemporaries)
         noteChosen(reading, node, chosen, chosenNode, other, lastOfChosen);
-    else if (canBeLvalue(reading, chosen, chosenNode))
+    else if (Reading.hasCode && canBeLvalue(reading, chosen, chosenNode))
         reading.lastRead.unknownChoice = node;
     const isUnified =
         chosen.type != other.type && Operands(chosen, other).areFloating;
