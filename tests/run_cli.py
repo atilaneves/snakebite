@@ -11380,6 +11380,56 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 80, id="private_import_hides_a_name_from_a_mixin",
         ),
+        pytest.param(
+            {
+                "lib/ma.d": "enum early = aa;\nimport mb;\n"
+                "enum v = early * 10 + aa;\n",
+                "lib/mb.d": "import mc;\nalias aa = zz;\n"
+                "static if (true) enum zz = 2;\n",
+                "lib/mc.d": "enum zz = 1;\n",
+            },
+            "v", 11, id="alias_keeps_its_target_after_a_member_is_added",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\n"
+                    "import mb; import mc;\n"
+                ),
+                "lib/mb.d": "import ma;\nalias aa = zz;\n"
+                "private static if (true) enum zz = 1;\npublic import mc;\n",
+                "lib/mc.d": "enum aa = 1;\nalias zz = aa;\n",
+            },
+            "v", 87, id="alias_identity_survives_a_later_private_member",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "static if (true) enum value = 7;\n"
+                "import mb;\nenum v = observed;\n",
+                "app/mb.d": "import ma;\n"
+                "enum observed = __traits(compiles, ma.value) ? 81 : 80;\n",
+            },
+            "v", 81, id="root_import_runs_after_the_earlier_conditional",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "enum first = __traits(compiles, observed);\n"
+                "static if (true) enum value = 7;\n"
+                "import mb;\nenum v = observed;\n",
+                "app/mb.d": "import ma;\n"
+                "enum observed = __traits(compiles, ma.value) ? 81 : 80;\n",
+            },
+            "v", 80, id="early_root_lookup_keeps_the_inferred_constant",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": 'mixin("static if (true) { enum value = 7; '
+                'enum v = __traits(compiles, value) ? 81 : 80; }");\n',
+            },
+            "v", 81, id="conditional_declarations_are_ordered_inside_a_mixin",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(
@@ -11402,6 +11452,77 @@ def test_name_uses_dmd_declaration_order(
             "--frontend=fused" if runner == "fused" else f"--backend={runner}"
         )
         result = run_sb(option, "-I", "lib", "app", cwd=tmp_path)
+
+    assert result.returncode == expected, output(result)
+    assert result.stderr == "", output(result)
+
+
+# An inferred manifest constant gets its type from its initializer. An explicit
+# type lets D check the initializer after it has added the conditional members.
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "declarations, expected",
+    [
+        pytest.param(
+            "enum result = __traits(compiles, S.value);\n"
+            "static if (true) int value;", 80,
+            id="inferred_type_before_field",
+        ),
+        pytest.param(
+            "enum int result = __traits(compiles, S.value);\n"
+            "static if (true) enum value = 7;", 81,
+            id="explicit_type_after_constant",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum result = __traits(compiles, S.value);\n"
+            "    enum value = 7;\n}", 81,
+            id="inferred_initializer_sees_its_branch_members",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum result = __traits(compiles, value);\n"
+            "    alias value = int;\n}", 81,
+            id="plain_lookup_sees_its_branch_alias",
+        ),
+        pytest.param(
+            "enum int result = __traits(compiles, value);\n"
+            "static if (true) static int value;", 81,
+            id="explicit_initializer_sees_a_later_branch_member",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum int result = is(typeof(value));\n"
+            "    alias value = int;\n}", 80,
+            id="typeof_on_a_type_alias_in_the_selected_branch",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum result = __traits(compiles, S.choose(1));\n"
+            "    static int choose(string value) { return 0; }\n"
+            "} else {\n"
+            "    static int choose(int value) { return 1; }\n}", 80,
+            id="forward_lookup_ignores_the_unselected_overload",
+        ),
+    ],
+)
+def test_aggregate_member_uses_declaration_order(
+    tmp_path: Path, runner: str, declarations: str, expected: int,
+) -> None:
+    source = tmp_path / "app" / "app.d"
+    write(
+        source,
+        "module app;\nstruct S {\n"
+        f"{declarations}\n"
+        "}\nint main() { return 80 + S.result; }\n",
+    )
+    if runner == "native":
+        result = run_native(tmp_path, sources=[str(source)])
+    else:
+        option = (
+            "--frontend=fused" if runner == "fused" else f"--backend={runner}"
+        )
+        result = run_sb(option, "app", cwd=tmp_path)
 
     assert result.returncode == expected, output(result)
     assert result.stderr == "", output(result)

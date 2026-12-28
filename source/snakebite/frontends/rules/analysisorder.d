@@ -8,7 +8,8 @@ import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.importedmodules: isAdded, OnlyPublic;
 import snakebite.frontends.rules.names: Found;
 import snakebite.frontends.syntax.numbers:
-    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex, ModuleIndex;
+    ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex, ModuleIndex,
+    NodeIndex;
 import std.algorithm.searching: any;
 import std.typecons: Nullable;
 
@@ -45,17 +46,19 @@ package struct DeclarationSite {
 // the pass comes to its position in the module.
 package struct AnalysisProgress {
     private enum endOfModule = uint.max;
+    private bool _checksRoots;
     // The byte reached even if the next event cannot be analysed.
     private ModulePlace[ModuleIndex] _places;
     private DeclarationEffects[DeclarationSite] _early;
     private Search[ModuleIndex] _searches;
 
     private struct DeclarationEffects {
-        private Nullable!Found _importedTarget;
+        private Nullable!Found _resolvedTarget;
         private bool _hasAccessDiagnostic;
     }
 
     private struct ModulePlace {
+        // The byte of the source, including the text of a mixin.
         private uint _position;
         private bool _isUncertain;
     }
@@ -100,6 +103,10 @@ package struct AnalysisProgress {
         return place !is null && place._position == endOfModule;
     }
 
+    package bool checksRoots() const @safe @nogc nothrow pure {
+        return _checksRoots;
+    }
+
     private void markUncertain(in ModuleIndex module_) {
         // `auto`: the module can have reached part of its text already.
         auto place = module_ in _places;
@@ -118,14 +125,14 @@ package struct AnalysisProgress {
         return (site in _early) !is null;
     }
 
-    package Nullable!Found importedTarget(in DeclarationSite site) const {
+    package Nullable!Found resolvedTarget(in DeclarationSite site) const {
         const target = site in _early;
-        return target is null ? Nullable!Found.init : target._importedTarget;
+        return target is null ? Nullable!Found.init : target._resolvedTarget;
     }
 
-    package void noteImportedTarget(in DeclarationSite site, in Found target) {
+    package void noteResolvedTarget(in DeclarationSite site, in Found target) {
         noteAnalysis(site);
-        _early[site]._importedTarget = Nullable!Found(target);
+        _early[site]._resolvedTarget = Nullable!Found(target);
     }
 
     // DMD reports an inaccessible target only on the first import of it.
@@ -315,19 +322,21 @@ package DeclarationPhase declarationPhase(Lookup)(
 ) {
     const place = elaboration.analysisPlace;
     const scope_ = elaboration.scopeOf(module_);
-    const start = scope_.source.placeInFile(position);
     if (place.module_.isNone)
         return DeclarationPhase.earlier;
-    if (place.module_ == module_)
-        return start < place.position
-            ? DeclarationPhase.earlier
-            : DeclarationPhase.later;
     if (place.completed(module_))
         return DeclarationPhase.earlier;
+    if (place.module_ == module_) {
+        const reached = place.progress is null ? null : module_ in place.progress._places;
+        const isEarlier = reached is null
+            ? scope_.source.placeInFile(position) < place.position
+            : isBefore(scope_, position, reached._position);
+        return isEarlier ? DeclarationPhase.earlier : DeclarationPhase.later;
+    }
     const progress = progressAtUse(elaboration);
     if (progress !is null) {
         const reached = module_ in progress._places;
-        if (reached !is null && start < reached._position)
+        if (reached !is null && isBefore(scope_, position, reached._position))
             return DeclarationPhase.earlier;
         if (progress._places[place.module_]._isUncertain
                 || (reached !is null && reached._isUncertain))
@@ -342,6 +351,41 @@ package DeclarationPhase declarationPhase(Lookup)(
 }
 
 
+private bool isBefore(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in uint one,
+    in uint other,
+) @safe nothrow pure {
+    const source = scope_.source;
+    return source.isMixed(one) || source.isMixed(other)
+        ? source.isBefore(one, other)
+        : one < other;
+}
+
+
+// Checks the root declarations in the same order that an early lookup uses.
+package bool checkDeclarations(Lookup, Roots)(
+    ref Elaboration!Lookup elaboration,
+    Roots roots,
+) {
+    // `auto`: each declaration can advance the pass.
+    auto progress = new AnalysisProgress;
+    progress._checksRoots = true;
+    progress._places[elaboration.objectModule] =
+        AnalysisProgress.ModulePlace(AnalysisProgress.endOfModule);
+    scope(exit) elaboration.analysisPlace = AnalysisPlace.init;
+    foreach (root; roots) {
+        bool hasDiagnostic;
+        const result = advanceModule(
+            elaboration, *progress, root, AnalysisPlace.init, hasDiagnostic,
+        );
+        if (result == Advance.invalid || hasDiagnostic)
+            return false;
+    }
+    return true;
+}
+
+
 // DMD analyses an unentered module when an expression names it. It leaves an
 // active module at its current position. The result is true when this step
 // reports a diagnostic.
@@ -353,42 +397,29 @@ package bool analyseImportedModule(Lookup)(
     if (place.module_.isNone || place.completed(module_))
         return false;
     // `auto`: the module can advance the first pass.
-    auto progress = progressAtUse(elaboration, ReadOrder.atImport);
+    auto progress = progressAtUse(elaboration);
     bool hasDiagnostic;
-    if (progress !is null
-            && !progress._places[elaboration.analysisPlace.module_]._isUncertain)
-        advanceModule(elaboration, *progress, module_, AnalysisPlace.init, hasDiagnostic);
-    return hasDiagnostic;
+    if (progress is null)
+        return false;
+    const active = elaboration.analysisPlace.module_;
+    if (progress._places[active]._isUncertain)
+        return false;
+    const result = advanceModule(
+        elaboration, *progress, module_, AnalysisPlace.init, hasDiagnostic,
+    );
+    return result == Advance.invalid || hasDiagnostic;
 }
 
 
-// The root declaration check reads the bound name at the import, when DMD has
-// analysed its target. The check already owns the positions of the roots.
-package void applyingSelectiveImport(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
-) {
-    // `auto`: the duration of the lookup gives it a target.
-    auto place = elaboration.analysisPlace;
-    place.progress = new AnalysisProgress;
-    place.progress._places[place.module_] =
-        AnalysisProgress.ModulePlace(place.position);
-    place.progress._places[module_] =
-        AnalysisProgress.ModulePlace(AnalysisProgress.endOfModule);
-    elaboration.analysisPlace = place;
-}
-
-
-// The place of a use can be known before Fused reads the use. Reconstruct the
-// first pass to that place with the same rules used for an import.
+// A library declaration can be needed after DMD would have read it. Follow the
+// same pass to the earlier use when the current state cannot answer for it.
 package AnalysisProgress* progressAtUse(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in ReadOrder read = ReadOrder.atName,
 ) {
     const place = elaboration.analysisPlace;
     if (place.progress !is null && place.module_ in place.progress._places)
         return elaboration.analysisPlace.progress;
-    if (read == ReadOrder.atName && elaboration.isRoot(place.module_))
+    if (place.module_.isNone || elaboration.isRoot(place.module_))
         return null;
     // `auto`: the first pass changes it.
     auto progress = new AnalysisProgress;
@@ -397,13 +428,13 @@ package AnalysisProgress* progressAtUse(Lookup)(
     foreach (root; elaboration.roots) {
         // Diagnostics belong to the earlier use that caused them.
         bool hasDiagnostic;
-        final switch (advanceModule(elaboration, *progress, root, place, hasDiagnostic))
-                with (Advance) {
+        const result = advanceModule(elaboration, *progress, root, place, hasDiagnostic);
+        final switch (result) with (Advance) {
             case atUse:
                 elaboration.analysisPlace =
                     AnalysisPlace(place.module_, place.position, progress);
                 return progress;
-            case uncertain:
+            case uncertain, invalid:
                 // A later event cannot undo an import already analysed.
                 progress.markUncertain(place.module_);
                 elaboration.analysisPlace =
@@ -417,20 +448,16 @@ package AnalysisProgress* progressAtUse(Lookup)(
 }
 
 
-private enum ReadOrder {
-    atName,
-    atImport,
-}
-
 private enum Advance {
     complete,
     atUse,
     uncertain,
+    invalid,
 }
 
 
 // Follows a module to its end or to the use, which can be in a module that it
-// imports. Each of the three ranges is in the order of the source.
+// imports. A root also checks the declarations that no use demands.
 private Advance advanceModule(Lookup)(
     ref Elaboration!Lookup elaboration,
     ref AnalysisProgress progress,
@@ -438,68 +465,153 @@ private Advance advanceModule(Lookup)(
     in AnalysisPlace use,
     ref bool hasDiagnostic,
 ) {
-    import snakebite.frontends.rules.names:
-        analyseSelectiveImport, ConditionRead, isActive;
-    import snakebite.frontends.syntax.representation: Condition;
-    import std.algorithm.comparison: min;
+    import snakebite.frontends.rules.checks: hasConflict;
+    import snakebite.frontends.syntax.representation: Extent;
 
     if (module_ in progress._places)
         return Advance.complete;
     progress._places[module_] = AnalysisProgress.ModulePlace.init;
     const scope_ = elaboration.scopeOf(module_);
-    Advance stopAdvancing() {
+    const checksRoot = progress._checksRoots && elaboration.isRoot(module_);
+    if (scope_.hasHiddenNames && !checksRoot) {
         progress.markUncertain(module_);
         return Advance.uncertain;
     }
-    if (scope_.hasHiddenNames)
-        return stopAdvancing;
-    // `auto`: the saved first pass can remain active.
+    // `auto`: the earlier pass must keep mutable progress when it resumes.
     auto saved = elaboration.analysisPlace;
     scope(exit) elaboration.analysisPlace = saved;
+    elaboration.analysisPlace = AnalysisPlace.init;
+    const canAdd = scope_.isWaiting;
+    if (checksRoot && hasConflict(elaboration, scope_))
+        return Advance.invalid;
+    const block = elaboration.openBlock(scope_);
+    const result = advanceDeclarations(
+        elaboration,
+        progress,
+        scope_,
+        Extent.init,
+        use,
+        hasDiagnostic,
+        checksRoot,
+    );
+    if (result == Advance.complete) {
+        progress._places[module_]._position = AnalysisProgress.endOfModule;
+        elaboration.analysisPlace = AnalysisPlace.init;
+        if (checksRoot && canAdd && hasConflict(elaboration, scope_))
+            return Advance.invalid;
+    } else if (result == Advance.uncertain)
+        progress.markUncertain(module_);
+    return result;
+}
+
+
+// Conditions and mixins enter the pass before the declarations they add.
+private Advance advanceDeclarations(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref AnalysisProgress progress,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.representation".Extent start,
+    in AnalysisPlace use,
+    ref bool hasDiagnostic,
+    in bool checksRoot,
+) {
+    import snakebite.frontends.rules.attributes: isAttributeKnown;
+    import snakebite.frontends.rules.checks: checkDeclaration, checkMixin, isRead;
+    import snakebite.frontends.rules.names: isActive;
+    import std.algorithm.comparison: min;
+
+    const module_ = scope_.module_;
     const hasUse = module_ == use.module_;
-    const end = hasUse ? use.position : AnalysisProgress.endOfModule;
-    // `auto`: each range advances through the declarations of one kind.
-    auto declarations = scope_.declarationIndices;
-    auto conditions = scope_.conditionIndices;
-    auto imports = scope_.importIndices;
+    const end = AnalysisProgress.endOfModule;
+    const extent = scope_.end;
+    // `auto`: each range advances through the source.
+    auto declarations = start.declarationsTo(extent);
+    auto conditions = start.conditionsTo(extent);
+    auto imports = start.importsTo(extent);
+    auto attributes = start.attributesTo(extent);
+    auto mixins = checksRoot
+        ? mixinsIn(scope_, scope_.topLevelNodes(start, extent))
+        : MixinEvent[].init;
     while (true) {
+        if (!attributes.empty && scope_.attribute(attributes.front).node.isNone) {
+            attributes.popFront;
+            continue;
+        }
         const nextDeclaration = declarations.empty
             ? end
-            : scope_.source.placeInFile(scope_.declaration(declarations.front).start);
+            : scope_.declaration(declarations.front).start;
         const nextCondition = conditions.empty
             ? end
             : scope_.condition(conditions.front).start;
         const nextImport = imports.empty
             ? end
-            : scope_.source.placeInFile(scope_.import_(imports.front).start);
-        const next = min(end, nextDeclaration, nextCondition, nextImport);
-        const atInsertion = next != progress._places[module_]._position;
-        progress._places[module_]._position = next;
-        if (next == end)
+            : scope_.import_(imports.front).start;
+        const nextAttribute = attributes.empty
+            ? end
+            : scope_.positionOf(scope_.attribute(attributes.front).node);
+        const nextMixin = mixins.length == 0
+            ? end
+            : scope_.positionOf(mixins[0]._node);
+        const next =
+            min(nextDeclaration, nextCondition, nextImport, nextAttribute, nextMixin);
+        if (next == end) {
+            if (hasUse)
+                progress._places[module_]._position = use.position;
             return hasUse ? Advance.atUse : Advance.complete;
-        elaboration.analysisPlace = AnalysisPlace(module_, next, &progress);
+        }
+        const position = scope_.source.placeInFile(next);
+        if (hasUse && position >= use.position) {
+            progress._places[module_]._position = use.position;
+            return Advance.atUse;
+        }
+        const previous = progress._places[module_]._position;
+        const atInsertion = position != scope_.source.placeInFile(previous);
+        progress._places[module_]._position = next;
+        elaboration.analysisPlace = AnalysisPlace(module_, position, &progress);
         if (next == nextCondition) {
             const index = conditions.front;
             conditions.popFront;
             const item = scope_.condition(index);
-            if (item.isElse)
+            if (item.isElse || !isActive(elaboration, scope_, item.outer))
                 continue;
-            const taken =
-                isActive(elaboration, scope_, index, ConditionRead.declaration);
-            const hasElse = !conditions.empty
+            const other = !conditions.empty
                 && scope_.condition(conditions.front).isElse
-                && scope_.condition(conditions.front).start == item.start;
-            const other = hasElse ? conditions.front : ConditionIndex.init;
-            if (hasElse
-                    && scope_.condition(index).state != Condition.State.unknown)
-                elaboration.setState(
-                    module_,
-                    other,
-                    taken ? Condition.State.left : Condition.State.taken,
-                );
-            const inserted = taken ? index : other;
-            if (!inserted.isNone && addsMember(scope_, inserted))
-                progress.clearSearch(module_);
+                && scope_.condition(conditions.front).start == item.start
+                ? conditions.front
+                : ConditionIndex.init;
+            if (!advanceCondition(elaboration, scope_, index, other, checksRoot))
+                return Advance.invalid;
+        } else if (next == nextAttribute) {
+            const attribute = scope_.attribute(attributes.front);
+            attributes.popFront;
+            if (!isRead(elaboration, scope_, attribute))
+                continue;
+            if (!checksRoot)
+                return Advance.uncertain;
+            if (!isAttributeKnown(elaboration, scope_, attribute.node))
+                return Advance.invalid;
+        } else if (next == nextMixin) {
+            const mixin_ = mixins[0];
+            mixins = mixins[1 .. $];
+            if (!isActive(elaboration, scope_, mixin_._guard))
+                continue;
+            const added = checkMixin(elaboration, scope_, mixin_._node);
+            if (added.isNull)
+                return Advance.invalid;
+            if (added.get == scope_.end)
+                continue;
+            progress.clearSearch(module_);
+            const result = advanceDeclarations(
+                elaboration,
+                progress,
+                scope_,
+                added.get,
+                use,
+                hasDiagnostic,
+                checksRoot,
+            );
+            if (result != Advance.complete)
+                return result;
         } else if (next == nextImport) {
             const index = imports.front;
             imports.popFront;
@@ -508,29 +620,17 @@ private Advance advanceModule(Lookup)(
                 continue;
             if (atInsertion && scope_.source.isMixed(item.start))
                 progress.clearSearch(module_);
-            const imported = elaboration.moduleAt(
-                elaboration.pathOf(module_, index),
+            const result = advanceImport(
+                elaboration,
+                progress,
+                scope_,
+                index,
+                use,
+                hasDiagnostic,
+                checksRoot,
             );
-            if (imported.isNone)
-                return stopAdvancing;
-            const advanced =
-                advanceModule(elaboration, progress, imported, use, hasDiagnostic);
-            final switch (advanced) with (Advance) {
-                case complete:
-                    if (item.isSelective) {
-                        const reported = analyseSelectiveImport(
-                            elaboration, scope_, index, imported,
-                        );
-                        hasDiagnostic = hasDiagnostic || reported;
-                    }
-                    break;
-                case atUse:
-                    return atUse;
-                case uncertain:
-                    if (item.isSelective)
-                        analyseSelectiveImport(elaboration, scope_, index, ModuleIndex.init);
-                    return stopAdvancing;
-            }
+            if (result != Advance.complete)
+                return result;
         } else {
             const index = declarations.front;
             declarations.popFront;
@@ -540,9 +640,111 @@ private Advance advanceModule(Lookup)(
                 continue;
             if (atInsertion && scope_.source.isMixed(item.start))
                 progress.clearSearch(module_);
-            if (!advanceDeclaration(elaboration, scope_, index))
-                return stopAdvancing;
+            if (checksRoot) {
+                if (!checkDeclaration(elaboration, scope_, item))
+                    return Advance.invalid;
+            } else if (!advanceDeclaration(elaboration, scope_, index))
+                return Advance.uncertain;
         }
+    }
+}
+
+
+private struct MixinEvent {
+    private NodeIndex _node;
+    private ConditionIndex _guard;
+}
+
+
+// A mixin in a branch is read only after the condition selects the branch.
+private MixinEvent[] mixinsIn(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    imported!"snakebite.frontends.syntax.representation".Children nodes,
+    in imported!"snakebite.frontends.syntax.numbers".ConditionIndex guard
+        = ConditionIndex.init,
+) @safe {
+    import snakebite.frontends.syntax.representation: Node, StaticIfParts;
+
+    MixinEvent[] result;
+    foreach (node; nodes) {
+        const kind = scope_.node(node).kind;
+        if (kind == Node.Kind.staticIf) {
+            const parts = scope_.parts!StaticIfParts(node);
+            const first = scope_.conditionAt(node);
+            const second = ConditionIndex(first.value + 1);
+            result ~= mixinsIn(scope_, scope_.children(parts.body_), first);
+            if (!scope_.isAbsent(parts.else_))
+                result ~= mixinsIn(scope_, scope_.children(parts.else_), second);
+        } else if (scope_.node(node).addsNames)
+            result ~= MixinEvent(node, guard);
+    }
+    return result;
+}
+
+
+private bool advanceCondition(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".ConditionIndex first,
+    in imported!"snakebite.frontends.syntax.numbers".ConditionIndex other,
+    in bool checksRoot,
+) {
+    import snakebite.frontends.rules.checks: checkBranch;
+    import snakebite.frontends.rules.names: ConditionRead, isActive;
+    import snakebite.frontends.syntax.representation: Condition;
+
+    const taken = isActive(elaboration, scope_, first, ConditionRead.declaration);
+    if (!other.isNone)
+        elaboration.setState(
+            scope_.module_,
+            other,
+            taken ? Condition.State.left : Condition.State.taken,
+        );
+    const inserted = taken ? first : other;
+    // `auto`: adding a member invalidates the module's last search.
+    auto progress = elaboration.analysisPlace.progress;
+    if (!inserted.isNone && addsMember(scope_, inserted))
+        progress.clearSearch(scope_.module_);
+    return !checksRoot || checkBranch(elaboration, scope_, first, inserted);
+}
+
+
+private Advance advanceImport(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref AnalysisProgress progress,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".ImportIndex index,
+    in AnalysisPlace use,
+    ref bool hasDiagnostic,
+    in bool checksRoot,
+) {
+    import snakebite.frontends.rules.names: analyseSelectiveImport;
+
+    const imported = elaboration.moduleAt(elaboration.pathOf(scope_.module_, index));
+    if (imported.isNone)
+        return checksRoot ? Advance.invalid : Advance.uncertain;
+    const result = advanceModule(elaboration, progress, imported, use, hasDiagnostic);
+    const isSelective = scope_.import_(index).isSelective;
+    final switch (result) with (Advance) {
+        case uncertain:
+            if (!checksRoot) {
+                if (isSelective)
+                    analyseSelectiveImport(elaboration, scope_, index, ModuleIndex.init);
+                return result;
+            }
+            // The import returned from the module. Its own declarations have
+            // been reached, even when we cannot follow all of its effects.
+            progress._places[imported]._position = AnalysisProgress.endOfModule;
+            goto case complete;
+        case complete:
+            if (isSelective) {
+                const reported =
+                    analyseSelectiveImport(elaboration, scope_, index, imported);
+                hasDiagnostic = hasDiagnostic || reported;
+            }
+            return Advance.complete;
+        case atUse, invalid:
+            return result;
     }
 }
 
@@ -551,7 +753,7 @@ private Advance advanceModule(Lookup)(
 // declarations when DMD reaches that condition.
 private bool addsMember(
     in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
-    in ConditionIndex index,
+    in imported!"snakebite.frontends.syntax.numbers".ConditionIndex index,
 ) @safe {
     return scope_.declarationIndices.any!(declaration =>
             !scope_.declaration(declaration).isLocal
@@ -584,7 +786,7 @@ private bool advanceDeclaration(Lookup)(
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.alias_ && !elaboration.isRoot(scope_.module_))
         return true;
-    if (!canDemandModule(elaboration, scope_, index))
+    if (!canDemandModule(scope_, node))
         return true;
     if (kind != Node.Kind.enumConstant && kind != Node.Kind.staticVariable)
         return false;
@@ -604,71 +806,98 @@ private bool advanceDeclaration(Lookup)(
 
 
 // Whether the first pass can need another declaration.
-private bool canDemandModule(Lookup)(
-    ref Elaboration!Lookup elaboration,
+private bool canDemandModule(
     in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
-    in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
-) {
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) @safe {
+    import snakebite.failure.report: internalFailure;
     import snakebite.frontends.syntax.representation:
-        AggregateParts, EnumConstantParts, Node, ParameterParts,
-        StaticVariableParts, Template,
-        TemplateParameterParts;
-    import snakebite.frontends.rules.declarations: templateOf;
+        AggregateParts, EnumConstantParts, Node, StaticVariableParts;
+    import std.conv: text;
 
-    if (!scope_.declaration(index).group.isNone)
-        return true;
-    elaboration.demandDeclaration(scope_.module_, index);
-    const node = scope_.declaration(index).node;
-    if (!scope_.attributesOf(node).isNone)
-        return true;
     const kind = scope_.node(node).kind;
-    if (kind == Node.Kind.template_) {
-        const index_ = templateOf(scope_, node);
-        const header = scope_.template_(index_);
-        if (header.form == Template.Form.function_) {
+    final switch (kind) with (Node.Kind) {
+        case template_:
+            return headerCanDemandModule(scope_, node);
+        case aggregate: {
+            const parts = scope_.parts!AggregateParts(node);
+            return scope_.node(parts.keyword).kind == Node.Kind.bases
+                || (!scope_.isAbsent(parts.members)
+                    && !scope_.children(parts.members).empty);
+        }
+        case staticVariable: {
+            const parts = scope_.parts!StaticVariableParts(node);
+            return scope_.node(parts.type).kind != Node.Kind.basicType
+                || !scope_.isAbsent(parts.initializer);
+        }
+        case enumConstant: {
+            const parts = scope_.parts!EnumConstantParts(node);
+            if (scope_.isAbsent(parts.value))
+                return true;
+            const value = scope_.node(parts.value).kind;
+            const hasLiteral = value == Node.Kind.boolean || value == Node.Kind.integer
+                || value == Node.Kind.floating_ || value == Node.Kind.string_
+                || value == Node.Kind.null_;
+            return !hasLiteral || !scope_.isAbsent(parts.type);
+        }
+        case alias_, enumType, templateMixin, missing:
+            return true;
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, variableRecord, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
+                caseRange, default_, gotoCase, label, foreach_, return_, throw_,
+                comma, assign, with_, conditional, andAnd, orOr, binary, unary,
+                not, prefixStep, postfixStep, cast_, call, addressOf, dereference,
+                moduleScope, dot, instance, index, slice, arrayLiteral, qualified,
+                pointer, functionType, parameterType, namedArgument, typeof_,
+                vector, is_, traits, enumMember, bases, super_, new_, typeid_,
+                successor, field, templateParameter, aliasAssign, staticIf,
+                staticForeach, staticAssert, assert_, attribute, fullImport,
+                message, lateName, mixedPart, expansion, fileName, lineNumber,
+                scopeGuard, tryFinally:
+            internalFailure(text(kind, " is not a declaration of a module"));
+    }
+}
+
+
+// A template can need a name while reading its header, before instantiation.
+private bool headerCanDemandModule(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) @safe {
+    import snakebite.frontends.rules.declarations: templateOf;
+    import snakebite.frontends.syntax.representation:
+        ParameterParts, Template, TemplateParameterParts;
+
+    const index = templateOf(scope_, node);
+    const header = scope_.template_(index);
+    final switch (header.form) with (Template.Form) {
+        case function_:
             if (!isBuiltInType(scope_, header.type))
                 return true;
-            return scope_.calledWith(index_).any!((parameter) {
+            return scope_.calledWith(index).any!((parameter) {
                 const parts = scope_.parts!ParameterParts(parameter);
                 return !isBuiltInType(scope_, parts.type)
                     || !scope_.isAbsent(parts.default_)
                     || !scope_.attributesOf(parameter).isNone;
             });
-        }
-        if (header.form != Template.Form.constant
-                || !scope_.isAbsent(header.type)
-                || !scope_.isAbsent(header.constraint))
-            return true;
-        foreach (parameter; scope_.parametersOf(index_)) {
-            const parts = scope_.parts!TemplateParameterParts(parameter);
-            if (!scope_.isAbsent(parts.type)
-                    || !scope_.isAbsent(parts.specialisation)
-                    || !scope_.isAbsent(parts.default_))
+        case constant:
+            if (!scope_.isAbsent(header.type) || !scope_.isAbsent(header.constraint))
                 return true;
-        }
-        return false;
+            return scope_.parametersOf(index).any!((parameter) {
+                const parts = scope_.parts!TemplateParameterParts(parameter);
+                return !scope_.isAbsent(parts.type)
+                    || !scope_.isAbsent(parts.specialisation)
+                    || !scope_.isAbsent(parts.default_);
+            });
+        case block, functionTemplate, literal, alias_, struct_, union_, class_,
+                interface_, mixinTemplate, mixedStatements, mixedDeclarations,
+                members, classMembers:
+            return true;
     }
-    if (kind == Node.Kind.aggregate) {
-        const parts = scope_.parts!AggregateParts(node);
-        return scope_.node(parts.keyword).kind == Node.Kind.bases
-            || (!scope_.isAbsent(parts.members)
-                && !scope_.children(parts.members).empty);
-    }
-    if (kind == Node.Kind.staticVariable) {
-        const parts = scope_.parts!StaticVariableParts(node);
-        return scope_.node(parts.type).kind != Node.Kind.basicType
-            || !scope_.isAbsent(parts.initializer);
-    }
-    if (kind != Node.Kind.enumConstant)
-        return true;
-    const parts = scope_.parts!EnumConstantParts(node);
-    if (scope_.isAbsent(parts.value))
-        return true;
-    const value = scope_.node(parts.value).kind;
-    const hasLiteral = value == Node.Kind.boolean || value == Node.Kind.integer
-        || value == Node.Kind.floating_ || value == Node.Kind.string_
-        || value == Node.Kind.null_;
-    return !hasLiteral || !scope_.isAbsent(parts.type);
 }
 
 

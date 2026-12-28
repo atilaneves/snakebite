@@ -23,7 +23,7 @@ package Meaning aliasedMeaning(Lookup)(
     in NodeIndex written,
     DeclarationSite* target = null,
 ) {
-    import snakebite.frontends.rules.compiletime: isName;
+    import snakebite.frontends.rules.compiletime: isName, meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.traits: isRefusedName;
@@ -43,7 +43,7 @@ package Meaning aliasedMeaning(Lookup)(
         if (inner.isValid && !inner.isType && !inner.isSequence)
             return inner;
     }
-    const meaning = aliasedNameAt(elaboration, scope_, node, target);
+    const meaning = meaningOf(elaboration, scope_, node, target);
     if (meaning.isRuntime)
         scope_.notImplemented(node, "an alias of this value");
     if (isRefusedName(elaboration, scope_, meaning, node))
@@ -62,38 +62,6 @@ package Meaning aliasedMeaning(Lookup)(
         || kind == Node.Kind.instance
         || kind == Node.Kind.functionLiteral;
     return hasName ? meaning : Meaning.invalid;
-}
-
-
-private Meaning aliasedNameAt(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    DeclarationSite* target,
-) {
-    import snakebite.frontends.rules.compiletime: meaningOf;
-    import snakebite.frontends.rules.modulenames: propertyOfModule;
-    import snakebite.frontends.rules.names: globalMeaning, moduleMeaningAt, NameRead;
-
-    if (target is null || !scope_.instance.isNone)
-        return meaningOf(elaboration, scope_, node);
-    const item = scope_.node(node);
-    if (item.kind == Node.Kind.name)
-        return moduleMeaningAt(
-            elaboration,
-            scope_,
-            item.name,
-            scope_.positionOf(node),
-            NameRead.lookup,
-            target,
-        );
-    if (item.kind == Node.Kind.moduleScope) {
-        const property = propertyOfModule(elaboration, scope_, node);
-        return property == Meaning.unset
-            ? globalMeaning(elaboration, scope_, scope_.firstChild(node), target)
-            : property;
-    }
-    return meaningOf(elaboration, scope_, node);
 }
 
 

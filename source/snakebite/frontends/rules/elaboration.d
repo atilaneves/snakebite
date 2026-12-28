@@ -1136,9 +1136,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package bool readsInOrder(in ModuleIndex module_) const
         @safe @nogc nothrow pure
     {
-        // The declarations of a module are around all that they ask for.
-        return _openBlocks.length != 0 && _numBlocksOutside == 0
-            && _openBlocks.items[0].isOf(module_);
+        import std.algorithm.searching: any;
+
+        return _openBlocks.length > _numBlocksOutside
+            && _openBlocks.items[_numBlocksOutside .. $]
+                .any!(block => block.isOf(module_));
     }
 
     // Whether the innermost open block is that of `instance`.
@@ -1280,17 +1282,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _lookup.syntaxOf(module_).endWaiting(part);
     }
 
-    // The condition of the `static if` whose first branch has the condition
-    // `first` is `truth`.
-    package void decide(
-        in ModuleIndex module_,
-        in ConditionIndex first,
-        in bool truth,
-    ) {
-        _lookup.syntaxOf(module_).setTruth(first, truth);
-    }
-
-    // As `decide`, for one branch in a module that was skimmed.
+    // What the first pass knows of one branch of a conditional declaration.
     package void setState(
         in ModuleIndex module_,
         in ConditionIndex condition,

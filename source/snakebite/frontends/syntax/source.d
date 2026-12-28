@@ -66,7 +66,7 @@ package(snakebite) struct Source {
     }
 
     // The byte of the mixin whose text has the byte at `position`.
-    package uint placeOfMixed(in uint position) const
+    package(snakebite.frontends) uint placeOfMixed(in uint position) const
         @safe @nogc nothrow pure
     {
         return mixedAt(position)._place;

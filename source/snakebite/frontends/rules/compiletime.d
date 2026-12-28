@@ -28,6 +28,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
 ) {
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.basicType)
@@ -40,7 +41,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         if (known.isValid)
             return known;
     }
-    return anyMeaningOf(elaboration, scope_, node);
+    return anyMeaningOf(elaboration, scope_, node, target);
 }
 
 
@@ -49,6 +50,7 @@ private Meaning anyMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
@@ -81,11 +83,11 @@ private Meaning anyMeaningOf(Lookup)(
         case lateName:
             return lateMeaning(elaboration, scope_, node);
         case name:
-            return outerMeaning(elaboration, scope_, item.name, node);
+            return outerMeaning(elaboration, scope_, item.name, node, target);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
             return property == Meaning.unset
-                ? globalMeaning(elaboration, scope_, scope_.firstChild(node))
+                ? globalMeaning(elaboration, scope_, scope_.firstChild(node), target)
                 : property;
         }
         case instance:

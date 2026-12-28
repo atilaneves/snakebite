@@ -5,6 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.declarations: MemberDeclaration;
 import snakebite.frontends.rules.layouts: Layout;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.properties: namesOfNoMember;
@@ -106,6 +107,8 @@ package struct Aggregate {
     package InstanceIndex members;
     // What the rules know of the declarations that are no fields.
     package State declaredState;
+    // The declarations that the first pass has added to the member scope.
+    package MemberDeclaration[MemberSlot] memberDeclarations;
     // The number of its declarations that the rules are reading: see
     // `completeness`.
     package int numDeclaring;
@@ -1010,6 +1013,8 @@ package Meaning ownMemberOf(Lookup)(
     const meaning = known == Meaning.unset
         ? demandMember(elaboration, own, slot)
         : known;
+    if (meaning.isField && !isFieldAdded(elaboration, own, meaning.field))
+        return Meaning.unset;
     if (meaning == Meaning.inProgress)
         scope_.notImplemented(
             node,
@@ -1020,6 +1025,22 @@ package Meaning ownMemberOf(Lookup)(
     if (isOfOther && isHidden(elaboration, own, slot))
         scope_.notImplemented(node, "a private member of another module");
     return meaning;
+}
+
+
+// A field already has its type, but a static if adds the field's name only
+// after it selects a branch. This also applies to a qualified use of the name.
+package bool isFieldAdded(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.rules.meanings".FieldIndex index,
+) @safe {
+    const field = elaboration.field(index);
+    if (field.owner != elaboration.instance(scope_.instance).result.type)
+        return true;
+    const aggregate = &elaboration.aggregateOf(field.owner);
+    return aggregate.declaredState != Aggregate.State.inProgress
+        || (scope_.node(field.node).memberSlot in aggregate.memberDeclarations) !is null;
 }
 
 
@@ -1251,7 +1272,7 @@ package Aggregate.State readDeclarations(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.rules.completeness: startDeclaration;
-    import snakebite.frontends.rules.declarations: declare;
+    import snakebite.frontends.rules.declarations: declare, readDeferredConstants;
 
     if (elaboration.aggregateOf(type).members.isNone)
         return Aggregate.State.known;
@@ -1260,15 +1281,18 @@ package Aggregate.State readDeclarations(Lookup)(
     const atDeclaration = elaboration.analyseAt(type);
     elaboration.aggregateOf(type).declaredState = Aggregate.State.inProgress;
     const members = elaboration.aggregateOf(type).members;
-    scope declaration = startDeclaration(elaboration, members);
     const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const scope_ = elaboration.scopeOfMembers(type);
-    const open = elaboration.openBlock(scope_);
-    const isValid =
-        declare(elaboration, scope_, bodyOfMembers(elaboration, type));
-    return elaboration.aggregateOf(type).declaredState = isValid
-        ? Aggregate.State.known
-        : Aggregate.State.invalid;
+    {
+        scope declaration = startDeclaration(elaboration, members);
+        const open = elaboration.openBlock(scope_);
+        if (!declare(elaboration, scope_, bodyOfMembers(elaboration, type)))
+            return elaboration.aggregateOf(type).declaredState = Aggregate.State.invalid;
+    }
+    elaboration.aggregateOf(type).declaredState = Aggregate.State.known;
+    if (!readDeferredConstants(elaboration, scope_, type))
+        elaboration.aggregateOf(type).declaredState = Aggregate.State.invalid;
+    return elaboration.aggregateOf(type).declaredState;
 }
 
 

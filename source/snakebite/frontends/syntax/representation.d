@@ -2346,6 +2346,7 @@ package(snakebite.frontends) struct Extent {
     private DeclarationIndex _declaration = DeclarationIndex(0);
     private ImportIndex _import = ImportIndex(0);
     private AttributeIndex _attribute = AttributeIndex(0);
+    private ConditionIndex _condition = ConditionIndex(0);
 
     // The first node after the place.
     package NodeIndex node() const {
@@ -2370,6 +2371,10 @@ package(snakebite.frontends) struct Extent {
 
     package(snakebite.frontends) auto attributesTo(in Extent end) const {
         return indices(_attribute, end._attribute);
+    }
+
+    package(snakebite.frontends) auto conditionsTo(in Extent end) const {
+        return indices(_condition, end._condition);
     }
 
     private static auto indices(Index)(in Index first, in Index end) {
@@ -2731,20 +2736,16 @@ package(snakebite.frontends) struct Representation {
         return ConditionIndex(cast(uint) before.length);
     }
 
-    // The rules know the condition of the `static if` whose first branch has
-    // the condition `index`.
-    package(snakebite.frontends) void setTruth(
-        in ConditionIndex index,
-        in bool truth,
-    ) @safe @nogc nothrow pure {
-        with (Condition.State) {
-            _conditions[index].state = truth ? taken : left;
-            const other = ConditionIndex(index.value + 1);
-            _conditions[other].state = truth ? left : taken;
-        }
+    // The statement that contains this condition of a parsed module.
+    package(snakebite.frontends) NodeIndex conditional(in ConditionIndex index) const
+        @safe @nogc nothrow pure
+    {
+        const condition = _conditions[index].node;
+        enum parentDistance = 1;
+        return NodeIndex(condition.value - parentDistance);
     }
 
-    // As `setTruth`, for one branch of a module that was skimmed.
+    // Records what the first pass knows of a branch.
     package(snakebite.frontends) void setState(
         in ConditionIndex index,
         in Condition.State state,
@@ -3495,6 +3496,7 @@ package(snakebite.frontends) struct Representation {
             _declarations.next,
             _imports.next,
             _userAttributes.next,
+            _conditions.next,
         );
     }
 

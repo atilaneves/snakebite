@@ -10,12 +10,13 @@ import snakebite.frontends.rules.deduction: Parameters;
 import snakebite.frontends.rules.elaboration:
     Elaboration, orderOfAnalysis, Reads, Scope;
 import snakebite.frontends.rules.meanings: Meaning, Symbol;
-import snakebite.frontends.rules.typetable: TypeTable;
+import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers:
     DeclarationIndex, MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     AliasParts, EnumConstantParts, Node, ParameterUse, StaticForeachParts,
     StaticIfParts, TemplateParameterParts, TemplateParts;
+import std.typecons: Nullable;
 
 
 // What the declaration `index` of the module of `scope_` declares.
@@ -155,9 +156,8 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: checkedType, convertedMeaningAt;
-    import snakebite.frontends.rules.compiletime: typeAt, valueMeaningOf;
-    import snakebite.frontends.rules.enums: firstOfType;
+    import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.variables: checkNamedIsTyped;
 
@@ -193,17 +193,39 @@ package Meaning constantMeaning(Lookup)(
         // Only a parameter or a variable of a function can be `inout`.
         return elaboration.hasInout(type) ? Meaning.invalid : value;
     }
-    const type = typeAt(elaboration, scope_, typeNode);
-    if (type.isNull || elaboration.hasInout(type.get))
-        return Meaning.invalid;
-    if (scope_.isAbsent(valueNode))
-        return firstOfType(elaboration, type.get);
-    // dmd reads the value of a constant of an aggregate after its declarations,
-    // or when something asks for it.
-    const isOfAggregate = !scope_.instance.isNone
-        && elaboration.templateOf(scope_.instance).hasMembers;
-    const later = elaboration.readLater(/*isLater*/ isOfAggregate);
-    return convertedMeaningAt(elaboration, scope_, valueNode, type.get);
+    const type = constantType(elaboration, scope_, typeNode);
+    return type.isNull
+        ? Meaning.invalid
+        : typedConstant(elaboration, scope_, valueNode, type.get);
+}
+
+
+private imported!"std.typecons".Nullable!(
+    imported!"snakebite.frontends.rules.typetable".Type,
+) constantType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: typeAt;
+
+    const type = typeAt(elaboration, scope_, node);
+    return type.isNull || elaboration.hasInout(type.get) ? typeof(return).init : type;
+}
+
+
+private imported!"snakebite.frontends.rules.meanings".Meaning typedConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex value,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+) {
+    import snakebite.frontends.rules.checking: convertedMeaningAt;
+    import snakebite.frontends.rules.enums: firstOfType;
+
+    return scope_.isAbsent(value)
+        ? firstOfType(elaboration, type)
+        : convertedMeaningAt(elaboration, scope_, value, type);
 }
 
 
@@ -258,6 +280,7 @@ private bool declare(Lookup)(
     // Each instance with a block and each `static if` comes here.
     pragma(inline, true);
 
+    addAggregateMembers(elaboration, scope_, body_, isConditional);
     // The declarations before an import see its names too.
     foreach (node; scope_.children(body_))
         if (scope_.node(node).kind == Node.Kind.fullImport)
@@ -268,6 +291,39 @@ private bool declare(Lookup)(
             return false;
     }
     return true;
+}
+
+
+// All members of the body enter scope before D checks any of them. For a
+// conditional branch this happens only when D selects that branch.
+private void addAggregateMembers(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex body_,
+    in IsConditional isConditional,
+) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+
+    const aggregate = aggregateOfMembers(elaboration, scope_.instance);
+    if (aggregate.isNull)
+        return;
+    // `auto`: these declarations go into the aggregate's member slots.
+    auto members = &elaboration.aggregateOf(aggregate.get).memberDeclarations;
+    foreach (node; scope_.children(body_)) {
+        const item = scope_.node(node);
+        if (!declaresMember(item))
+            continue;
+        const slot = item.memberSlot;
+        if (!slot.isNone && slot !in *members)
+            (*members)[slot] = MemberDeclaration(node, isConditional);
+    }
+}
+
+
+private bool declaresMember(
+    in imported!"snakebite.frontends.syntax.representation".Node item,
+) @safe @nogc nothrow pure {
+    return item.declaresMember || item.kind == Node.Kind.templateMixin;
 }
 
 
@@ -461,19 +517,23 @@ private bool declareMember(Lookup)(
     if (known.isField)
         return false;
     const isKnown = known != Meaning.unset;
-    // The first one that each instance has.
     const first = isKnown || isConditional
-        ? memberAt(elaboration, scope_, item.memberSlot)
+        ? visibleMemberAt(elaboration, scope_, item.memberSlot)
         : node;
-    const isSecond = isConditional ? isKnown || !first.isNone : first != node;
+    const isSecond = first != node && (!isConditional || isKnown || !first.isNone);
     // The names of a module are not noted, and only a mixin adds to them.
     const canBeUsed = elaboration.hasNotedUses
         || (isConditional && elaboration.hasMixins);
     if (canBeUsed)
         checkUses(elaboration, scope_, node);
     if (!isSecond) {
-        if (isKnown && !known.isValid)
+        if (known != Meaning.unset && !known.isValid)
             scope_.notImplemented(node, errorBefore);
+        if (!isKnown && item.kind == Node.Kind.enumConstant) {
+            const deferred = deferAggregateConstant(elaboration, scope_, node);
+            if (!deferred.isNull)
+                return deferred.get;
+        }
         const isValid = isKnown || declareName(
             elaboration,
             scope_,
@@ -500,6 +560,107 @@ private bool declareMember(Lookup)(
         scope_.notImplemented(node, secondDeclaration);
     return item.kind == Node.Kind.alias_
         && isSameAlias(elaboration, scope_, node, first);
+}
+
+
+// The source of an aggregate member whose name is in scope.
+package struct MemberDeclaration {
+    private NodeIndex _node;
+    private IsConditional _conditional;
+    // An explicitly typed constant can enter scope before D needs its value.
+    private Nullable!Type _deferredType;
+}
+
+
+// Null when this constant needs its value at the declaration.
+private imported!"std.typecons".Nullable!bool deferAggregateConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) {
+    import std.typecons: nullable;
+
+    const slot = scope_.node(node).memberSlot;
+    // `auto`: the checked type belongs to this declaration.
+    auto declaration = aggregateMemberAt(elaboration, scope_, slot);
+    const parts = scope_.parts!EnumConstantParts(node);
+    if (declaration is null || scope_.isAbsent(parts.type))
+        return typeof(return).init;
+    const type = constantType(elaboration, scope_, parts.type);
+    if (type.isNull)
+        return nullable(false);
+    declaration._deferredType = type;
+    return nullable(true);
+}
+
+
+// Checks the initializers that no earlier declaration needed.
+package bool readDeferredConstants(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+) {
+    import std.algorithm.iteration: filter;
+    import std.algorithm.sorting: sort;
+    import std.array: array;
+
+    // `auto`: the declarations are read in source order.
+    auto constants = elaboration.aggregateOf(type).memberDeclarations.values
+        .filter!(member => !member._deferredType.isNull).array;
+    constants.sort!((first, second) => scope_.source.isBefore(
+        scope_.positionOf(first._node), scope_.positionOf(second._node),
+    ));
+    foreach (constant; constants) {
+        const slot = scope_.node(constant._node).memberSlot;
+        const known = elaboration.meaningIn(scope_, slot);
+        if (known == Meaning.unset) {
+            if (!declareConstant(elaboration, scope_, constant).isValid)
+                return false;
+        } else if (!known.isValid)
+            scope_.notImplemented(constant._node, errorBefore);
+    }
+    elaboration.aggregateOf(type).memberDeclarations = null;
+    return true;
+}
+
+
+private imported!"snakebite.frontends.rules.meanings".Meaning declareConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in MemberDeclaration constant,
+) {
+    elaboration.checkStack(scope_, constant._node);
+    const item = scope_.node(constant._node);
+    const parts = scope_.parts!EnumConstantParts(constant._node);
+    elaboration.bind(scope_, item.memberSlot, Meaning.inProgress);
+    const value =
+        typedConstant(elaboration, scope_, parts.value, constant._deferredType.get);
+    elaboration.bind(scope_, item.memberSlot, value);
+    return value;
+}
+
+
+private MemberDeclaration* aggregateMemberAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".MemberSlot slot,
+) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers;
+
+    const aggregate = aggregateOfMembers(elaboration, scope_.instance);
+    return aggregate.isNull
+        ? null
+        : slot in elaboration.aggregateOf(aggregate.get).memberDeclarations;
+}
+
+
+private imported!"snakebite.frontends.syntax.numbers".NodeIndex visibleMemberAt(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".MemberSlot slot,
+) {
+    const member = aggregateMemberAt(elaboration, scope_, slot);
+    return member is null ? memberAt(elaboration, scope_, slot) : member._node;
 }
 
 
@@ -740,11 +901,15 @@ package Meaning demandMember(Lookup)(
         Aggregate, aggregateOfMembers, demandFields, readDeclarations,
         readFields;
 
-    const node = memberAt(elaboration, scope_, slot);
+    const member = aggregateMemberAt(elaboration, scope_, slot);
+    if (member !is null && !member._deferredType.isNull)
+        return declareConstant(elaboration, scope_, *member);
+    const node = member is null ? memberAt(elaboration, scope_, slot) : member._node;
     if (!node.isNone) {
         if (scope_.node(node).kind == Node.Kind.templateMixin)
             scope_.notImplemented(node, orderOfAnalysis);
-        return declareName(elaboration, scope_, node);
+        const isConditional = member is null ? IsConditional.no : member._conditional;
+        return declareName(elaboration, scope_, node, isConditional);
     }
     const aggregate = aggregateOfMembers(elaboration, scope_.instance);
     // It can be in a `static if`.
@@ -797,9 +962,7 @@ package NodeIndex memberAt(Lookup)(
         return NodeIndex.init;
     foreach (node; scope_.children(body_)) {
         const item = scope_.node(node);
-        const isOwn = (item.declaresMember
-            || item.kind == Node.Kind.templateMixin)
-            && item.memberSlot == slot;
+        const isOwn = declaresMember(item) && item.memberSlot == slot;
         if (isOwn)
             return node;
     }
