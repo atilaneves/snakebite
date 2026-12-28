@@ -10252,6 +10252,23 @@ unittest {
 APPEND = "int[] a = [1]; a ~= 2; assert(a.length == 2);"
 
 EDIT_PAIRS = {
+    "body_after_a_block_precondition": EditPair(
+        """import core.stdc.stdio: printf;
+int f(int x) in { assert(x >= 0); } do { return x + 1; }
+void main() { printf("%d\\n", f(2)); }
+""",
+        "return x + 1;",
+        "return x + 2;",
+        is_hit=True,
+    ),
+    "edit_in_an_unused_precondition": EditPair(
+        """int f(int x) in { assert(x >= 0); } do { return x; }
+void main() {}
+""",
+        "assert(x >= 0);",
+        "assert(x >= missing);",
+        error="undefined identifier `missing`",
+    ),
     "attribute_before_a_field_in_a_static_if": EditPair(
         """unittest {
     struct S {
@@ -11204,6 +11221,92 @@ def test_index_and_slice_member_calls(tmp_path: Path, runner: str) -> None:
     )
 
     assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_constructor_preconditions_run_before_construction(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Record {
+            int member = 4;
+            this(int value)
+            in {
+                start: assert(member == 4);
+            }
+            in {
+                assert(value > 0);
+            } body {
+                start: member = value;
+            }
+        }
+
+        class Base {
+            int member = 4;
+            this() { member = 5; }
+        }
+
+        class Derived : Base {
+            this(int value)
+            in {
+                assert(member == 4);
+                assert(value > 0);
+            } do {
+                assert(member == 5);
+                member = value;
+            }
+        }
+
+        void main() {
+            auto record = Record(2);
+            auto derived = new Derived(3);
+            assert(record.member == 2);
+            assert(derived.member == 3);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_failed_block_precondition_stops_function_body(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+
+        void call(int value)
+        in {
+            assert(value > 0, "precondition failed");
+        } do {
+            puts("function body ran");
+        }
+
+        void main() { call(0); }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode != 0, output(result)
+    assert "precondition failed" in output(result)
+    assert "function body ran" not in result.stdout
 
 
 def write(path: Path, text: str = "") -> None:

@@ -303,7 +303,7 @@ package struct Reading(Lookup, Writer) {
     package FunctionIndex function_;
     // Whether this reads the body of a function literal.
     package bool isInLiteral;
-    // The body of that function, or none.
+    // The body of that function once its preconditions are read, or none.
     package NodeIndex body_;
     // Whether this reads the body of a constructor.
     package bool isOfConstructor;
@@ -675,8 +675,8 @@ package struct Reading(Lookup, Writer) {
         visible.isLastOutside = true;
     }
 
-    // Takes back what the function has of loops and labels.
-    package void endFunction() {
+    // A body and its preconditions have separate loops and labels.
+    package void endControlFlow() {
         _elaboration.targets.truncate(firstTarget);
         _elaboration.labels.truncate(firstLabel);
         _elaboration.gotos.truncate(firstGoto);
@@ -695,6 +695,10 @@ package struct Reading(Lookup, Writer) {
     // not an expression that the program needs to compile.
     package bool isOfBody() const @safe @nogc nothrow pure {
         return isInLiteral || !function_.isNone;
+    }
+
+    package bool isOfPrecondition() const @safe @nogc nothrow pure {
+        return !function_.isNone && body_.isNone;
     }
 
     // Whether the source says that the function is `@safe`.

@@ -675,6 +675,20 @@ package(snakebite.frontends) struct Node {
         return Node(kind, operator, /*operand*/ 0);
     }
 
+    // A compound whose first child is the precondition and whose second
+    // child is the function body.
+    package static Node ofBodyWithPreconditions() @safe @nogc nothrow pure {
+        return Node(Kind.compound, preconditionsBit, /*operand*/ 0);
+    }
+
+    package(snakebite.frontends) bool hasPreconditions() const
+        @safe @nogc nothrow pure
+    {
+        return kind == Kind.compound && (_small & preconditionsBit) != 0;
+    }
+
+    private enum preconditionsBit = 1;
+
     // Every walk over the nodes asks this for each node: see `answers`.
     pragma(inline, true)
     package(snakebite.frontends) bool isParent() const
@@ -2290,7 +2304,8 @@ package(snakebite.frontends) struct Import {
 // The body of a function or the block of a template. The parser reads one when
 // something demands it.
 package(snakebite.frontends) struct Block {
-    // The byte after its `{`, or the first byte of a function literal.
+    // The byte after its `{`, the first `in` of its preconditions, or the
+    // first byte of a function literal.
     package(snakebite.frontends) uint textStart;
     // None until the block is parsed.
     package(snakebite.frontends) NodeIndex firstNode;
