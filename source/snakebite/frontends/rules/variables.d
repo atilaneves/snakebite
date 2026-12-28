@@ -378,6 +378,12 @@ package Value variableValue(Reading)(
         return storedVariable(reading, index, node);
     // `auto`: it is the value of a variable.
     auto value = valueOfTyped(elaboration.valueOf(initial));
+    if (isText) {
+        // D does not know the elements of an array literal in a variable.
+        if (value.isText && elaboration.canBeLiteral(value.text))
+            return storedVariable(reading, index, node);
+        reading.fixedSlice = FixedSlice(node, Nullable!VariableIndex(index));
+    }
     value.addressable = Addressable.yes;
     return value;
 }

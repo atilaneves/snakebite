@@ -286,6 +286,7 @@ package TypedValue ofElements(Lookup)(
     in ubyte[] image,
 ) {
     import snakebite.frontends.rules.meanings: bitsOf;
+    import snakebite.frontends.rules.strings: isCharacter;
 
     const values = elaboration.valuesOf(type);
     if (elaboration.kindOf(values) == TypeTable.Kind.staticArray)
@@ -294,6 +295,8 @@ package TypedValue ofElements(Lookup)(
     if (image.length == 0)
         return TypedValue(type);
     const text = elaboration.ofText(cast(const(char)[]) image);
+    if (elaboration.nextOf(values).isCharacter)
+        elaboration.addLiteral(text);
     return TypedValue(type, bitsOf(text));
 }
 

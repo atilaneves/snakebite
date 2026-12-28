@@ -554,10 +554,19 @@ private Meaning asArgument(Lookup)(
     import snakebite.frontends.rules.meanings: bitsOf, keptTypeBit;
 
     const typed = elaboration.valueOf(meaning);
+    // D gives an instance another name for a string.
+    const value = valueOfTyped(typed);
+    const isSlice =
+        elaboration.kindOf(typed.type) == TypeTable.Kind.dynamicArray;
+    if (isSlice && value.isText && elaboration.canBeLiteral(value.text))
+        scope_.notImplemented(
+            node,
+            "an array literal of characters as the argument of a template",
+        );
     // A number can have this bit too.
-    if ((typed.bits & keptTypeBit) == 0 || !valueOfTyped(typed).keepsType)
+    if ((typed.bits & keptTypeBit) == 0 || !value.keepsType)
         return meaning;
-    const text = valueOfTyped(typed).text;
+    const text = value.text;
     // The first use of an instance says whether the constant keeps its type.
     if (scope_.node(node).kind != Node.Kind.slice)
         elaboration.addKept(text);
