@@ -519,6 +519,7 @@ private void stopAtKeptName(Lookup)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.compiletime: isName, meaningOf;
+    import snakebite.frontends.rules.knownattributes: KnownAttributes;
     import std.algorithm.iteration: filter;
     import std.algorithm.searching: any;
 
@@ -530,6 +531,10 @@ private void stopAtKeptName(Lookup)(
     );
     if (names.empty || !(elaboration.hasEarlyRequest || startsProgram(scope_)))
         return;
+    // A name that D resolved at the declaration has that same meaning here.
+    scope open = elaboration.startAttribute(
+        KnownAttributes.Key(scope_.module_, scope_.instance, node),
+    );
     bool isVariable(in NodeIndex argument) {
         const meaning = meaningOf(elaboration, scope_, argument);
         return meaning.isVariable || meaning.isField;

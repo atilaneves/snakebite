@@ -9922,26 +9922,39 @@ def test_dependency_calls_a_stored_function_of_the_program(
 
 
 @pytest.mark.parametrize(
-    "members,expected",
+    "members,expected,context",
     [
-        ("@(size.sizeof) int value; static if (true) long size;", 4),
-        ("long size; @(size.sizeof) int value;", 8),
-        ("static if (true) { @(size.sizeof) int value; long size; }", 8),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "main"),
+        ("long size; @(size.sizeof) int value;", 8, "main"),
+        ("static if (true) { @(size.sizeof) int value; long size; }", 8, "main"),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "with_test"),
+        ("@(size.sizeof) int value; static if (true) long size;", 4, "in_test"),
     ],
 )
 def test_attribute_uses_the_name_visible_at_its_declaration(
-    tmp_path: Path, members: str, expected: int,
+    tmp_path: Path, members: str, expected: int, context: str,
 ) -> None:
-    write(tmp_path / "app" / "app.d", f"""
-int size;
-int main() {{
-    struct S {{ {members} }}
-    return __traits(getAttributes, S.value)[0];
-}}
-""")
+    declaration = f"struct S {{ {members} }}"
+    attribute = "__traits(getAttributes, S.value)[0]"
+    if context == "in_test":
+        use = f"unittest {{ {declaration} assert({attribute} == {expected}); }}"
+        program = f"int size;\n{use}\nvoid main() {{}}\n"
+        status = 0
+    else:
+        main = f"int main() {{ {declaration} return {attribute}; }}"
+        program = f"int size;\n{main}\n"
+        if context == "with_test":
+            program += "unittest {}\n"
+        status = expected
+    write(tmp_path / "app" / "app.d", program)
     for frontend in ("dmd", "fused"):
-        result = run_sb(f"--frontend={frontend}", "app", cwd=tmp_path)
-        assert result.returncode == expected, output(result)
+        args = (f"--frontend={frontend}", "app")
+        if context == "with_test":
+            tests = run_sb(*args, cwd=tmp_path)
+            assert tests.returncode == 0, output(tests)
+            args += ("--", "--DRT-testmode=run-main")
+        result = run_sb(*args, cwd=tmp_path)
+        assert result.returncode == status, output(result)
 
 
 def test_conditional_field_does_not_hide_a_template_argument_early(

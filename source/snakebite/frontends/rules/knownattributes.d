@@ -21,6 +21,16 @@ package struct KnownAttributes {
         // None for an attribute that is in no template.
         private InstanceIndex _instance;
         private NodeIndex _node;
+
+        // The node of the attribute when it is in this module and instance.
+        package NodeIndex nodeIn(
+            in ModuleIndex module_,
+            in InstanceIndex instance,
+        ) const @safe @nogc nothrow pure {
+            return _module == module_ && _instance == instance
+                ? _node
+                : NodeIndex.init;
+        }
     }
 
     private static struct Attribute {

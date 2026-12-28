@@ -863,7 +863,9 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     // What the arguments of the attribute `key` mean, as a sequence, or
     // `Meaning.unset` when nothing asked for them.
-    package Meaning knownArguments(in KnownAttributes.Key key) const {
+    package Meaning knownArguments(in KnownAttributes.Key key) const
+        @safe @nogc nothrow pure
+    {
         return _knownAttributes.find(key);
     }
 
@@ -1106,16 +1108,27 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
             && scope_.positionOf(_openBlocks.items[index].reached) <= position;
     }
 
-    // Whether `node` is in the declaration that D and the rules read now.
+    // Whether `node` uses the names visible in its declaration at its place in
+    // the text. D keeps that resolution when it reads an attribute again.
     package bool readsAtDeclaration(in Scope scope_, in NodeIndex node) const
         @safe @nogc nothrow pure
     {
-        if (node.isNone || !isInnermost(scope_.instance)
-                || _openBlocks.length <= _numBlocksOutside)
+        if (node.isNone)
             return false;
-        const reached = _openBlocks.items[$ - 1].reached;
-        return !reached.isNone && reached.value <= node.value
-            && node.value < scope_.after(reached).value;
+        if (isInnermost(scope_.instance)
+                && _openBlocks.length > _numBlocksOutside) {
+            const reached = _openBlocks.items[$ - 1].reached;
+            if (!reached.isNone && reached.value <= node.value
+                    && node.value < scope_.after(reached).value)
+                return true;
+        }
+        if (!isInAttribute)
+            return false;
+        const active = _openAttributes.items[$ - 1];
+        const attribute = active.nodeIn(scope_.module_, scope_.instance);
+        return !attribute.isNone && attribute.value < node.value
+            && node.value < scope_.after(attribute).value
+            && knownArguments(active) != Meaning.unset;
     }
 
     // Whether the rules read the block of the instance of `scope_` now, and the
