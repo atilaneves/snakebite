@@ -351,7 +351,7 @@ private void classDeclaration(ref Parser parser) @safe {
             return parser.fail;
         parser.skipBlock;
     }
-    setSlot(parser, class_, name);
+    setSlot(parser, class_, name, TemplateName.Kind.numbered);
     parser.close(class_);
 }
 
@@ -521,7 +521,7 @@ package void memberFunction(ref Parser parser) @safe {
     const template_ =
         parser.node(parser.parts!TemplateParts(node).record).template_;
     const record = parser.template_(template_);
-    setSlot(parser, node, record.name);
+    setSlot(parser, node, record.name, TemplateName.Kind.numbered);
     if (parser.isInvalid)
         return;
     if (!parser.templatePosition.isFunction)
@@ -758,7 +758,7 @@ private MemberSlot loopSlot(ref Parser parser, in IdentifierNumber name)
     if (!around.isNull
             && around.get.level == parser.templatePosition.level)
         parser.missing("a second declaration of this name in a function");
-    return newSlot(parser, name);
+    return newSlot(parser, name, TemplateName.Kind.loopVariable);
 }
 
 
@@ -953,7 +953,7 @@ private void templateAfterName(
     declaration.becomeTemplate;
     parser.setNode(node, declaration);
     parser.close(node);
-    setSlot(parser, node, name);
+    setSlot(parser, node, name, TemplateName.Kind.numbered);
     if (!parser.isInTemplate || parser.isInvalid)
         return;
 
@@ -1035,7 +1035,7 @@ private void enumDeclaration(ref Parser parser) @safe {
         return missingInstead(parser, enum_, "a constant with no value");
     parser.expect(Token.Kind.assign);
     parser.wholeAssignment;
-    setSlot(parser, enum_, name);
+    setSlot(parser, enum_, name, TemplateName.Kind.numbered);
     endOfDeclaration(parser);
     parser.close(enum_);
 }
@@ -1057,7 +1057,7 @@ private void enumType(ref Parser parser) @safe {
     } else
         parser.absent;
     if (parser.token == Token.Kind.semicolon) {
-        setSlot(parser, enum_, name);
+        setSlot(parser, enum_, name, TemplateName.Kind.numbered);
         parser.close(enum_);
         return parser.advance;
     }
@@ -1068,7 +1068,7 @@ private void enumType(ref Parser parser) @safe {
     while (parser.token != Token.Kind.braceClose && !parser.isInvalid)
         enumMember(parser);
     parser.expect(Token.Kind.braceClose);
-    setSlot(parser, enum_, name);
+    setSlot(parser, enum_, name, TemplateName.Kind.numbered);
     parser.close(enum_);
 }
 
@@ -1330,7 +1330,7 @@ private void aggregate(ref Parser parser, in IsStatic isStatic) @safe {
     parser.add(Node.ofTypeKeyword(keyword), keywordPosition);
     parser.expect(Token.Kind.braceOpen);
     // The members can use the name.
-    setSlot(parser, aggregate, name);
+    setSlot(parser, aggregate, name, TemplateName.Kind.numbered);
     members(parser, isStatic);
     parser.close(aggregate);
 }

@@ -244,6 +244,16 @@ private Instruction.Handler castOp(in CastKind kind) @safe {
 }
 
 
+// The closure of a function, which has some of its variables.
+private struct OwnClosure {
+    // The frame slot with its address.
+    private size_t _slot;
+    private ClosureFrame _layout;
+    // What the VM copies to it when the function starts.
+    private ClosureSlot[] _copied;
+}
+
+
 // The code of one function while a compiler writes it, and the call windows
 // that are open in it.
 package(snakebite) struct CodeWriter {
@@ -274,12 +284,8 @@ package(snakebite) struct CodeWriter {
     private size_t _returnSlot = size_t.max;
     // Whether an instruction of `loadFrameAddress` is there.
     private bool _hasFrameAddresses;
-    // What `moveToClosure` found: the frame slot with the address of the
-    // closure, or `size_t.max` for a function that needs none, and what the VM
-    // copies to the closure when the function starts.
-    private size_t _closureSlot = size_t.max;
-    private ClosureFrame _closure;
-    private ClosureSlot[] _closureSlots;
+    // What `moveToClosure` made, or null for a function with no closure.
+    private OwnClosure* _closure;
     // The checks for a run while the program compiles.
     private CompileBuffer!Guard _guards;
     // The declarations of the variables that the program takes by their names.
@@ -1214,18 +1220,17 @@ package(snakebite) struct CodeWriter {
         import snakebite.backends.bytecode.closures: useClosure;
 
         endCode;
-        _closure = closure;
-        _closureSlot = reserveTemporary(TypeFacts.pointer);
-        code.useClosure(variables, _closureSlot);
+        _closure = new OwnClosure(reserveTemporary(TypeFacts.pointer), closure);
+        code.useClosure(variables, _closure._slot);
         if (hasFirstWord)
-            _closureSlots ~= ClosureSlot(
+            _closure._copied ~= ClosureSlot(
                 sourceOffset: firstWord,
                 closureOffset: 0,
                 width: size_t.sizeof,
             );
         foreach (ref variable; variables)
             if (variable.isParameter)
-                _closureSlots ~= ClosureSlot(
+                _closure._copied ~= ClosureSlot(
                     sourceOffset: variable.place,
                     closureOffset: variable.closureOffset,
                     width: variable.facts.size,
@@ -2180,11 +2185,11 @@ package(snakebite) struct CodeWriter {
         shape.signature = signature;
         shape.hostCall = hostCall;
         shape.windowCallable = true;
-        if (_closureSlot != size_t.max) {
-            shape.closureOffset = _closureSlot;
-            shape.closureSize = _closure.size;
-            shape.closureAlignment = _closure.alignment;
-            shape.closureSlots = _closureSlots;
+        if (_closure !is null) {
+            shape.closureOffset = _closure._slot;
+            shape.closureSize = _closure._layout.size;
+            shape.closureAlignment = _closure._layout.alignment;
+            shape.closureSlots = _closure._copied;
         }
         shape.exceptionHandlers = putHandlers(
             arrays.exceptionHandlers.take(numHandlers),

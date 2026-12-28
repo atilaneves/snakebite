@@ -1443,7 +1443,7 @@ private Value bracedValue(Reading)(
         reading.notImplemented(node, "`{ a: b }` for no struct of only fields");
     checkArraysIn(reading, node, type);
     // dmd gives a value in the braces to a constructor of the field.
-    foreach (index; demandFields(*reading.elaboration, type).indices) {
+    foreach (index; demandFields(*reading.elaboration, type).declared) {
         const field = reading.elaboration.field(index).type;
         const inner = innermost(reading.elaboration.types, field);
         const hasConstructor = reading.elaboration.kindOf(inner).isAggregate

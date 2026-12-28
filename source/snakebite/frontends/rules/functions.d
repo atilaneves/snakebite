@@ -219,7 +219,7 @@ package Meaning functionMeaning(Lookup)(
     import snakebite.native.value: TypeFacts;
 
     const scope_ = elaboration.scopeOf(instance);
-    const template_ = elaboration.templateOf(instance);
+    const template_ = &elaboration.templateOf(instance);
     if (isForbiddenDefault(scope_, elaboration.instance(instance).template_))
         return Meaning.invalid;
     const attributes = template_.attributes;
@@ -231,7 +231,7 @@ package Meaning functionMeaning(Lookup)(
     // The qualifiers are those of `this`, and such a function has none.
     if (attributes.isStatic && attributes.qualifiers != Qualifiers.none)
         return Meaning.invalid;
-    if (!hasPermittedParameters(template_))
+    if (!hasPermittedParameters(*template_))
         return Meaning.invalid;
     // D calls it also on a value that is not `shared`.
     const isDestructor = !template_.name.isNone
@@ -251,14 +251,17 @@ package Meaning functionMeaning(Lookup)(
     const isCallableInSafe = attributes.safety == Safety.safe
         || attributes.safety == Safety.trusted;
     result.findings.safe = declaredFinding(isCallableInSafe);
-    result.isPureFromOutside = isPureFromOutside(elaboration, instance);
+    // Most functions are directly in a module.
+    if (!elaboration.instance(instance).outer.isNone) {
+        result.isPureFromOutside = isPureFromOutside(elaboration, instance);
+        result.hasContext = isNested(elaboration, instance);
+    }
     result.findings.pure_ =
         declaredFinding(attributes.isPure || result.isPureFromOutside);
     result.findings.nothrow_ = declaredFinding(attributes.isNothrow);
     result.findings.nogc = declaredFinding(attributes.isNogc);
 
     result.hasThis = !template_.thisSlot.isNone;
-    result.hasContext = isNested(elaboration, instance);
     if (result.hasContext)
         result.frame.reserve(TypeFacts.pointer);
     result.firstParameter = elaboration
@@ -376,7 +379,8 @@ package Finding declaredFinding(in bool isDeclared)
 // Whether D permits the number of parameters of `template_`, a function, with
 // its attributes.
 private bool hasPermittedParameters(
-    in imported!"snakebite.frontends.syntax.representation".Template template_,
+    in ref imported!"snakebite.frontends.syntax.representation"
+        .Template template_,
 ) @safe @nogc nothrow pure {
     import snakebite.ffi.argumentplan: Linkage;
     import snakebite.frontends.syntax.representation: Template;
@@ -780,7 +784,6 @@ private void compile(Lookup)(
     const instance = elaboration.functionAt(index).instance;
     const scope_ = elaboration.scopeOf(instance).inCode;
     const template_ = elaboration.instance(instance).template_;
-    const attributes = attributesOf(elaboration, index);
     const start = scope_.template_(template_).calledWith;
     elaboration.checkStack(scope_, start);
     if (scope_.template_(template_).block.isNone)
@@ -800,7 +803,8 @@ private void compile(Lookup)(
         elaboration.nesting.setUntilEnd(nestingOfBody(elaboration, index));
     checkBodies(elaboration, scope_, start);
     const outerCount = countedFunction(elaboration, scope_, start, instance);
-    const outerPromises = elaboration.promises.setUntilEnd(attributes);
+    const outerPromises =
+        elaboration.promises.setUntilEnd(attributesOf(elaboration, index));
     const later = elaboration.readLater;
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     elaboration.functionAt(index).state = DeclaredFunction.State.inProgress;
@@ -836,8 +840,7 @@ private void compileWith(Lookup, Writer)(
     function_.state = isValid
         ? DeclaredFunction.State.valid
         : DeclaredFunction.State.invalid;
-    const template_ = elaboration.templateOf(function_.instance);
-    const start = template_.calledWith;
+    const start = elaboration.templateOf(function_.instance).calledWith;
     if (!isValid) {
         dropCode(elaboration, uses);
         if (function_.isAssumedValid && elaboration.numTests != 0)
@@ -871,7 +874,7 @@ package FunctionAttributes attributesOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
 ) {
-    const function_ = elaboration.functionAt(index);
+    const function_ = &elaboration.functionAt(index);
     // Not `auto`, which is `const` here: it gets the one of D.
     FunctionAttributes result =
         elaboration.templateOf(function_.instance).attributes;

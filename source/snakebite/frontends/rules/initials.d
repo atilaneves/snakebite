@@ -85,7 +85,7 @@ private void writeFields(Lookup)(
     in Type type,
     scope ubyte[] bytes,
 ) {
-    foreach (index; elaboration.aggregateOf(type).indices) {
+    foreach (index; elaboration.aggregateOf(type).declared) {
         writeField(elaboration, scope_, type, index, bytes);
         // The first field gives a union its value.
         if (elaboration.kindOf(type) == TypeTable.Kind.union_)

@@ -506,7 +506,7 @@ private void noteUse(Reading)(
             return;
     }
     const isEmpty = elaboration.kindOf(type).isAggregate
-        && demandFields(*elaboration, type).numFields == 0;
+        && demandFields(*elaboration, type).isEmpty;
     if (!isEmpty)
         reading.findings.pure_ = Finding.broken;
 }
@@ -904,7 +904,7 @@ private bool writeStruct(Lookup)(
     if (isUnion && numArguments > 1)
         scope_.notImplemented(node, "a union with a value for two fields");
     // `auto`: the arguments take the first ones.
-    auto fields = aggregate.indices;
+    auto fields = aggregate.declared;
     foreach (argument; arguments) {
         if (scope_.node(argument).kind == Node.Kind.namedArgument)
             scope_.notImplemented(argument, "a named value of a variable");

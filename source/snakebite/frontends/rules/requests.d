@@ -756,6 +756,7 @@ private Meaning newMeaning(Lookup)(
     in RequestIndex request,
     in Arguments arguments,
 ) {
+    import snakebite.frontends.rules.laternames: checkNoLaterName;
     import snakebite.frontends.rules.nesting:
         checkOrigin, countedFunction, nestingOfBlock, originIn;
     import snakebite.frontends.rules.overloads: autoRefsOf, choose;
@@ -768,6 +769,8 @@ private Meaning newMeaning(Lookup)(
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     const outerIsInOperand = elaboration.isInOperand.setUntilEnd(false);
     const origin = originIn(elaboration, scope_);
+    if (!elaboration.symbolOf(symbol).instance.isNone)
+        checkNoLaterName(elaboration, symbol);
     const chosen = choose(elaboration, symbol, arguments, origin);
     const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
         == Template.Form.functionTemplate;

@@ -149,11 +149,9 @@ package Aggregate.LayoutState measure(Lookup)(
             scope_.notImplemented(node, "a layout with so many bytes");
         return offset;
     }
-    const isNested = !elaboration.aggregateOf(type).contextFunction.isNone;
     // Not `auto`, which is `const` here: a field can change it.
-    bool hasContext = isNested;
-    // Not `auto`, as `hasContext`.
-    bool canHoldAddress = isNested;
+    bool hasContext = !elaboration.aggregateOf(type).contextFunction.isNone;
+    bool canHoldAddress;
     bool hasFixedField;
     enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
     // Whether a field before the present one is an array whose elements have a
@@ -194,12 +192,6 @@ package Aggregate.LayoutState measure(Lookup)(
     }
     // `auto`: it gets what was found.
     auto aggregate = &elaboration.aggregateOf(type);
-    if (isNested) {
-        enum uint contextAlignment = size_t.alignof;
-        aggregate.contextOffset = offsetAfter(end, contextAlignment);
-        end = aggregate.contextOffset + size_t.sizeof;
-        alignment = max(alignment, contextAlignment);
-    }
     aggregate.hasContext = hasContext;
     // One with no fields has one byte.
     aggregate.layout = Layout(offsetAfter(max(end, 1), alignment), alignment);

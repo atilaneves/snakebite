@@ -755,7 +755,7 @@ private bool hasZeroFields(Lookup)(
     import std.math.traits: isIdentical;
 
     const own = elaboration.scopeOfMembers(type);
-    foreach (index; demandFields(elaboration, type).indices) {
+    foreach (index; demandFields(elaboration, type).declared) {
         const field = elaboration.field(index);
         // Not `const`: each kind of value decides it.
         auto isZero = false;

@@ -262,7 +262,7 @@ private struct Compilation {
     package(snakebite.frontends) auto signatureOf(
         ref Elaboration!Compilation elaboration,
         in Scope scope_,
-        in DeclaredFunction function_,
+        in ref DeclaredFunction function_,
     ) {
         import snakebite.frontends.rules.nativecalls: shapeOf;
 
@@ -286,10 +286,12 @@ private struct Compilation {
     }
 
     // Gives `code` the code of `writer`, which is that of `function_`. Returns
-    // its guards.
+    // its guards. The other use of it is rare, and must not make this one a
+    // call.
+    pragma(inline, true)
     private const(Guard)[] completeInto(
         ref Elaboration!Compilation elaboration,
-        in DeclaredFunction function_,
+        in ref DeclaredFunction function_,
         ref CodeWriter writer,
         Function* code,
     ) {
@@ -511,7 +513,7 @@ private struct Compilation {
     // can change, and the program keeps the name.
     private string nameOf(
         ref Elaboration!Compilation elaboration,
-        in DeclaredFunction function_,
+        in ref DeclaredFunction function_,
     ) {
         import std.exception: assumeUnique;
 

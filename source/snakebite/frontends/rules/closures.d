@@ -36,6 +36,9 @@ package struct OuterUse {
     // Whether something destroys the variable, or its storage is not in the
     // frame of the owner.
     private bool _staysInPlace;
+    // Whether D refuses a result of the user that has the address of the
+    // variable: this is a `ref` one, and the owner returns a `ref`.
+    private bool _cannotEscape;
 
     private bool isOfVariableOf(in FunctionIndex index) const
         @safe @nogc nothrow pure
@@ -56,6 +59,7 @@ package struct SiblingCall {
 // A frame slot of a function that has the address of the variables of `_owner`,
 // a function around it.
 package struct OuterContext {
+    private FunctionIndex _user;
     private FunctionIndex _owner;
     private size_t _slot;
 }
@@ -394,7 +398,8 @@ private size_t contextOf(Reading)(
             reading.factsOf(type);
             place = CodeWriter.placeAfter(
                 CodeWriter.placeBehind(slotWith(reading, place)),
-                cast(size_t) elaboration.aggregateOf(type).contextOffset,
+                cast(size_t) elaboration
+                    .field(elaboration.aggregateOf(type).context).offset,
             );
         }
         inner = functionAround(*elaboration, inner);
@@ -418,9 +423,23 @@ private size_t frameOfOuter(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const slot = slotWith(reading, place);
-    elaboration.outerContexts
-        .put(OuterContext(indexOf(*elaboration, owner), slot));
+    const index = indexOf(*elaboration, owner);
+    elaboration.outerContexts.put(OuterContext(reading.function_, index, slot));
     return CodeWriter.placeBehind(slot);
+}
+
+
+// Whether the frame slot `slot` can have the address of the variables of a
+// function around the one that is read.
+package bool isOuterContext(Lookup)(
+    ref const Elaboration!Lookup elaboration,
+    in FunctionIndex user,
+    in size_t slot,
+) @safe @nogc nothrow pure {
+    import std.algorithm.searching: any;
+
+    return elaboration.outerContexts.items
+        .any!(context => context._user == user && context._slot == slot);
 }
 
 
@@ -471,9 +490,21 @@ package bool usesOuter(Reading)(
         _variable: variable,
         _staysInPlace: !isInFrame
             || (!local.isRef && hasLifetime(reading, local.type)),
+        _cannotEscape: local.isRef && returnsRef(*elaboration, index),
     };
     elaboration.outerUses.put(use);
     return !isRefusedThere(reading, owner, node);
+}
+
+
+private bool returnsRef(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.rules.mangling: isConstructor;
+
+    const function_ = elaboration.functionAt(index);
+    return function_.returnsPlace || isConstructor(elaboration, function_);
 }
 
 
@@ -572,6 +603,7 @@ private void settleUses(Reading)(ref Reading reading, in UsesMark start) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const index = reading.function_;
+    checkEscapes(reading, start);
     // `auto`: it gets what it finds.
     auto facts = ClosureFacts!(typeof(*elaboration))(elaboration, index, start);
     const hasClosure = needsClosure(facts);
@@ -584,6 +616,32 @@ private void settleUses(Reading)(ref Reading reading, in UsesMark start) {
     static if (Reading.hasCode)
         openCode(reading, start, hasClosure);
     dropUses(*elaboration, index, start);
+}
+
+
+// Stops when the result of the function of `reading` can have the address of a
+// variable that `OuterUse._cannotEscape` is about: "escaping reference to outer
+// local variable" of dmd (`checkReturnEscapeImpl` in `escape.d`).
+private void checkEscapes(Reading)(ref Reading reading, in UsesMark start) {
+    import snakebite.frontends.rules.layouts: hasPointers;
+    import std.algorithm.searching: any;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const index = reading.function_;
+    const function_ = elaboration.functionAt(index);
+    const uses = elaboration.outerUses.items[start._numUses .. $];
+    const isUser =
+        uses.any!(use => use._user == index && use._cannotEscape);
+    const returned = reading.findings.returnType;
+    if (!isUser || returned.isNull)
+        return;
+    if (function_.returnsPlace || hasPointers(*elaboration, returned.get))
+        reading.notImplemented(
+            elaboration.templateOf(function_.instance).calledWith,
+            "a result that can have the address of a `ref` variable of a"
+                ~ " function around this one",
+        );
 }
 
 
@@ -758,6 +816,7 @@ private void dropUses(Lookup)(
 
 // Gives the function `index` the code of `writer`, or keeps it until the code
 // is final. `start` is from the start of the body.
+pragma(inline, true)
 package void completeCode(Lookup)(
     ref Elaboration!Lookup elaboration,
     in FunctionIndex index,
@@ -766,7 +825,20 @@ package void completeCode(Lookup)(
 ) {
     // Most functions have no open one in them and are not open.
     if (elaboration.openFunctions.length == start._numOpen)
-        return elaboration.complete(index, writer);
+        elaboration.complete(index, writer);
+    else
+        completeWithOpen(elaboration, index, writer, start);
+}
+
+
+// As above, when the function is open or has an open one in it.
+pragma(inline, false)
+private void completeWithOpen(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+    ref CodeWriter writer,
+    in UsesMark start,
+) {
     // `auto`: it gets the writer.
     auto last = &elaboration.openFunctions.items[$ - 1];
     if (last._index == index)

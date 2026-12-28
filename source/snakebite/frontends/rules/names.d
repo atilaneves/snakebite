@@ -106,13 +106,24 @@ private Meaning meaningOutside(Lookup)(
     in InstanceIndex innermost,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.laternames: localTemplateName;
+
     const name = scope_.node(node).name;
     const identifier = scope_.identifierOf(name);
     // `auto`: it goes out.
     auto place = UsePlace(innermost, scope_.module_, scope_.positionOf(node));
+    InstanceIndex inner;
     while (!place.instance.isNone) {
         const outer = elaboration.scopeOf(place.instance);
         const position = place.positionIn(elaboration);
+        if (!inner.isNone) {
+            const later =
+                localTemplateName(elaboration, outer, inner, identifier);
+            if (later == Meaning.ended)
+                scope_.notImplemented(node, variableInStruct);
+            if (later != Meaning.unset)
+                return later;
+        }
         const meaning = meaningAround(
             elaboration,
             outer,
@@ -127,6 +138,7 @@ private Meaning meaningOutside(Lookup)(
             return meaning;
         }
         noteMissing(elaboration, outer, identifier);
+        inner = place.instance;
         const definition = place.goOut(elaboration);
         if (definition.isNone)
             continue;

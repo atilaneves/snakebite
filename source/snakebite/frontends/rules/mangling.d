@@ -12,10 +12,11 @@ import snakebite.frontends.rules.symbols: ownSymbolOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.variables: DeclaredVariable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: MemberSlot, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, MemberSlot, NodeIndex;
 import snakebite.frontends.syntax.representation:
     BasicType, FunctionAttributes, isRef, ParameterStorage, Passing, Qualifiers,
-    Safety, Template;
+    Safety, Template, TemplateName;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
@@ -60,7 +61,14 @@ package(snakebite.frontends) const(char)[] symbolOf(Lookup)(
     // `auto`: it writes the symbol.
     auto writer = start(elaboration);
     writer.put("_D");
-    writer.around(variable.instance, elaboration.scopeOf(variable));
+    const scope_ = elaboration.scopeOf(variable);
+    writer.around(variable.instance, scope_);
+    writer.localParent(
+        variable.instance,
+        scope_,
+        variable.node,
+        variable.name,
+    );
     writer.identifier(variable.name);
     writer.type(variable.type, Qualifiers.none);
     return writer.text;
@@ -131,7 +139,9 @@ package const(char)[] mangledMeaning(Lookup)(
     // `auto`: it writes the text.
     auto writer = start(elaboration);
     writer.around(symbol.instance, declared);
-    writer.identifier(declared.identifierOf(template_.name));
+    const name = declared.identifierOf(template_.name);
+    writer.localParent(symbol.instance, declared, template_.nameNode, name);
+    writer.identifier(name);
     return writer.text;
 }
 
@@ -260,9 +270,59 @@ private struct Mangler(Lookup) {
         const outer = _elaboration.instance(instance).outer;
         const scope_ = _elaboration.scopeOf(instance);
         around(outer, scope_);
+        const name = scope_.identifierOf(template_.name);
         if (template_.form != Template.Form.function_)
             templateInstance(instance);
+        localParent(outer, scope_, template_.nameNode, name);
         identifier(scope_, instance);
+    }
+
+    // DMD counts earlier declarations of the same name in this function
+    // so that declarations in different blocks have distinct linker names.
+    private void localParent(
+        InstanceIndex outer,
+        in Scope scope_,
+        in NodeIndex node,
+        in IdentifierNumber name,
+    ) {
+        import std.conv: toChars;
+        import std.range.primitives: walkLength;
+
+        uint numEarlier;
+        for (; !outer.isNone; outer = _elaboration.instance(outer).outer) {
+            const template_ = _elaboration.templateOf(outer);
+            if (!template_.isFunction)
+                break;
+            const own = _elaboration.scopeOf(outer);
+            const index = _elaboration.instance(outer).template_;
+            const position = own.placeIn(index, scope_.positionOf(node));
+            foreach (each; own.namesOf(index)) {
+                const canPrecede = each.isMixin
+                    ? each.start < position
+                    : each.identifier == name
+                        && (each.end <= position || each.last > each.end);
+                if (!canPrecede)
+                    continue;
+                if (each.isMixin || each.last > each.end
+                        || each.kind == TemplateName.Kind.conditional
+                        || each.kind == TemplateName.Kind.loopVariable)
+                    scope_.notImplemented(
+                        node,
+                        "the number of declarations with one name in a function",
+                    );
+                if (each.kind == TemplateName.Kind.numbered
+                        || each.kind == TemplateName.Kind.variable)
+                    ++numEarlier;
+            }
+            if (!template_.isMixedText)
+                break;
+        }
+        if (numEarlier == 0)
+            return;
+        enum prefix = "__S";
+        putNumber(prefix.length + numEarlier.toChars.walkLength);
+        put(prefix);
+        putNumber(numEarlier);
     }
 
     // The names of `instance` and of what is around it, or the name of the

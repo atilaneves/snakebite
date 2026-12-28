@@ -1779,7 +1779,7 @@ package(snakebite.frontends) struct Template {
     // Of a function with a name: the node of the name.
     package(snakebite.frontends) NodeIndex nameNode;
     // How many templates it is in, and itself.
-    package uint level;
+    package(snakebite.frontends) uint level;
     // The template around it, or none.
     package(snakebite.frontends) TemplateIndex outer;
     // The next template with the same name in the same scope, or none.
@@ -1888,6 +1888,10 @@ package(snakebite.frontends) struct TemplateName {
         // A member of an enum with no name. In a block of a function, D lets it
         // hide a name of a block around it.
         enumMember,
+        // DMD counts this declaration to give local symbols distinct names.
+        numbered,
+        // The sequence determines how many declarations DMD counts.
+        loopVariable,
         other,
     }
 
@@ -1895,7 +1899,7 @@ package(snakebite.frontends) struct TemplateName {
     package(snakebite.frontends) IdentifierNumber identifier;
     package(snakebite.frontends) MemberSlot slot;
     // The level of the template.
-    package uint level;
+    package(snakebite.frontends) uint level;
     package(snakebite.frontends) Kind kind;
     // Whether the slot is that of a mixin, which can declare names.
     package(snakebite.frontends) bool isMixin;
@@ -1921,6 +1925,13 @@ package(snakebite.frontends) struct TemplateName {
         @safe @nogc nothrow pure
     {
         return start <= position && position < end;
+    }
+
+    // Whether this declaration follows `other` in the same block.
+    package(snakebite.frontends) bool isLaterIn(in TemplateName other) const
+        @safe @nogc nothrow pure
+    {
+        return start > other.start && end == other.end;
     }
 
     // Whether D can come to a declaration of the name after the text at the
@@ -2768,6 +2779,37 @@ package(snakebite.frontends) struct Representation {
         const item = _templates[index];
         return _templateNames
             .items[item._firstName .. item._firstName + item._numNames];
+    }
+
+    // The name by which a function sees the local function template `index`.
+    package(snakebite.frontends) Nullable!TemplateName localFunctionTemplate(
+        in TemplateIndex index,
+    ) const @safe @nogc nothrow pure {
+        const record = _templates[index];
+        if (record.form != Template.Form.functionTemplate || record.outer.isNone
+                || !_templates[record.outer].isFunction)
+            return Nullable!TemplateName.init;
+        const position = positionOf(record.nameNode);
+        const identifier = identifierOf(record.name);
+        foreach (name; namesOf(record.outer))
+            if (name.identifier == identifier && name.start == position)
+                return Nullable!TemplateName(name);
+        return Nullable!TemplateName.init;
+    }
+
+    // Whether this identifier can gain a meaning in the declaration block
+    // after it declares the local function template `index`.
+    package(snakebite.frontends) bool hasLaterLocalName(
+        in TemplateIndex index,
+        in IdentifierNumber identifier,
+    ) const @safe @nogc nothrow pure {
+        import std.algorithm.searching: any;
+
+        const declaration = localFunctionTemplate(index);
+        return !declaration.isNull && namesOf(_templates[index].outer).any!(
+            name => name.identifier == identifier
+                && name.isLaterIn(declaration.get)
+        );
     }
 
     // The name that has `slot` in the template.

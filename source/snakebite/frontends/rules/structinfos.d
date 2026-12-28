@@ -293,7 +293,7 @@ private bool hasEmptyPart(Lookup)(
     import snakebite.frontends.rules.aggregates: demandFields;
 
     const aggregate = demandFields(elaboration, type);
-    if (aggregate.numFields == 0)
+    if (aggregate.isEmpty)
         return true;
     foreach (index; aggregate.indices) {
         const inner = innermostValues(elaboration, index);
