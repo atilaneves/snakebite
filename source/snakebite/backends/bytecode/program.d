@@ -181,8 +181,8 @@ public struct Module {
         return blocks.reserve(facts);
     }
 
-    // Each is a heap block that never moves: a call site embeds the address
-    // of its callee before the callee is filled. One append per function.
+    // A function never moves: a call site embeds the address of its callee
+    // before the callee is filled. One append per function.
     @plain private GrowingArray!(Function*) _functions;
 
     package inout(Function*)[] functions() inout @safe @nogc nothrow pure {
@@ -193,11 +193,19 @@ public struct Module {
     // takes it out again with `discardFunction`. A loaded program does not
     // grow: the GC does not scan `_functions` of a loaded module.
     public Function* newFunction() @safe nothrow pure {
+        // `auto`: the compiler fills it.
+        auto function_ = new Function;
+        addFunction(function_);
+        return function_;
+    }
+
+    // Adds the empty function `function_`, whose memory the caller gives.
+    package(snakebite) void addFunction(Function* function_)
+        @safe nothrow pure
+    {
         if (blocks.isLoaded)
             loadedProgramGrows;
-        auto function_ = new Function;
         _functions.append(function_);
-        return function_;
     }
 
     // `count` empty functions, in `memory`, for a load to fill.
