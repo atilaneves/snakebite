@@ -32,11 +32,22 @@ public string imageDeclarations(imported!"snakebite.program".Program program) {
 // The files that a compile of the image source of `program` can read: the
 // imported source files and the text files that their `import(...)` reads. A
 // change of one can change the code of a template instance while its name stays
-// the same. The files that exist, in one order.
+// the same.
 //
 // Takes the frontend lock for the same reason as `imageDeclarations`.
 public string[] imageInputs(imported!"snakebite.program".Program program) {
-    return importedFilesOf(program, No.withTextsOfRoots);
+    import std.algorithm.iteration: filter;
+    import std.algorithm.sorting: sort;
+    import std.array: array;
+    import std.file: exists;
+
+    // The compiler makes some modules with no file. The order of the files is
+    // part of the identity of an image.
+    return importedFilesOf(program, No.withTextsOfRoots)
+        .filter!exists
+        .array
+        .sort
+        .release;
 }
 
 
@@ -53,15 +64,12 @@ private string[] importedFilesOf(
 ) {
     import snakebite.frontend.ast: Module;
     import snakebite.frontend.compiler: withCompilerLock;
-    import std.algorithm: sort;
-    import std.array: array;
-    import std.file: exists;
     import std.string: fromStringz;
 
     bool[Module] visited;
     bool[string] paths;
     void add(in char[] path) {
-        if (path !in paths && path.exists)
+        if (path !in paths)
             paths[path.idup] = true;
     }
     void collect(Module module_) {
@@ -81,7 +89,7 @@ private string[] importedFilesOf(
         foreach (module_; program.rootModules)
             collect(module_);
     });
-    return paths.keys.sort.array;
+    return paths.keys;
 }
 
 

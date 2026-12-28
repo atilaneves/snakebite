@@ -30,6 +30,19 @@ private ImageSource imageSourceOf(in string declarations) {
     return ImageSource("image", defersStartup, declarations);
 }
 
+// Prepares the image of `source`, which `files` decided. Gives whether the
+// project needs an image.
+private bool prepareKnown(
+    in ProjectImageCache cache,
+    ref DependencyImage image,
+    ImageSource source,
+    in SourceFiles files,
+    scope ProjectImageCache.Prepared delegate() coldPreparation,
+) {
+    return cache.prepare(
+        image, files, source.defersStartup, () => source, coldPreparation);
+}
+
 private string symbolsLibrary() {
     return nativeFixture("symbols.so");
 }
@@ -650,7 +663,7 @@ unittest {
     }
     void prepare(in string settings, in ImageSource source) {
         ProjectImageCache(record, settings)
-            .prepare(image, source, SourceFiles.init, &makeImage).should == true;
+            .prepareKnown(image, source, SourceFiles.init, &makeImage).should == true;
     }
 
     prepare("settings", emptyImageSource);
@@ -690,7 +703,7 @@ unittest {
     DependencyImage image;
     bool prepare(in string settings, in ImageSource source) {
         return ProjectImageCache(record, settings)
-            .prepare(image, source, SourceFiles.init, {
+            .prepareKnown(image, source, SourceFiles.init, {
                 ++preparations;
                 DependencyImage made;
                 if (source.declarations.length)
@@ -739,7 +752,7 @@ unittest {
     const files = SourceFiles([root], [imported]);
     DependencyImage image;
     void prepare(in ImageSource source, in SourceFiles files) {
-        cache.prepare(image, source, files,
+        cache.prepareKnown(image, source, files,
             () => ProjectImageCache.Prepared(loadImage(symbolsLibrary)));
     }
     bool isRestored(in string[] roots) {
@@ -774,10 +787,10 @@ unittest {
 }
 
 
-// A program whose files are the recorded ones gets the recorded image with no
-// image source. A program that imports another set of files, or that defers the
-// start of the modules, does not.
-@("image.projectCacheRestoresBySourceFiles")
+// Only a change of the files that decided the image source, or of the kind of
+// `main`, makes a walk of the program necessary to find it. A source that is
+// then the same keeps the image.
+@("image.projectCacheAsksForSourceAfterChange")
 unittest {
     const sandbox = Sandbox();
     foreach (name; ["root.d", "imported.d", "text.txt"])
@@ -787,29 +800,44 @@ unittest {
     const text = sandbox.inSandboxPath("text.txt");
     const cache = ProjectImageCache(
         buildPath(sandbox.sandboxPath, "project.json"), "settings");
-    DependencyImage image;
-    void prepare(in ImageSource source, in SourceFiles files) {
-        cache.prepare(image, source, files,
-            () => ProjectImageCache.Prepared(loadImage(symbolsLibrary)));
-    }
-    bool isRestored(in SourceFiles files, in bool defersStartup) {
-        return !cache.restoreBySourceFiles(image, files, defersStartup).isNull;
+    size_t walks;
+    size_t builds;
+    void prepare(in SourceFiles files, in bool defersStartup) {
+        DependencyImage image;
+        cache.prepare(image, files, defersStartup, {
+            ++walks;
+            return ImageSource("image", defersStartup, "enum empty = 0;\n");
+        }, {
+            ++builds;
+            return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
+        }).should == true;
     }
     const files = SourceFiles([root], [imported, text]);
-    const defers = true;
     const starts = false;
+    const defers = true;
 
-    prepare(emptyImageSource, files);
-    isRestored(files, starts).should == true;
-    isRestored(files, defers).should == false;
-    isRestored(SourceFiles([root], [imported]), starts).should == false;
-    isRestored(SourceFiles([root]), starts).should == false;
+    foreach (_; 0 .. 2) {
+        prepare(files, starts);
+        walks.should == 1;
+    }
+    foreach (i, name; ["root.d", "imported.d", "text.txt"]) {
+        sandbox.writeFile(name, "changed");
+        foreach (_; 0 .. 2) {
+            prepare(files, starts);
+            walks.should == i + 2;
+        }
+    }
+    foreach (_; 0 .. 2) {
+        prepare(SourceFiles([root], [imported]), starts);
+        walks.should == 5;
+    }
+    builds.should == 1;
 
-    sandbox.writeFile("text.txt", "changed");
-    isRestored(files, starts).should == false;
-    prepare(ImageSource("image", defers, ""), files);
-    isRestored(files, starts).should == false;
-    isRestored(files, defers).should == true;
+    foreach (_; 0 .. 2) {
+        prepare(files, defers);
+        walks.should == 6;
+        builds.should == 2;
+    }
 }
 
 
@@ -827,7 +855,7 @@ static foreach (contents; ["", "{", "[]", "{}", `{"settings": 1}`, "\0\0"]) {
         size_t preparations;
         DependencyImage image;
         void prepare() {
-            cache.prepare(image, emptyImageSource, SourceFiles.init, {
+            cache.prepareKnown(image, emptyImageSource, SourceFiles.init, {
                 ++preparations;
                 return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
             }).should == true;
@@ -859,7 +887,7 @@ unittest {
     DependencyImage image;
     void prepare() {
         ProjectImageCache(record, "settings", defaultCompiler, generator)
-            .prepare(image, emptyImageSource, SourceFiles.init, {
+            .prepareKnown(image, emptyImageSource, SourceFiles.init, {
                 ++builds;
                 return ProjectImageCache.Prepared(loadImage(symbolsLibrary));
             }).should == true;
@@ -904,7 +932,7 @@ unittest {
         const cache = ProjectImageCache(
             record, "settings", defaultCompiler, generator);
         DependencyImage image;
-        cache.prepare(image, emptyImageSource, SourceFiles.init, () {
+        cache.prepareKnown(image, emptyImageSource, SourceFiles.init, () {
                 ++builds;
                 return makeImage;
             }).should == true;

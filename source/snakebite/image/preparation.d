@@ -550,61 +550,63 @@ public struct ProjectImageCache {
         public string[] inputs;
     }
 
-    // The image of `source` in `image`, and whether the project needs one.
-    // `files` decided `source` (`restoreBySourceFiles`). Cold preparation owns
-    // its build order and returns host data.
+    // The image of the program with the source files `files` in `image`, and
+    // whether the project needs one. While the recorded files are the ones of
+    // the program, none of them changed, and `defersStartup` (`ImageSource`) is
+    // the same, the recorded image source is the one of the program. Else
+    // `source` finds it, which can be a walk of the program. Cold preparation
+    // comes after that. It owns its build order and returns host data.
     public bool prepare(
         ref DependencyImage image,
-        in ImageSource source,
         in SourceFiles files,
+        in bool defersStartup,
+        scope ImageSource delegate() source,
         scope Prepared delegate() coldPreparation,
     ) const {
-        const recorded = restore(source, files);
-        if (!recorded.isNull)
-            return load(recorded.get, image);
+        // `auto`: the record keeps the new stamps.
+        auto record = validRecord;
+        auto roots = fileStamps(files.roots);
+        auto imported = fileStamps(files.imported);
+        if (!record.isNull
+                && record.get.isDecidedBy(roots, imported, defersStartup))
+            return load(record.get.image, image);
+
+        const known = source();
+        if (!record.isNull && record.get.isOf(known)) {
+            if (imported.length) {
+                record.get.rootFiles = roots;
+                record.get.importedFiles = imported;
+                record.get.write(_path);
+            }
+            return load(record.get.image, image);
+        }
 
         // The image contains mutable loader addresses.
         auto prepared = coldPreparation();
         image = prepared.image;
-        save(image.path, source, prepared.inputs, files);
+        save(image.path, known, prepared.inputs, roots, imported);
         return image.path.length != 0;
     }
 
-    // As `prepare`, for a caller that knows the files of its program and not
-    // the image source, which only a walk of the program finds. The recorded
-    // source is the one of the program while the same files decide it, none of
-    // them changed, and `defersStartup` (`ImageSource`) is the same. Null when
-    // the record does not say it.
-    public Nullable!bool restoreBySourceFiles(
-        ref DependencyImage image,
-        in SourceFiles files,
-        in bool defersStartup,
-    ) const {
-        // `auto`: D compares no associative array that is `const` with a
-        // mutable one.
-        auto record = validRecord;
-        if (record.isNull || files.imported.length == 0
-                || record.get.defersStartup != defersStartup
-                || record.get.rootFiles != fileStamps(files.roots)
-                || record.get.importedFiles != fileStamps(files.imported))
-            return Nullable!bool.init;
-        return Nullable!bool(load(record.get.image, image));
-    }
-
-    // As `restoreBySourceFiles`, for a caller that has not analysed the project
-    // with the root files `roots`, so that the record says which files these
-    // import. The caller starts no program with a C entry point.
+    // As `prepare`, for a caller that has not analysed the project with the
+    // root files `roots`, so that the record says which files these import. The
+    // caller starts no program with a C entry point. Null when the record does
+    // not say the image source.
     public Nullable!bool restoreUnanalysed(
         ref DependencyImage image,
         in string[] roots,
     ) const {
-        // `auto`: `SourceFiles` holds mutable arrays.
-        auto record = ImageRecord.read(_path);
+        const defersStartup = false;
+        // `auto`: D compares no associative array that is `const` with a
+        // mutable one.
+        auto record = validRecord;
         if (record.isNull)
             return Nullable!bool.init;
-        const files = SourceFiles(roots.dup, record.get.importedFiles.keys);
-        const defersStartup = false;
-        return restoreBySourceFiles(image, files, defersStartup);
+        auto imported = fileStamps(record.get.importedFiles.keys);
+        return record.get.isDecidedBy(
+                fileStamps(roots), imported, defersStartup)
+            ? Nullable!bool(load(record.get.image, image))
+            : Nullable!bool.init;
     }
 
     // Loads the image `path` to `image`. An empty path says that the project
@@ -617,31 +619,17 @@ public struct ProjectImageCache {
 
     // The path of the recorded image of `source`: empty when the project needs
     // no image, null when the record is of another image.
-    private Nullable!string restore(
-        in ImageSource source, in SourceFiles files = SourceFiles.init,
-    ) const {
-        // `auto`: the record gets the stamps of the files of this analysis.
-        auto record = validRecord;
-        if (record.isNull || record.get.source != sourceDigest(source.text))
-            return Nullable!string.init;
-        if (files.imported.length) {
-            // `auto`: the record keeps both.
-            auto roots = fileStamps(files.roots);
-            auto imported = fileStamps(files.imported);
-            if (roots != record.get.rootFiles
-                    || imported != record.get.importedFiles) {
-                record.get.rootFiles = roots;
-                record.get.importedFiles = imported;
-                record.get.write(_path);
-            }
-        }
-        return Nullable!string(record.get.image);
+    private Nullable!string restore(in ImageSource source) const {
+        const record = validRecord;
+        return !record.isNull && record.get.isOf(source)
+            ? Nullable!string(record.get.image)
+            : Nullable!string.init;
     }
 
     // The record, or null when the settings or a file that the build of the
     // image reads changed.
     private Nullable!ImageRecord validRecord() const {
-        // `auto`: `restore` changes it.
+        // `auto`: `prepare` changes it.
         auto record = ImageRecord.read(_path);
         const isValid = !record.isNull
             && record.get.settings == _settings
@@ -655,7 +643,8 @@ public struct ProjectImageCache {
         in string path,
         in ImageSource source,
         in string[] inputs,
-        in SourceFiles files = SourceFiles.init,
+        string[string] rootFiles = null,
+        string[string] importedFiles = null,
     ) const {
         const image = path.length ? [path] : null;
         ImageRecord(
@@ -665,8 +654,8 @@ public struct ProjectImageCache {
             source.defersStartup,
             path,
             fileStamps(inputs ~ [_compiler] ~ image),
-            fileStamps(files.roots),
-            fileStamps(files.imported),
+            rootFiles,
+            importedFiles,
         ).write(_path);
     }
 }
@@ -692,6 +681,23 @@ private struct ImageRecord {
     // walk of the program has to find it.
     string[string] rootFiles;
     string[string] importedFiles;
+
+    bool isOf(in ImageSource source) const {
+        return this.source == sourceDigest(source.text);
+    }
+
+    // Whether the source files with the stamps `roots` and `imported` decided
+    // the image source, for a program with this `defersStartup`.
+    bool isDecidedBy(
+        string[string] roots,
+        string[string] imported,
+        in bool defersStartup,
+    ) {
+        return imported.length != 0
+            && this.defersStartup == defersStartup
+            && rootFiles == roots
+            && importedFiles == imported;
+    }
 
     // The record in the file `path`, or null when there is none. A file that
     // does not hold a record is none, as one that a computer that stopped did

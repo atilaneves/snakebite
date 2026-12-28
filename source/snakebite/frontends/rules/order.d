@@ -66,26 +66,14 @@ package enum Division {
 }
 
 
-// The operand `value`, whose value counts, for use after the code of the
-// expression at `later` ran.
-package Value heldBefore(Reading)(
-    ref Reading reading,
-    Value value,
-    in NodeIndex later,
-    in Division division = Division.inOrder,
-) {
-    hold(reading, value, later, division);
-    return value;
-}
-
-
-// Makes `value` what `heldBefore` gives, with no copy of a value that is that
-// already.
+// Makes the operand `value`, whose value counts, one for use after the code of
+// the expression at `later` ran. Almost each operand is that already, so the
+// change is in its place, with no copy.
 package void hold(Reading)(
     ref Reading reading,
     ref Value value,
     in NodeIndex later,
-    in Division division,
+    in Division division = Division.inOrder,
 ) {
     if (!value.isShared)
         return reading.settle(value);

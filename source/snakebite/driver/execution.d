@@ -393,10 +393,14 @@ public struct CheckedProgram {
     ) {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
+        import snakebite.frontends.syntax.source: CheckBeforeEnd;
         import snakebite.project.loading: Project;
         import core.memory: GC;
         import std.datetime.stopwatch: AutoStart;
 
+        // dmd prints the errors of a program that also has something that the
+        // fused frontend does not have.
+        scope checkBeforeEnd = CheckBeforeEnd(&errorsOfDmd);
         // `auto`: it gets the two delegates.
         auto input = fusedInput(_directory, _sources, _hostImportPaths);
         input.onImportedFile = &_check.ensureModule;
@@ -436,6 +440,19 @@ public struct CheckedProgram {
             imageWatch.peek,
         );
         return result;
+    }
+
+    // The errors that dmd finds in the program, as the user sees them, or null.
+    // `@trusted`: the code of dmd is `@system`. It gets nothing from the caller
+    // that it could keep, and it changes nothing that the caller has.
+    private string errorsOfDmd() @trusted {
+        import std.conv: text;
+
+        try
+            _check.ensureProgram;
+        catch (Exception exception)
+            return text("snakebite: ", exception.msg);
+        return null;
     }
 
     // Gives the compiled program `made` its dependency image.
