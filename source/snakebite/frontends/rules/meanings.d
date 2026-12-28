@@ -592,7 +592,7 @@ private struct Sequences(T) {
         uint hash;
         foreach (item; items)
             static if (is(T == struct))
-                hash = mixed(hash, hashOf(item));
+                hash = hashOf(item, hash);
             else
                 hash = mixed(hash, item);
         const known =

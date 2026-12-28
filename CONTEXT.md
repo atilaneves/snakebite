@@ -39,6 +39,17 @@ necessary: without it, the compiler made calls of such functions again when a
 change gave them more callers.
 _Avoid_: accessor, getter
 
+**Large value**:
+A value that the rules of the fused frontend pass for almost each expression
+and that does not fit in two registers: a `Value`, an `Operands` or an `Entity`.
+An `in` parameter of such a type is a copy that the caller makes. So a function
+that runs for most expressions takes it with `in ref`, or with `auto ref in`
+when it also gets a new one. A function that runs seldom takes it with `in`:
+the compiler makes two versions of a function with `auto ref`, and too many of
+them cost more than the copies. Nothing checks this; the instruction counts of
+the programs in #1256 show it.
+_Avoid_: big struct, heavy value
+
 **Barrier**:
 The boundary between guest and host code. A call that crosses the
 barrier in either direction is an FFI call.
@@ -127,8 +138,14 @@ The result "dmd finds no error in the modules that this program imports", in a
 record on disk. dmd rejects an error in a declaration that nothing uses, and
 the fused frontend does not read that declaration. So dmd checks the program
 when no record holds, and the record says for the next processes that dmd does
-not have to. It belongs to one build of `sb` (ADR-0020). ADR-0023 states what
-it does not see.
+not have to. It belongs to one build of `sb` (ADR-0020). It holds while dmd
+would read the same text up to the point where it is done with these modules
+(ADR-0023).
+
+**Late module**:
+A module that dmd loads only when it reads a function body, and not for the
+declarations of the program. An import in a function body or in an instance
+of a template can make one.
 
 **Root modules**:
 The modules that are given to a compile as the files to compile. The meaning

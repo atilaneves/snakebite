@@ -8,7 +8,7 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.concatenations: concatenated;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, lastNumber, valueOperand;
+    anyOperand, castInPlace, castRange, castTo, lastNumber, valueOperand;
 import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
     floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
@@ -64,10 +64,15 @@ package Operands operandsOf(Reading)(ref Reading reading, in NodeIndex node) {
         && (isOrderSeen(reading, parts.left, parts.right)
             || isOrderSeen(reading, parts.right, parts.left));
     const start = isSeen ? reading.mark : Reading.Mark.init;
-    const left = operandOf(reading, reading.node(node).operator, parts.left);
-    return isEquality && isComparedInMemory(reading, left, node)
-        ? operandsInMemory(reading, left, node, isSeen, start)
-        : operandsAfter(reading, left, node);
+    Operands operands;
+    operands.left =
+        operandOf(reading, reading.node(node).operator, parts.left);
+    if (isEquality && isComparedInMemory(reading, operands.left, node))
+        operands =
+            operandsInMemory(reading, operands.left, node, isSeen, start);
+    else
+        readRight(reading, operands, node);
+    return operands;
 }
 
 
@@ -79,33 +84,32 @@ private Value operandOf(Reading)(
 ) {
     const refusesTypes = operator == Operator.equal
         || operator == Operator.notEqual || operator.isShift;
-    return refusesTypes
-        ? valueOperand(reading, node)
-        : anyOperand(reading, node);
+    // Two results, and no `?:`, which makes one more copy of the value.
+    if (refusesTypes)
+        return valueOperand(reading, node);
+    return anyOperand(reading, node);
 }
 
 
-// Reads the right operand of the operator at `node` after the left one, which
-// is `left`.
-private Operands operandsAfter(Reading)(
+// Reads the right operand of the operator at `node` into `operands`, which have
+// the left one. The left one then gets a place that stays.
+private void readRight(Reading)(
     ref Reading reading,
-    in Value left,
+    ref Operands operands,
     in NodeIndex node,
 ) {
     // Each expression with an operator comes here.
     pragma(inline, true);
 
-    import snakebite.frontends.rules.order: Division, heldBefore;
+    import snakebite.frontends.rules.order: Division, hold;
 
     const right = reading.parts!OperandParts(node).right;
     const canSwap = reading.node(node).operator.permitsSwap;
     const division = canSwap ? Division.first : Division.inOrder;
-    Operands operands;
-    operands.left = heldBefore(reading, left, right, division);
-    operands.right = reading.settled(
-        operandOf(reading, reading.node(node).operator, right),
-    );
-    return operands;
+    hold(reading, operands.left, right, division);
+    operands.right =
+        operandOf(reading, reading.node(node).operator, right);
+    reading.settle(operands.right);
 }
 
 
@@ -123,7 +127,7 @@ private Operands operandsInMemory(Reading)(
     import snakebite.frontends.rules.equality: needsParts;
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.order:
-        heldBefore, placedBefore, Taken, takenInTurn;
+        hold, placedBefore, Taken, takenInTurn;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -140,10 +144,12 @@ private Operands operandsInMemory(Reading)(
         && (isRightFirst || !reading.runsOnceSince(start));
     Operands operands;
     operands.left = reading.settled(left);
-    if (isSeen && !isLeftLate)
-        operands.left = kind == TypeTable.Kind.dynamicArray
-            ? heldBefore(reading, operands.left, parts.right)
-            : placedBefore(reading, operands.left, parts.right);
+    if (isSeen && !isLeftLate) {
+        if (kind == TypeTable.Kind.dynamicArray)
+            hold(reading, operands.left, parts.right);
+        else
+            operands.left = placedBefore(reading, operands.left, parts.right);
+    }
     // `auto`: the code of the right operand can move, and what counts is if
     // one of the two has an effect.
     auto turn = reading.turn;
@@ -174,7 +180,7 @@ private Operands operandsInMemory(Reading)(
 // where it is, after the right operand ran.
 private bool isComparedInMemory(Reading)(
     ref Reading reading,
-    in Value left,
+    auto ref in Value left,
     in NodeIndex node,
 ) {
     if (left.type.isBasic)
@@ -189,32 +195,29 @@ private bool isComparedInMemory(Reading)(
 // The operands of an operator on integers, converted to one type.
 package Operands unified(Reading)(
     ref Reading reading,
-    in Operands operands,
+    Operands operands,
     in BoolOperands bools,
 ) {
     if (reading.isInvalid)
         return Operands.init;
     const areBool = operands.left.basic == BasicType.bool_
         && operands.right.basic == BasicType.bool_;
-    return areBool && bools == BoolOperands.kept
-        ? operands
-        : convertedTo(
-            reading,
-            operands,
-            commonType(operands.left.basic, operands.right.basic),
-        );
+    if (!areBool || bools != BoolOperands.kept) {
+        const type = commonType(operands.left.basic, operands.right.basic);
+        convert(reading, operands.left, type);
+        convert(reading, operands.right, type);
+    }
+    return operands;
 }
 
 
-private Operands convertedTo(Reading)(
+private void convert(Reading)(
     ref Reading reading,
-    in Operands operands,
+    ref Value operand,
     in BasicType type,
 ) {
-    Operands result;
-    result.left = reading.settled(castTo(reading, operands.left, type));
-    result.right = reading.settled(castTo(reading, operands.right, type));
-    return result;
+    castInPlace(reading, operand, type);
+    reading.settle(operand);
 }
 
 
@@ -237,18 +240,17 @@ private Value valueOfChain(Reading)(
     Operands operands,
 ) {
     while (true) {
-        const value = resultOfAll(reading, chain.front, operands);
+        operands.left = resultOfAll(reading, chain.front, operands);
         chain.popFront;
         if (reading.isInvalid || chain.empty)
-            return value;
+            return operands.left;
         if (isConcatenation(reading, chain.front))
             return valueFromConcatenation(
                 reading,
                 chain,
-                Nullable!Value(value),
+                Nullable!Value(operands.left),
             );
-        // Each operator is the left operand of the next one.
-        operands = operandsAfter(reading, value, chain.front);
+        readRight(reading, operands, chain.front);
     }
 }
 
@@ -261,14 +263,12 @@ private Value valueFromConcatenation(Reading)(
     ref LeftChain chain,
     in Nullable!Value left,
 ) {
-    const value = concatenated(reading, chain, left);
-    return reading.isInvalid || chain.empty
-        ? value
-        : valueOfChain(
-            reading,
-            chain,
-            operandsAfter(reading, value, chain.front),
-        );
+    Operands operands;
+    operands.left = concatenated(reading, chain, left);
+    if (reading.isInvalid || chain.empty)
+        return operands.left;
+    readRight(reading, operands, chain.front);
+    return valueOfChain(reading, chain, operands);
 }
 
 
@@ -284,7 +284,7 @@ private bool isConcatenation(Reading)(
 private Value resultOfAll(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     if (reading.isInvalid)
         return Value.init;
@@ -293,11 +293,24 @@ private Value resultOfAll(Reading)(
         return reading.invalid;
     if (!operands.areIntegers && !operands.areFloating)
         return resultOfOthers(reading, node, operands);
+    return resultOfNumbers(reading, node, operands);
+}
+
+
+// As `resultOfAll`, for operands that are both integers or both floating point
+// numbers.
+private Value resultOfNumbers(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    auto ref in Operands operands,
+) {
     const operator = reading.node(node).operator;
-    const value = operands.areIntegers
+    // `auto`: it gets the qualifiers.
+    auto value = operands.areIntegers
         ? resultOf(reading, operator, operands)
         : floatingResult(reading, node, operands);
-    return value.withQualifiersOf(operator, operands);
+    qualify(value, operator, operands);
+    return value;
 }
 
 
@@ -306,7 +319,7 @@ private Value resultOfAll(Reading)(
 private bool areComparable(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     const left = operands.left.type.unqualified;
     const right = operands.right.type.unqualified;
@@ -322,18 +335,18 @@ private bool areComparable(Reading)(
 }
 
 
-// `value`, the result of `operator` on `operands`, with the type that D gives
+// Gives `value`, the result of `operator` on `operands`, the type that D gives
 // it: a result has the qualifiers of its operands when both have one type and
 // D promotes neither.
-private Value withQualifiersOf(
-    Value value,
+private void qualify(
+    ref Value value,
     in Operator operator,
-    in Operands operands,
+    in ref Operands operands,
 ) @safe @nogc nothrow pure {
     const left = operands.left.type;
     const right = operands.right.type;
     if (operator.isComparison || value.basic != operands.left.basic)
-        return value;
+        return;
     // D converts no operand of `&`, `|` or `^` on two values of `bool`.
     const areBool = operator.isBitwise && value.basic == BasicType.bool_;
     if (operator.isShift || right == left || areBool)
@@ -343,7 +356,6 @@ private Value withQualifiersOf(
     else if (left.plain == right.plain)
         // The value of an enum and another type is no enum.
         value.type = left.plain;
-    return value;
 }
 
 
@@ -351,7 +363,7 @@ private Value withQualifiersOf(
 package Value resultOf(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     // Each expression with an operator comes here.
     pragma(inline, true);
@@ -569,7 +581,7 @@ private void guardPointers(Reading)(
 private Value arithmetic(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     if (operands.areConstant)
         return foldedOperands(reading, operator, operands);
@@ -586,7 +598,7 @@ private Value arithmetic(Reading)(
 private Value bitwise(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands written,
+    auto ref in Operands written,
 ) {
     import snakebite.frontends.rules.conversions:
         enumTargetOfBoth, enumTargetOfOperand, isKeptBeside;
@@ -622,7 +634,7 @@ private Value bitwise(Reading)(
 package Value foldedOperands(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     import snakebite.frontends.rules.constants: folded;
 
@@ -788,7 +800,7 @@ package bool isComparison(in Operator operator) @safe @nogc nothrow pure {
 private Value shift(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     import snakebite.backends.bytecode.writer: shiftHandler;
     import snakebite.language.operators.integral: ShiftPlan;
@@ -866,7 +878,7 @@ shiftOf(in Operator operator) @safe @nogc nothrow pure {
 private Value comparison(Reading)(
     ref Reading reading,
     in Operator operator,
-    in Operands operands,
+    auto ref in Operands operands,
 ) {
     import snakebite.backends.bytecode.writer: comparisonHandler;
 

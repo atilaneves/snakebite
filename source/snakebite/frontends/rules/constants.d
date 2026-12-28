@@ -10,7 +10,7 @@ import snakebite.frontends.syntax.representation: BasicType, Operator;
 
 
 // The value of an operator with one constant operand.
-package Value folded(in Operator operator, in Value operand)
+package Value folded(in Operator operator, in ref Value operand)
     @safe @nogc nothrow pure
 {
     import snakebite.failure.report: internalFailure;
@@ -34,8 +34,8 @@ package Value folded(in Operator operator, in Value operand)
 // zero and a quotient that does not fit.
 package imported!"std.typecons".Nullable!ulong folded(
     in Operator operator,
-    in Value left,
-    in Value right,
+    in ref Value left,
+    in ref Value right,
 ) @safe @nogc nothrow pure
 in (left.basic == right.basic)
 {

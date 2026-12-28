@@ -1290,19 +1290,29 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _held[index] = meaning;
     }
 
-    // Holds `meaning`, or each item of it when it is a sequence. Most are none,
-    // so the test is in line and needs no call.
-    pragma(inline, true)
+    // Holds each meaning that `meaning` stands for: see `allExpanded`.
     package void holdEach(in Meaning meaning) @safe nothrow pure {
-        if (meaning.isSequence)
-            holdItems(meaning);
-        else
-            hold(meaning);
+        allExpanded(meaning, (in Meaning item) {
+            pragma(inline, true);
+            hold(item);
+            return true;
+        });
     }
 
-    private void holdItems(in Meaning sequence) @safe nothrow pure {
-        foreach (item; itemsOf(sequence))
-            hold(item);
+    // Whether `accepts` is true for each meaning that `meaning` stands for as
+    // an argument: the items of a sequence, or only itself. The first one for
+    // which it is false is the last one that it gets.
+    pragma(inline, true)
+    package bool allExpanded(Accepts)(
+        in Meaning meaning,
+        scope Accepts accepts,
+    ) const {
+        if (!meaning.isSequence)
+            return accepts(meaning);
+        foreach (item; itemsOf(meaning))
+            if (!accepts(item))
+                return false;
+        return true;
     }
 
     // What a rule holds from now on belongs to the result.

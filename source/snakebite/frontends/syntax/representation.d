@@ -1926,6 +1926,8 @@ package(snakebite.frontends) struct Condition {
         // The rules did not come to the condition: the module does not have
         // them yet.
         waiting,
+        // The rules read the condition now.
+        inProgress,
         left,
         taken,
     }
