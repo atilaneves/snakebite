@@ -1768,7 +1768,7 @@ private Value elementOf(Reading)(
 ) {
     import snakebite.frontends.rules.expressions: lastOperand;
     import snakebite.frontends.rules.order:
-        canBeSeen, Division, heldBefore;
+        canBeSeen, Division, hold;
     import snakebite.frontends.rules.pointers: isPointer, moved;
 
     if (!isPointer(reading, base)) {
@@ -1801,7 +1801,9 @@ private Value elementOf(Reading)(
             : element(reading, operands, node);
     }
     const indexNode = reading.parts!IndexParts(node).index;
-    const pointer = heldBefore(reading, base, indexNode, Division.first);
+    // Not `auto`, which is `const` here: it gets a place that stays.
+    Value pointer = base;
+    hold(reading, pointer, indexNode, Division.first);
     const index = lastOperand(reading, indexNode);
     if (reading.isInvalid)
         return Value.init;
@@ -1953,7 +1955,7 @@ private ElementOperands elementOperandsInOrder(Reading)(
     in Reading.Mark start,
 ) {
     import snakebite.frontends.rules.order:
-        canAssign, hasDollar, heldBefore, placedBefore;
+        canAssign, hasDollar, hold, placedBefore;
 
     const parts = reading.parts!IndexParts(node);
     const isSlice = isSliceValue(reading, array);
@@ -1964,7 +1966,7 @@ private ElementOperands elementOperandsInOrder(Reading)(
     if (!isSlice)
         elements = placedBefore(reading, elements, parts.index);
     else if (isLengthFirst && isOnce)
-        elements = heldBefore(reading, elements, parts.index);
+        hold(reading, elements, parts.index);
     const arrayCode = reading.codeSince(start);
     const indexStart = reading.mark;
     // `auto`: they can change.
@@ -1991,11 +1993,10 @@ private ElementOperands elementOperandsInOrder(Reading)(
     // `auto`: the code can move.
     auto indexCode = reading.codeSince(indexStart);
     const runsAgain = canAssign(reading, parts.base) && !indexCode.runsOnce;
-    const checked = runsAgain
-        ? reading.owned(operands.index)
-        : heldBefore(reading, operands.index, parts.base);
     if (!runsAgain)
-        operands.index = checked;
+        hold(reading, operands.index, parts.base);
+    const checked =
+        runsAgain ? reading.owned(operands.index) : operands.index;
     // The check needs a slice, but not a static array.
     if (!isSlice)
         checkElement(reading, operands, checked, node);
@@ -2696,7 +2697,7 @@ private SliceOperands sliceOperands(Reading)(
     scope RepeatedParts* repeated,
 ) {
     import snakebite.frontends.rules.order:
-        canAssign, heldBefore, placedBefore;
+        canAssign, hold, placedBefore;
     import snakebite.frontends.rules.pointers: isPointer;
     import std.range: only;
 
@@ -2712,11 +2713,14 @@ private SliceOperands sliceOperands(Reading)(
     const isLate = isSeen && !isWithEffect;
     // `auto`: only an array with an effect is held.
     auto elements = reading.settled(array);
-    if (isOnce)
-        foreach (bound; only(parts.first, parts.end))
-            elements = isSlice
-                ? heldBefore(reading, elements, bound)
-                : placedBefore(reading, elements, bound);
+    if (isOnce) {
+        foreach (bound; only(parts.first, parts.end)) {
+            if (isSlice)
+                hold(reading, elements, bound);
+            else
+                elements = placedBefore(reading, elements, bound);
+        }
+    }
     // `auto`: the code can move.
     auto arrayCode =
         isSeen || isLast ? reading.codeSince(start) : Code.init;
@@ -2742,7 +2746,8 @@ private SliceOperands sliceOperands(Reading)(
         repeated.first = first;
         repeated.firstCode = reading.codeSince(firstStart);
     }
-    operands.first = heldBefore(reading, first, parts.end);
+    operands.first = first;
+    hold(reading, operands.first, parts.end);
     operands.end = boundAt(reading, dollar, parts.end);
     if (reading.isInvalid)
         return operands;

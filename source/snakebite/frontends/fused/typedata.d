@@ -32,7 +32,7 @@ package struct TypeData {
     }
 
     public void storeReference(void* place, in Address address) {
-        *cast(size_t*) place = _program.plans.wordOf(address.target);
+        _program.plans.putWord(cast(size_t*) place, address.target);
     }
 
     public void storeString(void* place, in char[] text) {
