@@ -297,7 +297,8 @@ private struct Compilation {
             : (type.isAny(BasicType.void_)
                 ? factsOfBasic(BasicType.void_)
                 : factsOf(elaboration, scope_, type));
-        const guards = writer.completeInto!(CodeWriter.Passes.forSpeed)(
+        const guards = writer.completeInto(
+            CodeWriter.Passes.forSpeed,
             function_.code,
             returnFacts,
             signatureOf(elaboration, scope_, function_),
@@ -403,7 +404,8 @@ private struct Compilation {
         import snakebite.frontends.rules.layouts: factsOf;
 
         Function code;
-        const guards = writer.completeInto!(CodeWriter.Passes.none)(
+        const guards = writer.completeInto(
+            CodeWriter.Passes.none,
             &code,
             factsOf(elaboration, elaboration.running.scope_, type),
             _program.signatureOf(/*parameters*/ null),
