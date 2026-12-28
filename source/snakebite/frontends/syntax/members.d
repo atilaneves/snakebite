@@ -403,7 +403,11 @@ private void functionOrFields(
     // The rules have no comparison of two objects, the one use of these.
     const canBeInClass = identifier == Identifiers.WellKnown.opEquals_
         || identifier == Identifiers.WellKnown.opCmp_;
-    const isMissing = Identifiers.isOperator(identifier)
+    // A `foreach` over an aggregate stops at the loop, so its functions
+    // can be kept with the other members and called by name.
+    const isForEach = identifier == Identifiers.WellKnown.opApply_
+        || identifier == Identifiers.WellKnown.opApplyReverse_;
+    const isMissing = Identifiers.isOperator(identifier) && !isForEach
         && !(canBeInClass && parser.isInClassMembers);
     if (isMissing)
         return missingInstead(parser, node, "an operator of a type");

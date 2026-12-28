@@ -11034,6 +11034,38 @@ def test_const_local_aggregates_keep_their_storage(tmp_path: Path) -> None:
     assert fused.returncode == 0, output(fused)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_foreach_hooks_are_virtual_methods(tmp_path: Path, runner: str) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        class Sequence {
+            int opApply(int value) { return value + 1; }
+            int opApplyReverse(int value) { return value - 1; }
+        }
+
+        class OtherSequence : Sequence {
+            override int opApply(int value) { return value + 2; }
+        }
+
+        void main() {
+            Sequence items = new OtherSequence;
+            assert(items.opApply(3) == 5);
+            assert(items.opApplyReverse(3) == 2);
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 def write(path: Path, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
