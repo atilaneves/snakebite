@@ -217,6 +217,7 @@ package void memberDeclaration(ref Parser parser) @safe {
     import snakebite.frontends.syntax.declarations:
         commonDeclaration, declarationsUntilClose;
     import snakebite.frontends.syntax.functions: readVisibility;
+    import snakebite.frontends.syntax.mixins: startsTemplateMixin, templateMixin;
 
     Nullable!Visibility visibility;
     // With a `:`, it is for each member after it.
@@ -239,8 +240,15 @@ package void memberDeclaration(ref Parser parser) @safe {
     const aroundThis =
         parser.ownVisibility.setUntilEnd(Nullable!Visibility.init);
     const isCommon = commonDeclaration(parser);
-    if (!isCommon)
-        functionOrFields(parser, visibility);
+    if (!isCommon) {
+        if (startsTemplateMixin(parser)) {
+            templateMixin(parser);
+            if (visibility.get(parser.memberVisibility) != Visibility.public_
+                    && !parser.isInvalid)
+                parser.missing("a non-public template mixin in a type");
+        } else
+            functionOrFields(parser, visibility);
+    }
     // dmd: "conflicting visibility attribute".
     if (!visibility.isNull && !parser.ownVisibility.isNull)
         return parser.fail;

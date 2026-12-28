@@ -277,7 +277,7 @@ package bool declareOne(Lookup)(
     import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.mixins:
-        declareMixed, isSecondDeclaration;
+        declareMixed, isSecondDeclaration, mixesIntoAggregate;
     import snakebite.frontends.rules.nesting: nestingAfterBlock;
     import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.frontends.rules.variables: isValidVariable;
@@ -290,6 +290,9 @@ package bool declareOne(Lookup)(
         case alias_, enumConstant, importedName:
             return declareMember(elaboration, scope_, node, isConditional);
         case template_:
+            if (scope_.template_(templateOf(scope_, node)).isFunction
+                    && mixesIntoAggregate(elaboration, scope_))
+                scope_.notImplemented(node, "a method from a template mixin");
             return declareMember(elaboration, scope_, node, isConditional)
                 && hasValidBody(elaboration, scope_, node);
         case enumType:
@@ -299,12 +302,16 @@ package bool declareOne(Lookup)(
                     elaboration.meaningIn(scope_, item.memberSlot).type,
                 );
         case aggregate:
+            if (mixesIntoAggregate(elaboration, scope_))
+                scope_.notImplemented(node, "a member type from a template mixin");
             return declareMember(elaboration, scope_, node, isConditional)
                 && isValidAggregate(
                     elaboration,
                     elaboration.meaningIn(scope_, item.memberSlot).type,
                 );
         case staticVariable:
+            if (mixesIntoAggregate(elaboration, scope_))
+                scope_.notImplemented(node, "a member variable from a template mixin");
             return declareMember(elaboration, scope_, node, isConditional)
                 && isValidVariable(
                     elaboration,

@@ -11712,6 +11712,66 @@ def test_fixture_fails_a_test_with_a_plain_dub_name(
         shutil.rmtree(cache / plain, ignore_errors=True)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_aggregate_template_mixin_declarations(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "mixins.d",
+        """
+        module mixins;
+
+        mixin template Checked(T) {
+            static assert(T.sizeof == int.sizeof);
+            enum injected = 11;
+        }
+
+        mixin template Nested(T) {
+            mixin Checked!T;
+        }
+        """,
+    )
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import mixins: Checked, Nested;
+
+        struct Sample {
+            int first;
+            version (all) { mixin Nested!Sample named; }
+            enum last = injected + 2;
+        }
+
+        struct Shadow {
+            int field;
+            mixin Nested!Shadow;
+            enum injected = 17;
+        }
+
+        static assert(Sample.injected == 11);
+        static assert(Sample.named.injected == 11);
+        static assert(Sample.last == 13);
+        static assert(Shadow.injected == 17);
+        static assert(Sample.sizeof == int.sizeof);
+        alias Names = __traits(allMembers, Sample);
+        alias Own = __traits(derivedMembers, Sample);
+        static assert(Names.length == 3 && Own.length == 3);
+        static assert(Names[0] == "first" && Own[0] == Names[0]);
+        static assert(Names[1] == "injected" && Own[1] == Names[1]);
+        static assert(Names[2] == "last" && Own[2] == Names[2]);
+
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+
+    assert result.returncode == 0, output(result)
+
+
 # The tests can run in parallel (see build/pytest-workers.sh) because the
 # state that they share, the `.snakebite` directory and the dub package store,
 # is keyed by project path and published with an atomic rename.
