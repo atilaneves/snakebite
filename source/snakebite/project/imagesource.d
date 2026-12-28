@@ -209,7 +209,6 @@ private extern(C++) class Collector
     // the linker when the build compiles that code and another object defines
     // the declaration.
     private extern(D) void refer(Declaration declaration) {
-        import snakebite.frontend.ast: isAbstract;
         import snakebite.frontend.dmd.mangle: mangledNameOf, nativeSymbolName;
         import snakebite.frontend.typefacts: isThreadLocalStorage;
 
@@ -223,11 +222,7 @@ private extern(C++) class Collector
         if (isDefinedByProgram(declaration))
             return;
         if (auto function_ = declaration.isFuncDeclaration) {
-            // The place of an abstract function in a vtable is null.
-            const isOnlyDeclared =
-                function_.isAbstract && function_.fbody is null;
-            if (!isOnlyDeclared
-                    && _program.linkedFunctionOf(function_) is function_
+            if (_program.linkedFunctionOf(function_) is function_
                     && !function_.isIntrinsic && _selection
                         .decisionOf(function_).route == CallSelection.Route.native
                     && !isMain(function_))
@@ -766,13 +761,15 @@ private extern(C++) class Collector
     }
 
     override void visit(ClassDeclaration declaration) {
+        import snakebite.language.statics.typeinfo: methodAt;
+
         if (_withLinkedSymbols && isDefinedByProgram(declaration)) {
             foreach (base; *declaration.baseclasses)
                 referToClass(base.sym);
             // The vtable has the inherited functions.
-            foreach (symbol; declaration.vtbl)
-                if (auto function_ = symbol.isFuncDeclaration)
-                    refer(function_);
+            foreach (slot; 0 .. declaration.vtbl.length)
+                if (auto method = declaration.methodAt(slot))
+                    refer(method);
         }
         super.visit(declaration);
     }
