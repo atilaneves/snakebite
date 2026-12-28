@@ -330,7 +330,13 @@ package struct Flow {
     }
 
     private void endFailure(Reading)(ref Reading reading, in uint guard) {
+        import snakebite.frontends.rules.jumps: leaveValue;
+
         const index = reading.numLives - 1;
+        // A `goto` out of the scope does not run the statement. The values that
+        // the statement makes get the number that the guard had, so no such
+        // `goto` can have it any more.
+        leaveValue(reading, index);
         const live = reading.live(index);
         const end = reading.numInstructions;
         // `auto`: it changes.

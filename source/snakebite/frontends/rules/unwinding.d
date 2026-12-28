@@ -383,9 +383,10 @@ package struct Unwinding {
         dropHoles(live);
     }
 
-    // `Reading.exchange` moved instructions. `moved` gives the new place of the
-    // start of a range from the old one of its first instruction.
-    package void move(Moved)(scope Moved moved) {
+    // `Reading.exchange` moved instructions from `start` on. `moved` gives the
+    // new place of the start of a range from the old one of its first
+    // instruction.
+    package void move(Moved)(in size_t start, scope Moved moved) {
         CodeRange movedRange(in CodeRange code) {
             const first = moved(code.first);
             return CodeRange(first, first + code.length);
@@ -398,7 +399,11 @@ package struct Unwinding {
                 (ValueEnd end) => Action(end),
                 (Cleanup cleanup) => Action(Cleanup(movedRange(cleanup.code))),
                 (Catch catch_) {
-                    catch_.first = moved(catch_.first);
+                    // The code that a `catch` protects comes before it, so one
+                    // at `start` is around the moved code: control still has
+                    // to come to what is first there now.
+                    if (catch_.first != start)
+                        catch_.first = moved(catch_.first);
                     return Action(catch_);
                 },
             );

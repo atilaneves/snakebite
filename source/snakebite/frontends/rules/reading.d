@@ -599,8 +599,10 @@ package struct Reading(Lookup, Writer) {
                         *place = movedEnd(place.get);
             enum oneInstruction = 1;
             if (hasUnwinding)
-                _unwinding.move((in size_t instruction) =>
-                    movedEnd(instruction + oneInstruction) - oneInstruction
+                _unwinding.move(
+                    start,
+                    (in size_t instruction) =>
+                        movedEnd(instruction + oneInstruction) - oneInstruction,
                 );
         }
     }
