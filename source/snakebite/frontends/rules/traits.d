@@ -817,7 +817,7 @@ private Nullable!Type typeOfArgument(Lookup)(
             return elaboration.valueOf(meaning).type.nullable;
         case local:
             return elaboration.locals[meaning.local].type.nullable;
-        case runtime, runtimeSlice:
+        case runtime, runtimeWithFoldablePlace, runtimeSlice:
             return meaning.runtimeType.nullable;
         case field:
             return typeOfField(elaboration, meaning).nullable;

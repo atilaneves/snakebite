@@ -21,7 +21,8 @@ import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
-import snakebite.frontends.rules.value: Access, EnumTarget, Owner, Path, Value;
+import snakebite.frontends.rules.value:
+    Access, EnumTarget, forCall, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -939,9 +940,9 @@ private Value writtenOperand(Reading)(
     const parameter = parameterForLiteral(reading, callee, number, argument);
     if (!parameter.isNull)
         return literalAsOneOf(reading, argument, [parameter.get]);
-    // `auto`: folding a cast can leave only the value.
+    // `auto`: folding the entire argument to a constant leaves only a value.
     auto value = foldedOperand(reading, argument, AllowsNoreturn.yes);
-    if (value.losesPlaceWhenFolded)
+    if (value.isConstant && value.losesPlaceWhenFolded)
         value.dropAddress;
     return value;
 }
@@ -1491,6 +1492,7 @@ private Value validCall(Reading)(
     in uint firstHeld,
     in uint firstCalled,
 ) {
+    import snakebite.frontends.rules.overloads: infersArguments;
     import snakebite.frontends.rules.requests: calledMeaning;
 
     // `auto`: the rules change it.
@@ -1512,6 +1514,7 @@ private Value validCall(Reading)(
         return reading.invalid;
     if (!isFunctionSymbol(*elaboration, meaning))
         reading.notImplemented(node, callOfTemplate);
+    const numExplicit = elaboration.numHeld - firstHeld;
     const called = calledMeaning(
         *elaboration,
         reading.source,
@@ -1523,7 +1526,14 @@ private Value validCall(Reading)(
     );
     if (!called.isValid)
         return reading.invalid;
-    return invoked(reading, node, callee.with_(called), firstCalled);
+    const function_ = elaboration.functionAt(called.function_);
+    const infers = infersArguments(
+        *elaboration,
+        elaboration.symbolOf(meaning),
+        elaboration.templateOf(function_.instance),
+        numExplicit,
+    );
+    return invoked(reading, node, callee.with_(called), firstCalled, infers);
 }
 
 
@@ -1534,6 +1544,7 @@ private Value invoked(Reading)(
     in NodeIndex node,
     in Callee callee,
     in uint firstCalled,
+    in bool infers = false,
 ) {
     import snakebite.frontends.rules.entities: isAmongMembers;
     import snakebite.frontends.rules.functions: isInferred;
@@ -1580,6 +1591,7 @@ private Value invoked(Reading)(
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
+    foldArgumentPlaces(*elaboration, function_, firstCalled, infers);
     // One that druntime has.
     const neverReturns = function_.returnType.isAny(BasicType.noreturn_);
     const isLeaving = function_.isCompiled && reading.leavingCall == node
@@ -1749,6 +1761,7 @@ private Value invokedThrough(Reading)(
     const numGiven = elaboration.callArguments.length - firstCalled;
     if (numGiven != function_.numParameters)
         return reading.invalid;
+    foldArgumentPlaces(*elaboration, function_, firstCalled);
     reading.findings.addCall(function_.findings);
     const reachesCall =
         !pointer.place.isNull && argumentsCanFinish(*elaboration, firstCalled);
@@ -1785,6 +1798,26 @@ private Value invokedThrough(Reading)(
     const result = Value.ofNew(place, type);
     addUnowned(reading, result, node);
     return result;
+}
+
+
+// Fold the arguments as for the selected function. Deduction can keep an
+// address for a reference parameter of that function.
+private void foldArgumentPlaces(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref const(DeclaredFunction) function_,
+    in uint firstCalled,
+    in bool infers = false,
+) {
+    const parameters = elaboration.parametersOf(function_);
+    foreach (i, ref argument; elaboration.callArguments.items[firstCalled .. $]) {
+        if (function_.hasThis && i == 0)
+            continue;
+        const keepsPlace = infers && i < parameters.length
+            && parameters[i].isRef;
+        argument.value.addressable =
+            argument.value.addressable.forCall(keepsPlace);
+    }
 }
 
 

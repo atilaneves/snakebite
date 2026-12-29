@@ -1004,6 +1004,7 @@ private Assignment assignmentAfterCast(Reading)(
     in Value value,
     in Type type,
 ) {
+    import snakebite.frontends.rules.typeconversions: isConstForm;
     import snakebite.frontends.rules.typetable:
         isAggregate, isClassOrInterface;
 
@@ -1018,9 +1019,9 @@ private Assignment assignmentAfterCast(Reading)(
         return value.assignment;
     const isSame =
         elaboration.valuesOf(type) == elaboration.valuesOf(value.type);
-    const isConstForm = !kind.isClassOrInterface
-        && type == elaboration.qualified(value.type, Qualifiers.const_);
-    if (isSame || isConstForm)
+    const isConst = !kind.isClassOrInterface
+        && isConstForm(*elaboration, value.type, type);
+    if (isSame || isConst)
         return value.assignment;
     // `visitCast` of `optimize.d` takes a cast away that changes only the
     // qualifiers, and one to a base class.

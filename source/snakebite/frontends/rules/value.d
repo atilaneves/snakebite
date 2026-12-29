@@ -263,7 +263,7 @@ package enum Addressable : ubyte {
     no,
     // D did not say: this frontend stops where that has an effect.
     unknown,
-    // Calls and ref returns fold the cast of a constant to a value.
+    // A cast of a constant can lose its place when dmd folds it.
     untilFolded,
     yes,
 }
@@ -271,6 +271,17 @@ package enum Addressable : ubyte {
 
 package bool hasKnownAddress(in Addressable state) @safe @nogc nothrow pure {
     return state >= Addressable.untilFolded;
+}
+
+
+// Deduction asks dmd to keep the place of a reference argument when it folds
+// an arm of a runtime choice. Ordinary calls fold the cast to a value.
+package Addressable forCall(in Addressable state, in bool keepsPlace)
+    @safe @nogc nothrow pure
+{
+    return state == Addressable.untilFolded && !keepsPlace
+        ? Addressable.no
+        : state;
 }
 
 

@@ -12380,6 +12380,42 @@ void main() {{
 
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize("left, right, referent", [
+    pytest.param("int*", "immutable(int)*", "const(int)", id="immutable"),
+    pytest.param("int*", "immutable(int*)", "const(int)", id="whole-immutable"),
+    pytest.param(
+        "immutable(int)*", "shared(int)*", "shared(const(int))", id="shared",
+    ),
+])
+def test_conditional_pointer_qualifier_merge_keeps_both_places(
+    tmp_path: Path, runner: str, left: str, right: str, referent: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+void clear(ref {referent}* value) {{ value = null; }}
+void check(bool flag, {left} a, {right} b) {{
+    static assert(is(typeof(flag ? a : b) == {referent}*));
+    static assert(is(typeof(&(flag ? a : b)) == {referent}**));
+    clear(flag ? a : b);
+    assert((a is null) == flag);
+    assert((b is null) == !flag);
+}}
+void main() {{
+    int a = 1, b = 2;
+    check(true, cast({left}) &a, cast({right}) &b);
+    check(false, cast({left}) &a, cast({right}) &b);
+}}
+""",
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 def test_conditional_qualifier_conversion_checks_a_stopped_arm(
     tmp_path: Path, runner: str,
 ) -> None:
@@ -12431,6 +12467,52 @@ def test_folded_conditional_refuses_a_constant_converted_for_a_call(
             static assert(__traits(compiles, takeConst(true ? known : known)));
         }
         void main() { check(false, 2); }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_nested_folded_conditional_binds_a_deduced_ref_parameter(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        int take(T)(ref T value) {
+            static assert(is(T == int));
+            const before = value;
+            value = 7;
+            return before;
+        }
+        void takeInt(ref int value) {}
+        int plainFirst(long value) { return 4; }
+        int plainFirst(T)(ref T value) { return 5; }
+        int templateFirst(T)(ref T value) { return 5; }
+        int templateFirst(long value) { return 4; }
+        void noMatch(ref int value) {}
+        void noMatch(T)(ref T value) {}
+        void check(bool flag) {
+            int a = 2, b = 3;
+            const int c = 1;
+            static assert(!__traits(compiles, take(true ? c : a)));
+            static assert(!__traits(compiles, take!int(flag ? (true ? c : a) : b)));
+            static assert(!__traits(compiles, takeInt(flag ? (true ? c : a) : b)));
+            static assert(!__traits(compiles, noMatch(flag ? (true ? c : a) : b)));
+            static assert(!__traits(compiles, take(a + b)));
+            assert(plainFirst(flag ? (true ? c : a) : b) == 4);
+            assert(templateFirst(flag ? (true ? c : a) : b) == 4);
+            assert(take(flag ? (true ? c : a) : b) == (flag ? 1 : 3));
+            static assert(!__traits(compiles, take(a - b)));
+            assert(a == 2);
+            assert(b == (flag ? 3 : 7));
+        }
+        void main() { check(false); check(true); }
         """,
     )
     result = (

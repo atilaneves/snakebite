@@ -219,7 +219,7 @@ private Meaning runtimeArgument(Lookup)(
     in imported!"snakebite.frontends.rules.elaboration".CallArgument argument,
 ) {
     const value = &argument.value;
-    // dmd folds an argument before it looks for the function.
+    // The candidate can keep the address when dmd folds the argument.
     const type = value.foldedType;
     if (!type.isBasic && !value.isConstant
             && elaboration.kindOf(type) == TypeTable.Kind.dynamicArray) {
@@ -229,7 +229,7 @@ private Meaning runtimeArgument(Lookup)(
                     && item.operator == Operator.concatenate))
             return Meaning.ofRuntimeSlice(type, value.hasAddress);
     }
-    return Meaning.ofRuntime(type, value.hasAddress);
+    return Meaning.ofRuntime(type, value.addressable);
 }
 
 
@@ -822,7 +822,7 @@ private Meaning newMeaning(Lookup)(
     import snakebite.frontends.rules.laternames: checkNoLaterName;
     import snakebite.frontends.rules.nesting:
         checkOrigin, countedFunction, nestingOfBlock, originIn;
-    import snakebite.frontends.rules.overloads: autoRefsOf, choose;
+    import snakebite.frontends.rules.overloads: autoRefsOf, CallFolding, choose;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
@@ -834,7 +834,8 @@ private Meaning newMeaning(Lookup)(
     const origin = originIn(elaboration, scope_);
     if (!elaboration.symbolOf(symbol).instance.isNone)
         checkNoLaterName(elaboration, symbol);
-    const chosen = choose(elaboration, symbol, arguments, origin);
+    CallFolding folding;
+    const chosen = choose(elaboration, symbol, arguments, origin, folding);
     const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
         == Template.Form.functionTemplate;
     const isValid = !chosen.isNone && (!isOfFunction
@@ -852,7 +853,7 @@ private Meaning newMeaning(Lookup)(
     if (isOfFunction)
         elaboration.setOrigin(chosen, origin);
     const autoRefs = isOfFunction
-        ? autoRefsOf(elaboration, chosen, arguments)
+        ? autoRefsOf(elaboration, chosen, arguments, folding)
         : AutoRefs.init;
     const same = sameInstance(elaboration, symbol, request, chosen, autoRefs);
     elaboration.answer(request, same);

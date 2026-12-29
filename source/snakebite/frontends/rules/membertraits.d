@@ -190,7 +190,8 @@ package Meaning declaredName(Lookup)(
             const own = elaboration.variableAt(meaning.variable);
             return nameMeaning(elaboration, own.name);
         }
-        case value, sequence, function_, local, runtime, runtimeSlice,
+        case value, sequence, function_, local, runtime,
+                runtimeWithFoldablePlace, runtimeSlice,
                 runtimeOfEnum,
                 container, module_:
             scope_.notImplemented(node, "the name of this");

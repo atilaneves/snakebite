@@ -28,6 +28,14 @@ package enum Match : ubyte {
 }
 
 
+// Whether `to` is the const form of the whole type `from`.
+package bool isConstForm(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    return types.qualified(from, Qualifiers.const_) == to;
+}
+
+
 // How well D converts a value of the type `from` to `to` with no cast, when
 // nothing is known of the value.
 package Match conversionOf(Lookup)(

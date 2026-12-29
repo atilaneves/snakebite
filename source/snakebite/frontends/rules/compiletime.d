@@ -712,7 +712,7 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.locals[meaning.local].type);
         case variable:
             return Meaning(elaboration.variableAt(meaning.variable).type);
-        case runtime, runtimeSlice, runtimeOfEnum:
+        case runtime, runtimeWithFoldablePlace, runtimeSlice, runtimeOfEnum:
             return Meaning(elaboration.runtimeTypeOf(meaning));
         case field: {
             // In a member, a name alone is the field of `this`.

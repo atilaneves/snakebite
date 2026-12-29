@@ -41,6 +41,14 @@ package Arm armOf(Lookup)(
 }
 
 
+// The common type of two arms and whether D gets it by joining pointer
+// qualifiers without casting the arms.
+package struct CommonType {
+    package Type type;
+    package bool joinsPointerQualifiers;
+}
+
+
 // The type that D gives the `?:` at `node` with the arms `first` and `second`,
 // or null when it has none for them.
 package Nullable!Type commonTypeOf(Lookup)(
@@ -50,18 +58,33 @@ package Nullable!Type commonTypeOf(Lookup)(
     in Arm first,
     in Arm second,
 ) {
+    const common = commonTypeWithArms(elaboration, scope_, node, first, second);
+    return common.isNull ? Nullable!Type.init : common.get.type.found;
+}
+
+
+// The common type and the result of the pointer qualifier merge.
+package Nullable!CommonType commonTypeWithArms(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Arm first,
+    in Arm second,
+) {
     const left = first._type;
     const right = second._type;
     if (left == right)
-        return left.found;
+        return left.found.withArms;
     const leftNeverReturns = left.isAny(BasicType.noreturn_);
     if (leftNeverReturns || right.isAny(BasicType.noreturn_)) {
         const other = leftNeverReturns ? right : left;
         // DMD needs an initial value of the other type for this conversion.
-        return other.isAny(BasicType.void_) ? Nullable!Type.init : other.found;
+        return other.isAny(BasicType.void_)
+            ? Nullable!CommonType.init
+            : other.found.withArms;
     }
     if (left.isAny(BasicType.void_) || right.isAny(BasicType.void_))
-        return Type(BasicType.void_).found;
+        return Type(BasicType.void_).found.withArms;
     if (first._isLiteral || second._isLiteral)
         scope_.notImplemented(
             node,
@@ -76,6 +99,15 @@ package Nullable!Type commonTypeOf(Lookup)(
             "a `?:` of two static arrays with different types",
         );
     return merged(elaboration, scope_, node, first, second);
+}
+
+
+private Nullable!CommonType withArms(in Nullable!Type type)
+    @safe @nogc nothrow pure
+{
+    return type.isNull
+        ? Nullable!CommonType.init
+        : Nullable!CommonType(CommonType(type.get));
 }
 
 
@@ -102,7 +134,7 @@ private bool isNull(Lookup)(
 }
 
 
-private Nullable!Type merged(Lookup)(
+private Nullable!CommonType merged(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -112,7 +144,7 @@ private Nullable!Type merged(Lookup)(
     const isSameEnum = first._type.unqualified == second._type.unqualified
         && elaboration.kindOf(first._type) == TypeTable.Kind.enum_;
     if (isSameEnum)
-        return withMerged(first._type, second._type).found;
+        return withMerged(first._type, second._type).found.withArms;
 
     // The type of the first arm, when the two arms become the same in the
     // course of the search.
@@ -126,9 +158,9 @@ private Nullable!Type merged(Lookup)(
         const right = second._type;
         if (left.isBasic && right.isBasic && left.basic.isArithmetic
                 && right.basic.isArithmetic)
-            return commonTypeOfNumbers(left, right);
+            return commonTypeOfNumbers(left, right).withArms;
         if (left == right)
-            return own.found;
+            return own.found.withArms;
 
         const leftKind = elaboration.kindOf(left);
         const rightKind = elaboration.kindOf(right);
@@ -141,45 +173,51 @@ private Nullable!Type merged(Lookup)(
         demandAliases(elaboration, left);
         demandAliases(elaboration, right);
         if (left.isAny(BasicType.null_) || right.isAny(BasicType.null_))
-            return ofNull(elaboration, left, right);
+            return ofNull(elaboration, left, right).withArms;
         const arePointers = leftKind == TypeTable.Kind.pointer
             && rightKind == TypeTable.Kind.pointer;
         if (arePointers) {
             const common = ofPointers(elaboration, own, left, right);
             if (!common.isNull)
-                return common;
+                return common.withArms;
             const isLast = elaboration.nextOf(left).qualifiers
                 == elaboration.nextOf(right).qualifiers;
             if (isLast)
-                return Nullable!Type.init;
+                return Nullable!CommonType.init;
         } else {
             const common = ofArrays(elaboration, first, second);
             if (!common.isNull)
-                return common;
+                return common.withArms;
         }
 
         if (leftKind.hasMembers && left.unqualified == right.unqualified) {
             if (!canMerge(left, right))
-                return Nullable!Type.init;
-            return withMerged(left, right).found;
+                return Nullable!CommonType.init;
+            return withMerged(left, right).found.withArms;
         }
         if (leftKind.isClassOrInterface || rightKind.isClassOrInterface) {
             const common = ofConversion(elaboration, left, right);
             if (common.isNull)
                 scope_.notImplemented(node, "a `?:` with this class as an arm");
-            return common;
+            return common.withArms;
         }
         const haveNext = leftKind.isReference && rightKind.isReference
             && elaboration.nextOf(left).qualifiers
                 != elaboration.nextOf(right).qualifiers;
         if (!haveNext)
-            return ofLast(elaboration, first, second);
+            return ofLast(elaboration, first, second).withArms;
         const qualifiers = sharedQualifiers(elaboration, first, second);
         if (qualifiers.isNull)
-            return Nullable!Type.init;
+            return Nullable!CommonType.init;
         first._type = withNext(elaboration, left, qualifiers.get);
         second._type = withNext(elaboration, right, qualifiers.get);
         own = first._type;
+        // DMD's pointer qualifier retry changes the types used in the
+        // search. Equal types end the search without a cast of either arm.
+        if (arePointers && own == second._type)
+            return Nullable!CommonType(
+                CommonType(own, /*joinsPointerQualifiers*/ true),
+            );
     }
 }
 

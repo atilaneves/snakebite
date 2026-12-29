@@ -11,7 +11,7 @@ import snakebite.frontends.rules.conversions:
     conversionsAfterCast, conversionsOf, enumTargetOfBoth, enumTargetOfOperand,
     isKeptBeside;
 import snakebite.frontends.rules.commontypes:
-    armOf, commonTypeOf, commonTypeOfNumbers;
+    armOf, CommonType, commonTypeOfNumbers, commonTypeWithArms;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
     AllowsNoreturn, anyOperand, castRange, castTo, expression,
@@ -733,7 +733,11 @@ package Value conditionalValue(Reading)(
     if (keepsPlace && !isInPlace) {
         // `auto`: both arms give facts about the selected place.
         auto result = placeOfArms(
-            reading, first, second, storage.get._type, afterFirst,
+            reading,
+            first,
+            second,
+            storage.get._type,
+            afterFirst,
         );
         result.addressable = storage.get._addressable;
         result.points = joinOwners(first.points, second.points);
@@ -998,16 +1002,17 @@ private Nullable!ArmStorage storageOfArms(Reading)(
     const secondType = withNoQualifiers(*reading.elaboration, second.type);
     if (firstType != secondType)
         return Nullable!ArmStorage.init;
-    const common = typeOfConditionalArms(reading, first, second, node);
-    if (common.isNull
-            || firstType != withNoQualifiers(*reading.elaboration, common.get))
+    const common = commonOfConditionalArms(reading, first, second, node);
+    if (common.isNull)
         return Nullable!ArmStorage.init;
-    const type = common.get;
-    const keeps = keepsArmPlace(reading, first.type, type)
-        && keepsArmPlace(reading, second.type, type);
-    return Nullable!ArmStorage(
-        ArmStorage(type, keeps ? addressable : Addressable.no),
-    );
+    const type = common.get.type;
+    if (firstType != withNoQualifiers(*reading.elaboration, type))
+        return Nullable!ArmStorage.init;
+    const keeps = common.get.joinsPointerQualifiers
+        || (keepsArmPlace(reading, first.type, type)
+            && keepsArmPlace(reading, second.type, type));
+    const result = keeps ? addressable : Addressable.no;
+    return Nullable!ArmStorage(ArmStorage(type, result));
 }
 
 
@@ -1030,12 +1035,12 @@ private bool keepsArmPlace(Reading)(
 
 
 private bool paintsConst(Reading)(ref Reading reading, in Type from, in Type to) {
-    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
-    import snakebite.frontends.syntax.representation: Qualifiers;
+    import snakebite.frontends.rules.typeconversions:
+        conversionOf, isConstForm, Match;
 
     // `auto`: the qualifier and conversion rules change the type table.
     auto elaboration = reading.elaboration;
-    return elaboration.qualified(from, Qualifiers.const_) == to
+    return isConstForm(*elaboration, from, to)
         && conversionOf(*elaboration, from, to) == Match.qualifies;
 }
 
@@ -1286,7 +1291,18 @@ package Nullable!Type typeOfConditionalArms(Reading)(
     auto ref in Value second,
     in NodeIndex node,
 ) {
-    return commonTypeOf(
+    const common = commonOfConditionalArms(reading, first, second, node);
+    return common.isNull ? Nullable!Type.init : Nullable!Type(common.get.type);
+}
+
+
+private Nullable!CommonType commonOfConditionalArms(Reading)(
+    ref Reading reading,
+    auto ref in Value first,
+    auto ref in Value second,
+    in NodeIndex node,
+) {
+    return commonTypeWithArms(
         *reading.elaboration,
         reading.source,
         node,
