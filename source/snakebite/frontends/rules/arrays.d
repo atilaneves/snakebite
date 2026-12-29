@@ -58,6 +58,8 @@ package Value elementsAssignment(Reading)(
     assignElements(reading, target, parts.value, node, kept);
     if (reading.isInvalid)
         return Value.init;
+    if (target.slice.isUnreachable)
+        return target.slice;
     reading.addAssignment;
     // `auto`: it gets what D knows of the assignment.
     auto result = target.slice.reinterpreted(target.slice.type);
@@ -148,7 +150,7 @@ private void assignElements(Reading)(
     in NodeIndex node,
     in Kept kept,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
     // `auto`: the rules change it.
@@ -161,6 +163,10 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        if (target.slice.isUnreachable || from.isUnreachable) {
+            target.slice = Value.unreachable(target.slice.type);
+            return;
+        }
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
@@ -200,7 +206,9 @@ private void assignElements(Reading)(
             copy(literal, /*isLiteral*/ true);
         return;
     }
-    const value = reading.settled(anyOperand(reading, valueNode));
+    const value = reading.settled(
+        anyOperand(reading, valueNode, AllowsNoreturn.yes),
+    );
     if (reading.isInvalid)
         return;
     const isNull = value.type.isAny(BasicType.null_)
@@ -226,6 +234,10 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        if (target.slice.isUnreachable || loaded.isUnreachable) {
+            target.slice = Value.unreachable(target.slice.type);
+            return;
+        }
         if (!wholeReference(reading, targetNode).isNull)
             refuseNext(reading);
         reading.fillElements(
@@ -501,7 +513,8 @@ package Value valueFor(Reading)(
     in Type type,
     in IsInitial isInitial,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand, converted;
+    import snakebite.frontends.rules.expressions:
+        AllowsNoreturn, anyOperand, converted;
     import snakebite.frontends.rules.lifetimes:
         addUnowned, finishCopy, hasLifetime, StoredValue;
 
@@ -516,9 +529,14 @@ package Value valueFor(Reading)(
         return converted(reading, node, type);
     // The value can be the one of each element.
     reading.takeWanted;
-    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    const value = reading.readFolded(
+        node,
+        () => anyOperand(reading, node, AllowsNoreturn.yes),
+    );
     if (reading.isInvalid)
         return Value.init;
+    if (value.type.isAny(BasicType.noreturn_))
+        return implicitlyConverted(reading, value, type, node);
     // Such a value can be a slice.
     const kind = elaboration.kindOf(value.type);
     const canBeSlice = value.type.isAny(BasicType.null_)
@@ -609,15 +627,17 @@ private Value structFor(Reading)(
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
     import snakebite.frontends.rules.calls: constructedFrom;
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand;
     import snakebite.frontends.rules.meanings: Meaning;
     import snakebite.frontends.rules.reading: Wanted;
     import snakebite.frontends.syntax.identifiers: Identifiers;
 
     const wanted = reading.wanted;
-    const value = anyOperand(reading, node);
+    const value = anyOperand(reading, node, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Value.init;
+    if (value.type.isAny(BasicType.noreturn_))
+        return implicitlyConverted(reading, value, type, node);
     const constructor = value.type.unqualified == type.unqualified
         ? Meaning.unset
         : memberOf(

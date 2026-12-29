@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typeconversions:
-    conversionOf, isArithmetic, Match;
+    castForm, CastForm, conversionOf, isArithmetic, Match;
 import snakebite.frontends.rules.typetable:
     hasMembers, isAggregate, isArray, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -41,6 +41,26 @@ package Arm armOf(Lookup)(
 }
 
 
+// The common type and the pointer joins that need no cast of the arms.
+package struct CommonType {
+    package enum PointerJoin {
+        ordinary,
+        qualifiers,
+        voidReferent,
+    }
+
+    package Type type;
+    package PointerJoin pointerJoin;
+
+    // A pointer join can find a common type without casting either arm.
+    package CastForm formOfArm(ref TypeTable types, in Type arm) const {
+        return pointerJoin == PointerJoin.ordinary
+            ? castForm(types, arm, type, /*isImplicit*/ true)
+            : CastForm.unchanged;
+    }
+}
+
+
 // The type that D gives the `?:` at `node` with the arms `first` and `second`,
 // or null when it has none for them.
 package Nullable!Type commonTypeOf(Lookup)(
@@ -50,14 +70,33 @@ package Nullable!Type commonTypeOf(Lookup)(
     in Arm first,
     in Arm second,
 ) {
+    const common = commonTypeWithArms(elaboration, scope_, node, first, second);
+    return common.isNull ? Nullable!Type.init : common.get.type.found;
+}
+
+
+// The common type and whether the arms stay as they are in a pointer join.
+package Nullable!CommonType commonTypeWithArms(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Arm first,
+    in Arm second,
+) {
     const left = first._type;
     const right = second._type;
-    if (left == right || right.isAny(BasicType.noreturn_))
-        return left.found;
-    if (left.isAny(BasicType.noreturn_))
-        return right.found;
+    if (left == right)
+        return left.found.withArms;
+    const leftNeverReturns = left.isAny(BasicType.noreturn_);
+    if (leftNeverReturns || right.isAny(BasicType.noreturn_)) {
+        const other = leftNeverReturns ? right : left;
+        // DMD needs an initial value of the other type for this conversion.
+        return other.isAny(BasicType.void_)
+            ? Nullable!CommonType.init
+            : other.found.withArms;
+    }
     if (left.isAny(BasicType.void_) || right.isAny(BasicType.void_))
-        return Type(BasicType.void_).found;
+        return Type(BasicType.void_).found.withArms;
     if (first._isLiteral || second._isLiteral)
         scope_.notImplemented(
             node,
@@ -72,6 +111,15 @@ package Nullable!Type commonTypeOf(Lookup)(
             "a `?:` of two static arrays with different types",
         );
     return merged(elaboration, scope_, node, first, second);
+}
+
+
+private Nullable!CommonType withArms(in Nullable!Type type)
+    @safe @nogc nothrow pure
+{
+    return type.isNull
+        ? Nullable!CommonType.init
+        : Nullable!CommonType(CommonType(type.get));
 }
 
 
@@ -98,7 +146,7 @@ private bool isNull(Lookup)(
 }
 
 
-private Nullable!Type merged(Lookup)(
+private Nullable!CommonType merged(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
@@ -108,7 +156,7 @@ private Nullable!Type merged(Lookup)(
     const isSameEnum = first._type.unqualified == second._type.unqualified
         && elaboration.kindOf(first._type) == TypeTable.Kind.enum_;
     if (isSameEnum)
-        return withMerged(first._type, second._type).found;
+        return withMerged(first._type, second._type).found.withArms;
 
     // The type of the first arm, when the two arms become the same in the
     // course of the search.
@@ -122,9 +170,9 @@ private Nullable!Type merged(Lookup)(
         const right = second._type;
         if (left.isBasic && right.isBasic && left.basic.isArithmetic
                 && right.basic.isArithmetic)
-            return commonTypeOfNumbers(left, right);
+            return commonTypeOfNumbers(left, right).withArms;
         if (left == right)
-            return own.found;
+            return own.found.withArms;
 
         const leftKind = elaboration.kindOf(left);
         const rightKind = elaboration.kindOf(right);
@@ -137,7 +185,7 @@ private Nullable!Type merged(Lookup)(
         demandAliases(elaboration, left);
         demandAliases(elaboration, right);
         if (left.isAny(BasicType.null_) || right.isAny(BasicType.null_))
-            return ofNull(elaboration, left, right);
+            return ofNull(elaboration, left, right).withArms;
         const arePointers = leftKind == TypeTable.Kind.pointer
             && rightKind == TypeTable.Kind.pointer;
         if (arePointers) {
@@ -147,35 +195,39 @@ private Nullable!Type merged(Lookup)(
             const isLast = elaboration.nextOf(left).qualifiers
                 == elaboration.nextOf(right).qualifiers;
             if (isLast)
-                return Nullable!Type.init;
+                return Nullable!CommonType.init;
         } else {
             const common = ofArrays(elaboration, first, second);
             if (!common.isNull)
-                return common;
+                return common.withArms;
         }
 
         if (leftKind.hasMembers && left.unqualified == right.unqualified) {
             if (!canMerge(left, right))
-                return Nullable!Type.init;
-            return withMerged(left, right).found;
+                return Nullable!CommonType.init;
+            return withMerged(left, right).found.withArms;
         }
         if (leftKind.isClassOrInterface || rightKind.isClassOrInterface) {
             const common = ofConversion(elaboration, left, right);
             if (common.isNull)
                 scope_.notImplemented(node, "a `?:` with this class as an arm");
-            return common;
+            return common.withArms;
         }
         const haveNext = leftKind.isReference && rightKind.isReference
             && elaboration.nextOf(left).qualifiers
                 != elaboration.nextOf(right).qualifiers;
         if (!haveNext)
-            return ofLast(elaboration, first, second);
+            return ofLast(elaboration, first, second).withArms;
         const qualifiers = sharedQualifiers(elaboration, first, second);
         if (qualifiers.isNull)
-            return Nullable!Type.init;
+            return Nullable!CommonType.init;
         first._type = withNext(elaboration, left, qualifiers.get);
         second._type = withNext(elaboration, right, qualifiers.get);
         own = first._type;
+        // DMD's pointer qualifier retry changes the types used in the
+        // search. Equal types end the search without a cast of either arm.
+        if (arePointers && own == second._type)
+            return withoutPointerCasts(own, CommonType.PointerJoin.qualifiers);
     }
 }
 
@@ -255,7 +307,7 @@ private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
 
 // The common type of two pointers. It is null when there is none, or when the
 // rules for the qualifiers of what they point to can give one.
-private Nullable!Type ofPointers(Lookup)(
+private Nullable!CommonType ofPointers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type own,
     in Type left,
@@ -264,21 +316,30 @@ private Nullable!Type ofPointers(Lookup)(
     const next = elaboration.nextOf(left);
     const other = elaboration.nextOf(right);
     if (next == other)
-        return own.found;
+        return own.found.withArms;
+    // DMD takes the type of the void pointer before it tries a conversion.
     if (next.isAny(BasicType.void_))
-        return left.found;
+        return withoutPointerCasts(left, CommonType.PointerJoin.voidReferent);
     if (other.isAny(BasicType.void_))
-        return right.found;
+        return withoutPointerCasts(right, CommonType.PointerJoin.voidReferent);
     const converted = ofConversion(elaboration, left, right);
     if (!converted.isNull || next.qualifiers != other.qualifiers)
-        return converted;
+        return converted.withArms;
     return ofConversion(
         elaboration,
         elaboration
             .pointerTo(elaboration.qualified(next, Qualifiers.const_)),
         elaboration
             .pointerTo(elaboration.qualified(other, Qualifiers.const_)),
-    );
+    ).withArms;
+}
+
+
+private Nullable!CommonType withoutPointerCasts(
+    in Type type,
+    in CommonType.PointerJoin join,
+) @safe @nogc nothrow pure {
+    return Nullable!CommonType(CommonType(type, join));
 }
 
 

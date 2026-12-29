@@ -67,23 +67,26 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
         const operandCode = reading.codeSince(beforeOperand);
         if (isElement)
             reading.exchange(targetCode.first, targetCode.end);
-        target = withOwnPlace(reading, target);
-        if (!isElement)
-            reading.exchange(operandCode.first, operandCode.end);
+        if (!operand._value.isUnreachable) {
+            target = withOwnPlace(reading, target);
+            if (!isElement)
+                reading.exchange(operandCode.first, operandCode.end);
+        }
     }
     final switch (operand._kind) with (Operand.Kind) {
         case array:
             addArray(reading, node, target, operand._value);
-            return target;
+            break;
         case element:
             addElement(reading, node, target, operand._value);
-            return target;
+            break;
         case character:
             addCharacter(reading, target, operand._value);
-            return target;
+            break;
         case none:
             return reading.invalid;
     }
+    return operand._value.isUnreachable ? target.withoutStorage : target;
 }
 
 
@@ -133,7 +136,7 @@ private Operand operandOf(Reading)(
     in Type type,
 ) {
     import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
-    import snakebite.frontends.rules.expressions: anyOperand,
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand,
         implicitlyConverted;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.reading: canConvert;
@@ -153,7 +156,10 @@ private Operand operandOf(Reading)(
             ? Operand(Operand.Kind.element, literal)
             : literalByType(reading, node, literal, type);
     }
-    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    const value = reading.readFolded(
+        node,
+        () => anyOperand(reading, node, AllowsNoreturn.yes),
+    );
     if (reading.isInvalid)
         return Operand.init;
     Value as(in Type wanted) {
@@ -227,10 +233,11 @@ private void addElement(Reading)(
     import snakebite.frontends.rules.lifetimes: construct;
 
     const element = reading.settled(operand);
-    const Value[2] arguments =
-        [target, Value.ofConstant(/*constant*/ 1, BasicType.ulong_)];
+    const one = Value.ofConstant(/*constant*/ 1, BasicType.ulong_);
+    const numElements = element.isUnreachable ? one.withoutStorage : one;
+    const Value[2] arguments = [target, numElements];
     callOfObject(reading, node, ObjectMember._d_arrayappendcTX, arguments);
-    if (!reading.isInvalid)
+    if (!reading.isInvalid && !target.isUnreachable && !element.isUnreachable)
         construct(
             reading,
             element,
@@ -287,6 +294,8 @@ private void addCharacter(Reading)(
     in Value character,
 ) {
     reading.findings.nogc = Finding.broken;
+    if (target.isUnreachable || character.isUnreachable)
+        return;
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg;
         import snakebite.native.value: TypeFacts;

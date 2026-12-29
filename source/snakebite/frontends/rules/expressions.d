@@ -96,6 +96,8 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 : valueOf(reading, entityOf(reading, node), node);
         case new_:
             return newValue(reading, node);
+        case assert_:
+            return assertion(reading, node);
         case dollar:
             return reading.dollar.isUsable
                 ? reading.dollar
@@ -120,12 +122,119 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
             internalFailure(text(item.kind, " is not an expression"));
     }
+}
+
+
+// The condition runs before the message, and success skips the message.
+private Value assertion(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.frontends.rules.pointers: makeCondition;
+    import snakebite.frontends.rules.typetable: isClassOrInterface;
+    import snakebite.frontends.rules.value: Truth;
+    import snakebite.frontends.syntax.representation: AssertParts;
+    import snakebite.language.call.druntimehook: defaultAssertMessage;
+
+    const parts = reading.parts!AssertParts(node);
+    // `auto`: it becomes a condition.
+    auto condition = anyOperand(reading, parts.condition, AllowsNoreturn.yes);
+    if (reading.elaboration.kindOf(condition.type).isClassOrInterface)
+        reading.notImplemented(node, "an `assert` of an object");
+    makeCondition(reading, condition, parts.condition);
+    reading.settle(condition);
+    if (reading.isInvalid)
+        return Value.init;
+    // DMD folds an assertion condition before checking for an assignment.
+    if (condition.assignment == Assignment.itself)
+        return reading.invalid;
+    if (condition.assignment == Assignment.belowCastAndDropped)
+        reading.notImplemented(node, "an `assert` of an assignment");
+    reading.addEffect;
+    const noMessage = reading.isAbsent(parts.message);
+    const neverContinues = condition.isUnreachable;
+    if (noMessage) {
+        static if (Reading.hasCode)
+            if (!neverContinues && condition.truth != Truth.alwaysTrue)
+                reading.checkAssertion(
+                    reading.placeOf(condition),
+                    reading.factsOf(condition.type).size,
+                    defaultAssertMessage(isInUnittest(reading)),
+                    reading.elaboration.fileNameOf(reading.source, node),
+                    reading.elaboration.lineOf(reading.source, node),
+                );
+    } else if (neverContinues || condition.truth == Truth.alwaysTrue) {
+        reading.uncoded({ assertionMessage(reading, node, parts.message); });
+    } else {
+        import snakebite.backends.bytecode.writer: CodeWriter;
+
+        CodeWriter.PendingJumps success;
+        if (condition.truth == Truth.unknown)
+            reading.addPending(
+                success,
+                reading.branch(
+                    /*jumpWhen*/ true,
+                    reading.placeOf(condition),
+                    reading.factsOf(condition.type).size,
+                ),
+            );
+        assertionMessage(reading, node, parts.message);
+        reading.resolveHere(success);
+    }
+    if (condition.truth == Truth.alwaysFalse)
+        return Value.unreachable;
+    return neverContinues ? Value.unreachable(Type(BasicType.void_)) : Value.init;
+}
+
+
+// Whether the source of the reading is directly in a `unittest` block.
+private bool isInUnittest(Reading)(ref Reading reading) {
+    import snakebite.start.data: StartRole;
+
+    const instance = reading.source.instance;
+    if (instance.isNone)
+        return false;
+    const role = reading.elaboration.templateOf(instance).startRole;
+    return !role.isNull && role.get == StartRole.unitTest;
+}
+
+
+// The runtime hook takes the message after its temporaries end.
+private void assertionMessage(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in NodeIndex message,
+) {
+    import snakebite.frontends.rules.lifetimes: resultAtEnd;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+    import snakebite.language.call.druntimehook: DruntimeHook;
+    import snakebite.language.traversal.expressionend: FullExpressionEnd;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const character =
+        elaboration.qualified(Type(BasicType.char_), Qualifiers.const_);
+    const text = elaboration.arrayOf(character);
+    const first = reading.firstTemporary.setUntilEnd(reading.numLives);
+    const convertedMessage = converted(reading, message, text);
+    if (convertedMessage.isUnreachable)
+        return;
+    const result = resultAtEnd(
+        reading, convertedMessage, FullExpressionEnd.Position.assertMessage,
+        message,
+    );
+    static if (Reading.hasCode)
+        if (!reading.isInvalid)
+            reading.raiseAssertion(
+                elaboration.planOf(DruntimeHook.assertMessage),
+                reading.placeOf(reading.owned(result)),
+                elaboration.fileNameOf(reading.source, node).length,
+                elaboration.fileNameAddress(reading.source, node),
+                elaboration.lineOf(reading.source, node),
+            );
 }
 
 
@@ -242,21 +351,44 @@ private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
 }
 
 
-// As `expression`, for an operand: an expression with no value is an error.
-package Value anyOperand(Reading)(ref Reading reading, in NodeIndex node) {
-    // `auto`: one variable for each result, so that no copy of it is necessary.
-    auto value = expression(reading, node);
-    if (!value.isUsable)
-        value = reading.invalid;
-    return value;
+// Whether D accepts an operand whose type is `noreturn`.
+package enum AllowsNoreturn : bool {
+    no,
+    yes,
+}
+
+
+// As `expression`, for an operand. A typed use can also accept `noreturn`.
+package Value anyOperand(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
+) {
+    const value = expression(reading, node);
+    return checkedOperand(reading, value, allowsNoreturn);
+}
+
+
+private Value checkedOperand(Reading)(
+    ref Reading reading,
+    in ref Value value,
+    in AllowsNoreturn allowsNoreturn,
+) {
+    const hasOperand = value.isTypedOperand
+        || (allowsNoreturn && value.type.isAny(BasicType.noreturn_));
+    return hasOperand ? value : reading.invalid;
 }
 
 
 // As `anyOperand`, where D refuses a type. Some operators take one as a value
 // of that type.
-package Value valueOperand(Reading)(ref Reading reading, in NodeIndex node) {
+package Value valueOperand(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
+) {
     if (!reading.node(node).canBeType)
-        return anyOperand(reading, node);
+        return anyOperand(reading, node, allowsNoreturn);
     // It is for this expression only, which is no literal.
     reading.takeWanted;
     const entity = entityOf(reading, node);
@@ -267,14 +399,14 @@ package Value valueOperand(Reading)(ref Reading reading, in NodeIndex node) {
     if (isType && !entity.meaning.type.isAny(BasicType.noreturn_))
         return reading.invalid;
     const value = valueOf(reading, entity, node);
-    return value.isUsable ? value : reading.invalid;
+    return checkedOperand(reading, value, allowsNoreturn);
 }
 
 
 // As `anyOperand`, for an operand of an operator on integers.
 package Value operand(Reading)(ref Reading reading, in NodeIndex node) {
     const value = anyOperand(reading, node);
-    if (!reading.isInvalid && !value.isInteger)
+    if (!reading.isInvalid && !value.basic.isIntegerOrVoid)
         reading.notImplemented(node, operatorOnOther);
     return value;
 }
@@ -288,13 +420,23 @@ package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // As `lastOperand`, for an operand that is a number.
-package Value lastNumber(Reading)(ref Reading reading, in NodeIndex node) {
-    const value = anyOperand(reading, node);
-    if (!reading.isInvalid && !value.isNumber)
+package Value lastNumber(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
+) {
+    import snakebite.frontends.rules.typetable: hasMembers;
+
+    const value = anyOperand(reading, node, allowsNoreturn);
+    if (!reading.isInvalid && !value.type.isNumber
+            && !value.type.isAny(BasicType.noreturn_)) {
+        if (value.isUnreachable && !reading.elaboration.kindOf(value.type).hasMembers)
+            return reading.invalid;
         reading.notImplemented(
             node,
             "an operator on a value that is not a number",
         );
+    }
     return reading.settled(value);
 }
 
@@ -326,9 +468,11 @@ package Value converted(Reading)(
             return literal.get;
     }
     // `auto`: a result gets more conversions.
-    auto value = foldedOperand(reading, node);
+    auto value = foldedOperand(reading, node, AllowsNoreturn.yes);
     // When the value of a result does not convert, dmd tries a cast to the
     // `immutable` form of its type. For a cast the type is enough.
+    if (isReturned && value.type.isAny(BasicType.noreturn_))
+        return value;
     if (isReturned && value.isInteger)
         value = asResult(value);
     return implicitlyConverted(reading, value, type, node);
@@ -336,8 +480,15 @@ package Value converted(Reading)(
 
 
 // Reads the expression at `node` as D does when it converts the value.
-package Value foldedOperand(Reading)(ref Reading reading, in NodeIndex node) {
-    return reading.readFolded(node, () => valueOperand(reading, node));
+package Value foldedOperand(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
+) {
+    return reading.readFolded(
+        node,
+        () => valueOperand(reading, node, allowsNoreturn),
+    );
 }
 
 
@@ -368,6 +519,8 @@ private Value convertedToOther(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
+    if (value.type.isAny(BasicType.noreturn_))
+        return convertedFromNoreturn(reading, type);
     const isInteger = type.isInteger;
     // D knows the value of a constant of an enum, as of any other constant.
     if (isInteger && value.isConstant && !value.type.isBasic) {
@@ -400,6 +553,25 @@ private Value convertedToOther(Reading)(
             return result;
         }
     }
+}
+
+
+// D uses the destination's initial value for conversion and range checks.
+private Value convertedFromNoreturn(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.properties: initialValue;
+    import snakebite.frontends.rules.ranges: Range;
+
+    // `auto`: the destination may give a single value for the range.
+    auto result = Value.unreachable(type);
+    const basic = type.basicOfValues;
+    if (basic.isIntegerOrVoid && basic != BasicType.void_) {
+        const initial = initialValue(*reading.elaboration, type);
+        if (initial.isValue) {
+            const bits = reading.elaboration.valueOf(initial).bits;
+            result.range = Range.ofConstant(bits, basic);
+        }
+    }
+    return result;
 }
 
 
@@ -526,6 +698,8 @@ private Value otherConverted(Reading)(
         number.addressable = Addressable.no;
         return number;
     }
+    if (value.isUnreachable)
+        return value.reinterpreted(type);
     if (value.type.isAny(BasicType.null_))
         return Value.ofInitial(type);
     if (from == TypeTable.Kind.staticArray
@@ -686,7 +860,7 @@ package Value castTo(Reading)(
 private bool needsCast(in ref Value value, in BasicType type)
     @safe @nogc nothrow pure
 {
-    return value.isUsable && !value.type.isAny(type);
+    return (value.isUsable || value.isUnreachable) && !value.type.isAny(type);
 }
 
 
@@ -711,6 +885,8 @@ private Value castWithChange(Reading)(
     import snakebite.language.operators.integral: integralCast;
     import snakebite.native.value: CastKind;
 
+    if (value.type.isAny(BasicType.noreturn_))
+        return convertedFromNoreturn(reading, Type(type));
     if (value.basic == type)
         return withoutType(value);
     if (value.basic.isFloating || type.isFloating)
@@ -739,6 +915,8 @@ private Value castWithChange(Reading)(
         result.rounded.isCast = true;
         return result;
     }
+    if (value.isUnreachable)
+        return ofCast(value);
     if (type == BasicType.bool_) {
         const truth = reading.owned(value);
         reading.reduceToBool(truth.place, from.size);
@@ -787,6 +965,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.statements: qualifiersOfInferred;
+    import snakebite.frontends.rules.typeconversions: castForm;
 
     const parts = reading.parts!CastParts(node);
     const qualifiers = qualifiersOfInferred(reading.source, parts.type);
@@ -797,11 +976,13 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (type.isNull && qualifiers.isNull)
         return reading.invalid;
     if (!type.isNull && type.get.isAny(BasicType.void_)) {
-        discarded(reading, parts.operand);
+        const operand = discarded(reading, parts.operand);
         stopAtTemplate(reading, parts.operand);
-        return Value.init;
+        return operand.value.isUnreachable
+            ? Value.unreachable(type.get)
+            : Value.init;
     }
-    const value = valueOperand(reading, parts.operand);
+    const value = valueOperand(reading, parts.operand, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Value.init;
     // `cast()` takes each qualifier of the value itself away.
@@ -810,49 +991,47 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             value.type.unqualified,
             castQualifiers(reading, value.type, qualifiers.get),
         ).nullable;
+    if (value.type.isAny(BasicType.noreturn_))
+        return implicitlyConverted(reading, value, type.get, parts.operand);
     // `auto`: it gets what D knows of the expression.
     auto result = castOf(reading, node, value, type.get, parts.operand);
-    result.assignment = assignmentAfterCast(reading, value, type.get);
+    if (value.assignment == Assignment.none)
+        result.assignment = Assignment.none;
+    else {
+        // `auto`: a cast can add types to the type table.
+        auto elaboration = reading.elaboration;
+        const isImplicit = false;
+        const form = castForm(*elaboration, value.type, type.get, isImplicit);
+        result.assignment = assignmentAfterCast(*elaboration, value, form);
+    }
     return result;
 }
 
 
-// Whether D still sees `value` as an assignment after a cast to `type`: it does
-// when dmd gives the expression the type and makes no cast of it (`castTo` of
-// `dcast.d`).
-private Assignment assignmentAfterCast(Reading)(
-    ref Reading reading,
-    in Value value,
-    in Type type,
-) {
-    import snakebite.frontends.rules.typetable:
-        isAggregate, isClassOrInterface;
+// D checks assignments before it folds an `if` and after it folds a loop.
+package imported!"snakebite.frontends.rules.value".Assignment
+assignmentAfterCast(
+    ref const imported!"snakebite.frontends.rules.typetable".TypeTable types,
+    in ref imported!"snakebite.frontends.rules.value".Value value,
+    in imported!"snakebite.frontends.rules.typeconversions".CastForm form,
+) @nogc {
+    import snakebite.frontends.rules.typeconversions: CastForm;
+    import snakebite.frontends.rules.typetable: isAggregate;
 
-    if (value.assignment == Assignment.none)
-        return Assignment.none;
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const kind = elaboration.kindOf(value.type);
     // A struct is no condition. While the program compiles, the rules must
     // know that it is the value of an assignment.
-    if (kind.isAggregate)
+    if (types.kindOf(value.type).isAggregate)
         return value.assignment;
-    const isSame =
-        elaboration.valuesOf(type) == elaboration.valuesOf(value.type);
-    const isConstForm = !kind.isClassOrInterface
-        && type == elaboration.qualified(value.type, Qualifiers.const_);
-    if (isSame || isConstForm)
-        return value.assignment;
-    // `visitCast` of `optimize.d` takes a cast away that changes only the
-    // qualifiers, and one to a base class.
-    const areClasses = kind.isClassOrInterface
-        && elaboration.kindOf(type).isClassOrInterface;
-    const isTakenAway = areClasses
-        || elaboration.valuesOf(type).unqualified
-            == elaboration.valuesOf(value.type).unqualified;
-    return isTakenAway && value.assignment != Assignment.inDroppedArm
-        ? Assignment.belowCast
-        : Assignment.none;
+    final switch (form) with (CastForm) {
+        case unchanged:
+            return value.assignment;
+        case removedWhenFolded:
+            const becomesVisible = value.assignment != Assignment.none
+                && value.assignment != Assignment.inDroppedArm;
+            return becomesVisible ? Assignment.belowCast : Assignment.none;
+        case generatedComma, retained:
+            return Assignment.none;
+    }
 }
 
 
@@ -908,9 +1087,9 @@ private Value castOf(Reading)(
             == TypeTable.Kind.pointer)
         return elementsAsPointer(reading, value, type, node);
     const basic = type.basicOfValues;
-    if (!value.isNumber || !basic.isNumberOrVoid)
+    if (!value.basic.isNumberOrVoid || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
-    if (value.isFloating || basic.isFloating)
+    if (value.basic.isFloating || basic.isFloating)
         reading.unrounded = node;
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);

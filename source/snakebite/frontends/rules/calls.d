@@ -21,7 +21,8 @@ import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
 import snakebite.frontends.rules.reading: Wanted;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
-import snakebite.frontends.rules.value: Access, EnumTarget, Owner, Path, Value;
+import snakebite.frontends.rules.value:
+    Access, EnumTarget, forCall, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -58,8 +59,8 @@ private struct Callee {
 private struct FunctionPointer {
     // The type of the function.
     private Type type;
-    // Where the frame has the pointer.
-    private size_t place;
+    // Where the frame has the pointer, if evaluation gives the address.
+    private Nullable!size_t place;
 }
 
 
@@ -463,7 +464,9 @@ private Callee calledValue(Reading)(
     checkParts(reading, node, type);
     const function_ = functionOfType(*elaboration, reading.source, type);
     // The arguments cannot change it.
-    const place = reading.owned(value).place;
+    const place = value.isUnreachable
+        ? Nullable!size_t.init
+        : Nullable!size_t(reading.owned(value).place);
     Callee result = {
         meaning: Meaning(function_),
         pointer: FunctionPointer(type, place).nullable,
@@ -932,12 +935,12 @@ private Value writtenOperand(Reading)(
     in NodeIndex argument,
 ) {
     import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
-    import snakebite.frontends.rules.expressions: valueOperand;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, foldedOperand;
 
     const parameter = parameterForLiteral(reading, callee, number, argument);
-    return parameter.isNull
-        ? reading.readFolded(argument, () => valueOperand(reading, argument))
-        : literalAsOneOf(reading, argument, [parameter.get]);
+    if (!parameter.isNull)
+        return literalAsOneOf(reading, argument, [parameter.get]);
+    return foldedOperand(reading, argument, AllowsNoreturn.yes);
 }
 
 
@@ -1485,6 +1488,7 @@ private Value validCall(Reading)(
     in uint firstHeld,
     in uint firstCalled,
 ) {
+    import snakebite.frontends.rules.overloads: infersArguments;
     import snakebite.frontends.rules.requests: calledMeaning;
 
     // `auto`: the rules change it.
@@ -1506,6 +1510,7 @@ private Value validCall(Reading)(
         return reading.invalid;
     if (!isFunctionSymbol(*elaboration, meaning))
         reading.notImplemented(node, callOfTemplate);
+    const numExplicit = elaboration.numHeld - firstHeld;
     const called = calledMeaning(
         *elaboration,
         reading.source,
@@ -1517,7 +1522,14 @@ private Value validCall(Reading)(
     );
     if (!called.isValid)
         return reading.invalid;
-    return invoked(reading, node, callee.with_(called), firstCalled);
+    const function_ = elaboration.functionAt(called.function_);
+    const infers = infersArguments(
+        *elaboration,
+        elaboration.symbolOf(meaning),
+        elaboration.templateOf(function_.instance),
+        numExplicit,
+    );
+    return invoked(reading, node, callee.with_(called), firstCalled, infers);
 }
 
 
@@ -1528,6 +1540,7 @@ private Value invoked(Reading)(
     in NodeIndex node,
     in Callee callee,
     in uint firstCalled,
+    in bool infers = false,
 ) {
     import snakebite.frontends.rules.entities: isAmongMembers;
     import snakebite.frontends.rules.functions: isInferred;
@@ -1574,9 +1587,11 @@ private Value invoked(Reading)(
         reading.notImplemented(node, "a call of this variadic function");
     if (function_.numParameters < numGiven && !isVariadic)
         return reading.invalid;
+    foldArgumentPlaces(*elaboration, function_, firstCalled, infers);
     // One that druntime has.
+    const neverReturns = function_.returnType.isAny(BasicType.noreturn_);
     const isLeaving = function_.isCompiled && reading.leavingCall == node
-        && function_.returnType.isAny(BasicType.noreturn_);
+        && neverReturns;
     static if (Reading.hasCode) {
         if (!function_.notRunnable.isNone && !isLeaving)
             elaboration.scopeOf(function_.instance).notImplemented(
@@ -1594,7 +1609,10 @@ private Value invoked(Reading)(
 
     if (function_.hasContext && !canGetContext(reading, node, index))
         return reading.invalid;
-    const owners = passArguments(reading, function_, actual, firstCalled);
+    const reachesCall = argumentsCanFinish(*elaboration, firstCalled);
+    const owners = passArguments(
+        reading, function_, actual, firstCalled, reachesCall,
+    );
     foreach (i; function_.numParameters .. numGiven) {
         if (reading.isInvalid)
             return Value.init;
@@ -1618,6 +1636,10 @@ private Value invoked(Reading)(
         addThrowOf(reading, index);
 
     const type = withActual(*elaboration, function_.returnType, actual);
+    if (!reachesCall)
+        return function_.returnsPlace
+            ? withReturnedPlace(Value.unreachableStorage(type), owners.isAnyOwn)
+            : Value.unreachable(type);
     const given = GivenArguments(
         firstCalled,
         max(function_.numParameters, numGiven),
@@ -1629,13 +1651,12 @@ private Value invoked(Reading)(
         ? tableSlotFor(reading, node, callee)
         : Nullable!uint.init;
     // `auto`: it gets the owner of what it refers to.
-    auto result = resultOfCall(reading, node, index, slot, type, given);
+    const emittedType = neverReturns ? Type(BasicType.void_) : type;
+    auto result = resultOfCall(reading, node, index, slot, emittedType, given);
+    if (neverReturns)
+        return Value.unreachable;
     if (type.isAny(BasicType.void_))
         return Value.init;
-    if (isLeaving) {
-        reading.drop(result);
-        return Value.unusedOf(BasicType.noreturn_);
-    }
     if (function_.returnsPlace)
         return ofPlaceReturned(result.place, type, owners.isAnyOwn);
     const canRefer = owners.isAnyOwn && !type.isBasic
@@ -1736,8 +1757,13 @@ private Value invokedThrough(Reading)(
     const numGiven = elaboration.callArguments.length - firstCalled;
     if (numGiven != function_.numParameters)
         return reading.invalid;
+    foldArgumentPlaces(*elaboration, function_, firstCalled);
     reading.findings.addCall(function_.findings);
-    passArguments(reading, function_, Nullable!Qualifiers.init, firstCalled);
+    const reachesCall =
+        !pointer.place.isNull && argumentsCanFinish(*elaboration, firstCalled);
+    passArguments(
+        reading, function_, Nullable!Qualifiers.init, firstCalled, reachesCall,
+    );
     if (reading.isInvalid)
         return Value.init;
     reading.addEffect;
@@ -1745,6 +1771,10 @@ private Value invokedThrough(Reading)(
     if (function_.findings.nothrow_ != Finding.kept)
         reading.addThrow(function_.findings.nothrow_);
     const type = function_.returnType;
+    if (!reachesCall)
+        return Value.unreachable(type);
+    const neverReturns = type.isAny(BasicType.noreturn_);
+    const emittedType = neverReturns ? Type(BasicType.void_) : type;
     const through = Nullable!FunctionPointer(pointer);
     // The next code gives the function its arguments, or calls it.
     stopNext(reading, node, StoppedOperation.pointerCall);
@@ -1753,15 +1783,39 @@ private Value invokedThrough(Reading)(
         node,
         index,
         /*slot*/ Nullable!uint.init,
-        type,
+        emittedType,
         firstCalled,
         through,
     );
+    if (neverReturns)
+        return Value.unreachable;
     if (type.isAny(BasicType.void_))
         return Value.init;
     const result = Value.ofNew(place, type);
     addUnowned(reading, result, node);
     return result;
+}
+
+
+// Fold the arguments as for the selected function. Deduction can keep an
+// address for a reference parameter of that function.
+private void foldArgumentPlaces(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    ref const(DeclaredFunction) function_,
+    in uint firstCalled,
+    in bool infers = false,
+) {
+    const parameters = elaboration.parametersOf(function_);
+    foreach (i, ref argument; elaboration.callArguments.items[firstCalled .. $]) {
+        if (function_.hasThis && i == 0)
+            continue;
+        // A direct folded cast can guide deduction before it loses its place
+        // in the call. A reference parameter can keep a runtime choice.
+        const keepsPlace = infers && i < parameters.length
+            && parameters[i].isRef && !argument.value.isConstant;
+        argument.value.addressable =
+            argument.value.addressable.forCall(keepsPlace);
+    }
 }
 
 
@@ -1909,8 +1963,13 @@ private Value ofPlaceReturned(
     in Type type,
     in bool isOfOwn,
 ) @safe @nogc nothrow pure {
-    // `auto`: it gets the owner.
-    auto value = Value.ofStorage(place, type);
+    return withReturnedPlace(Value.ofStorage(place, type), isOfOwn);
+}
+
+
+private Value withReturnedPlace(Value value, in bool isOfOwn)
+    @safe @nogc nothrow pure
+{
     value.owner = isOfOwn ? Owner.unknown : Owner.other;
     value.path = Path(Path.Kind.referent);
     value.isOfCall = true;
@@ -1999,13 +2058,60 @@ private struct PassedOwners {
 }
 
 
-// Makes each argument of the call the value that the parameter of `function_`
-// gets.
+// Argument evaluation must finish before the callee can get the arguments.
+private bool argumentsCanFinish(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in uint firstCalled,
+) {
+    import std.algorithm.searching: any;
+
+    return !elaboration.callArguments.items[firstCalled .. $]
+        .any!(argument => argument.value.isUnreachable);
+}
+
+
 private PassedOwners passArguments(Reading)(
     ref Reading reading,
     ref const(DeclaredFunction) function_,
     in Nullable!Qualifiers actual,
     in uint firstCalled,
+    in bool reachesCall,
+) {
+    if (reachesCall)
+        return passedArguments(
+            reading, function_, actual, firstCalled, reachesCall,
+        );
+    // The arguments that were made still have their ordinary owners. A later
+    // throw protects an argument that the callee would destroy, as recorded
+    // while reading the arguments.
+    const parameters = reading.elaboration.parametersOf(function_);
+    const end = reading.elaboration.callArguments.length;
+    foreach (i; firstCalled .. end) {
+        // `auto`: settling the argument changes it.
+        auto argument = &reading.elaboration.callArguments[i];
+        reading.settle(argument.value);
+        const index = i - firstCalled;
+        if (index < parameters.length && !parameters[index].isRef)
+            argumentOf(reading, argument.value, argument.node);
+        else
+            kept(reading, argument.value, argument.node);
+    }
+    PassedOwners owners;
+    reading.uncoded({
+        owners = passedArguments(
+            reading, function_, actual, firstCalled, reachesCall,
+        );
+    });
+    return owners;
+}
+
+
+private PassedOwners passedArguments(Reading)(
+    ref Reading reading,
+    ref const(DeclaredFunction) function_,
+    in Nullable!Qualifiers actual,
+    in uint firstCalled,
+    in bool reachesCall,
 ) {
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -2029,12 +2135,15 @@ private PassedOwners passArguments(Reading)(
             owners.addValue(argument.value, owner, isSlice);
         }
         const isThis = function_.hasThis && i == 0;
-        const value = passed(reading, *argument, type, parameter.isRef, isThis);
+        const value = passed(
+            reading, *argument, type, parameter.isRef, isThis, reachesCall,
+        );
         if (reading.isInvalid)
             return PassedOwners.init;
-        elaboration.callArguments[place].value = parameter.isInCaller
-            ? inCaller(reading, value, argument.isInPrefix)
-            : value;
+        if (reachesCall)
+            elaboration.callArguments[place].value = parameter.isInCaller
+                ? inCaller(reading, value, argument.isInPrefix)
+                : value;
     }
     return owners;
 }
@@ -2123,7 +2232,7 @@ private size_t writeCall(Reading)(
         if (!through.isNull) {
             // `auto`: the code that is written keeps it.
             auto site = CallSite.indirect(
-                through.get.place,
+                through.get.place.get,
                 arguments,
                 arguments,
                 facts.size,
@@ -2399,6 +2508,7 @@ private Value passed(Reading)(
     in Type type,
     in bool isRef,
     in bool isThis = false,
+    in bool reachesCall = true,
 ) {
     import snakebite.frontends.rules.constructors: addAddressed;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
@@ -2415,7 +2525,9 @@ private Value passed(Reading)(
             isSliced ? argument.value : argument.kept.get(argument.value);
         const converted =
             implicitlyConverted(reading, value, type, argument.node);
-        return argumentOf(reading, converted, argument.node);
+        return reachesCall
+            ? argumentOf(reading, converted, argument.node)
+            : converted;
     }
     if (!isThis)
         addAddressed(reading, argument.node);
@@ -2429,13 +2541,15 @@ private Value passed(Reading)(
     if (argument.value.isAddressUnknown)
         reading.notImplemented(argument.node, "this argument of a call");
     const canPass = argument.value.hasAddress || isThis;
-    const place = canPass
+    const place = canPass && reachesCall
         ? kept(reading, argument.value, argument.node)
         : argument.value;
     if (reading.isInvalid)
         return Value.init;
     if (!canPass || match.get == Match.none)
         return reading.invalid;
+    if (!reachesCall)
+        return place;
     // A variable with a constant cannot change, so a copy of it is as good.
     // `auto`: it is the same variable.
     auto result = Value.ofPlace(reading.placeOf(place), type);

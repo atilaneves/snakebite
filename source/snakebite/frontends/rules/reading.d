@@ -958,6 +958,11 @@ package struct Reading(Lookup, Writer) {
         return _throwing != mark._throwing;
     }
 
+    // The code stays, but dmd does not count its throws in the enclosing code.
+    package void excludeThrowsSince(in Mark mark) @safe @nogc nothrow pure {
+        _throwing = mark._throwing;
+    }
+
     // Whether dmd says that the code since `mark` can throw. Unknown when only
     // functions decide it that the rules did not read to the end.
     package Finding throwingSince(in Mark mark) {
@@ -1539,7 +1544,7 @@ package struct Reading(Lookup, Writer) {
     package Value owned()(auto ref in Value value) {
         const isElsewhere = value.isConstant || value.isResult
             || value.isShared;
-        if (!isElsewhere)
+        if (value.isUnreachable || !isElsewhere)
             return value;
         const place = temporary(value.type);
         storeNew(value, place);

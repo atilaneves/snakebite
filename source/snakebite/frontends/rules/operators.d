@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.concatenations: concatenated;
 import snakebite.frontends.rules.conversions: conversionsOf;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castInPlace, castRange, castTo, lastNumber, valueOperand;
+    AllowsNoreturn, anyOperand, castInPlace, castRange, castTo, lastNumber,
+    valueOperand;
 import snakebite.frontends.rules.floating: areFloating, floatingArithmetic,
     floatingComparison, floatingUnary, unifiedNumbers;
 import snakebite.frontends.rules.ranges: Range, rangeOf;
@@ -20,7 +21,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Assignment, Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, LeftChain, Node, OperandParts, Operator;
+    BasicType, isFloating, LeftChain, Node, OperandParts, Operator;
 import std.typecons: nullable, Nullable;
 
 
@@ -71,6 +72,10 @@ package struct Operands {
     package bool areIntegers() const @safe @nogc nothrow pure {
         return left.isInteger && right.isInteger;
     }
+
+    package bool isUnreachable() const @safe @nogc nothrow pure {
+        return left.isUnreachable || right.isUnreachable;
+    }
 }
 
 
@@ -114,8 +119,8 @@ private Value operandOf(Reading)(
         || operator == Operator.notEqual || operator.isShift;
     // Two results, and no `?:`, which makes one more copy of the value.
     if (refusesTypes)
-        return valueOperand(reading, node);
-    return anyOperand(reading, node);
+        return valueOperand(reading, node, AllowsNoreturn.yes);
+    return anyOperand(reading, node, AllowsNoreturn.yes);
 }
 
 
@@ -231,7 +236,11 @@ package Operands unified(Reading)(
     const areBool = operands.left.basic == BasicType.bool_
         && operands.right.basic == BasicType.bool_;
     if (!areBool || bools != BoolOperands.kept) {
-        const type = commonType(operands.left.basic, operands.right.basic);
+        const left = operands.left.basic;
+        const right = operands.right.basic;
+        const leftType = left == BasicType.noreturn_ ? right : left;
+        const rightType = right == BasicType.noreturn_ ? left : right;
+        const type = commonType(leftType, rightType);
         convert(reading, operands.left, type);
         convert(reading, operands.right, type);
     }
@@ -309,7 +318,7 @@ private bool isConcatenation(Reading)(
 
 
 // The value of the operator at `node` on `operands`.
-private Value resultOfAll(Reading)(
+package Value resultOfAll(Reading)(
     ref Reading reading,
     in NodeIndex node,
     auto ref in Operands operands,
@@ -319,9 +328,38 @@ private Value resultOfAll(Reading)(
     if (operands.left.type != operands.right.type
             && !areComparable(reading, node, operands))
         return reading.invalid;
+    if (operands.left.type.isAny(BasicType.noreturn_)
+            || operands.right.type.isAny(BasicType.noreturn_))
+        return resultWithNoreturn(reading, node, operands);
     if (!operands.areIntegers && !operands.areFloating)
         return resultOfOthers(reading, node, operands);
     return resultOfNumbers(reading, node, operands);
+}
+
+
+// With a value of type `noreturn`, D uses the promoted type of a numeric peer.
+private Value resultWithNoreturn(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in ref Operands operands,
+) {
+    const operator = reading.node(node).operator;
+    const left = operands.left.type;
+    const right = operands.right.type;
+    const leftNeverReturns = left.isAny(BasicType.noreturn_);
+    const rightNeverReturns = right.isAny(BasicType.noreturn_);
+    if (leftNeverReturns && rightNeverReturns)
+        return operator.isComparison
+            ? Value.unreachable(Type(BasicType.bool_)) : reading.invalid;
+    const peer = leftNeverReturns ? right : left;
+    if (!peer.isNumber || operator.isShift)
+        return reading.invalid;
+    const stopped = leftNeverReturns ? operands.left : operands.right;
+    const promotedOperand = castTo(reading, stopped, peer.basicOfValues.promoted);
+    const typed = leftNeverReturns
+        ? Operands(promotedOperand, operands.right)
+        : Operands(operands.left, promotedOperand);
+    return resultOfNumbers(reading, node, typed);
 }
 
 
@@ -334,7 +372,9 @@ private Value resultOfNumbers(Reading)(
 ) {
     const operator = reading.node(node).operator;
     // `auto`: it gets the qualifiers.
-    auto value = operands.areIntegers
+    const areIntegers = !operands.left.basic.isFloating
+        && !operands.right.basic.isFloating;
+    auto value = areIntegers
         ? resultOf(reading, operator, operands)
         : floatingResult(reading, node, operands);
     qualify(value, operator, operands);
@@ -559,6 +599,8 @@ package Nullable!Operands wordsOf(Reading)(
         reading.notImplemented(node, "a comparison of these pointers");
     if (!arePointers)
         return objectWords(reading, node, operands).nullable;
+    if (operands.isUnreachable)
+        return Operands(operands.left.asWord, operands.right.asWord).nullable;
     if (!operands.left.isConstant && !operands.right.isConstant)
         reading.addComparison(
             node,
@@ -662,14 +704,15 @@ private Value arithmetic(Reading)(
     in Operator operator,
     auto ref in Operands operands,
 ) {
+    const type = operands.type;
     if (operands.areConstant)
         return foldedOperands(reading, operator, operands);
+    const range =
+        rangeOf(operator, operands.left.range, operands.right.range, type);
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(type), range);
     writeArithmetic(reading, operator, operands, unplaced);
-    const type = operands.type;
-    return reading.lastResult(
-        type,
-        rangeOf(operator, operands.left.range, operands.right.range, type),
-    );
+    return reading.lastResult(type, range);
 }
 
 
@@ -894,14 +937,14 @@ private Value shift(Reading)(
     if (converted.areConstant)
         return foldedOperands(reading, operator, converted);
 
-    const plan = ShiftPlan.plain(shiftOf(operator), type.factsOf);
-    writeCombination(reading, shiftHandler(plan), converted, unplaced);
     // dmd converts each count to `int`.
     const countRange = castRange(operands.right, BasicType.int_);
-    return reading.lastResult(
-        type,
-        rangeOf(operator, converted.left.range, countRange, type),
-    );
+    const range = rangeOf(operator, converted.left.range, countRange, type);
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(type), range);
+    const plan = ShiftPlan.plain(shiftOf(operator), type.factsOf);
+    writeCombination(reading, shiftHandler(plan), converted, unplaced);
+    return reading.lastResult(type, range);
 }
 
 
@@ -961,6 +1004,8 @@ private Value comparison(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: comparisonHandler;
 
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(BasicType.bool_));
     if (operands.areConstant)
         return foldedOperands(reading, operator, operands);
     const isUnsigned = operands.type.factsOf.isUnsigned;
@@ -999,7 +1044,7 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = lastNumber(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
-    if (operand.isFloating)
+    if (operand.basic.isFloating)
         return floatingUnary(reading, operator, operand);
     const type = operand.basic.promoted;
     // D puts the operand in the place of `+a`, after it converts it.
@@ -1026,6 +1071,8 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     }
 
     const range = rangeOf(operator, value.range, type);
+    if (value.isUnreachable)
+        return Value.unreachable(resultType, range);
     const place = reading.owned(value).place;
     const width = type.factsOf.size;
     if (operator == Operator.negate)

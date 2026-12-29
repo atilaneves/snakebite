@@ -96,6 +96,8 @@ package Value floatingCast(Reading)(
             reading.roundedChoice,
             "a cast of a `?:` that has a rounded constant",
         );
+    if (value.isUnreachable)
+        return Value.unreachable(Type(type));
     if (type == BasicType.bool_) {
         if (value.isConstant)
             return Value.ofConstant(value.truth == Truth.alwaysTrue, type);
@@ -386,6 +388,8 @@ package Value floatingArithmetic(Reading)(
     import snakebite.language.operators.floating: keepsExcess;
 
     const type = operands.type;
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(type));
     if (operands.areConstant) {
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
@@ -535,6 +539,8 @@ package Value floatingComparison(Reading)(
     import snakebite.frontends.rules.operators:
         comparisonOf, isIdentity, writeCombination;
 
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(BasicType.bool_));
     if (operands.areConstant)
         return Value.ofConstant(
             foldedComparison(reading, operator, operands),
@@ -631,6 +637,8 @@ package Value floatingUnary(Reading)(
         const value = -realOf(*elaboration, operand);
         return floatingConstant(*elaboration, value, operand.type);
     }
+    if (operand.isUnreachable)
+        return Value.unreachable(operand.type);
     const place = reading.owned(operand).place;
     reading.negateFloating(place, operand.basic.factsOf.size);
     // `auto`: it keeps the bits of the operand.
@@ -662,6 +670,8 @@ package Value floatingAssignment(Reading)(
 
     if (!operator.isArithmeticOperator)
         return reading.invalid;
+    if (target.isUnreachable)
+        return target;
     const operationType = commonType(target.basic, step.basic);
     const targetSize = target.basic.factsOf.size;
     const operationSize = operationType.factsOf.size;

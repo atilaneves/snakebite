@@ -56,6 +56,8 @@ package Value comparisonOfOthers(Reading)(
     const same = sameTypes(reading, node, operands, isIdentity);
     if (reading.isInvalid)
         return Value.init;
+    if (same.isUnreachable)
+        return Value.unreachable(Type(BasicType.bool_));
     const isKnown = same.left.isConstant || same.right.isConstant;
     const type = same.left.type;
     if (!isKnown && comparesAddresses(*reading.elaboration, type, isIdentity))

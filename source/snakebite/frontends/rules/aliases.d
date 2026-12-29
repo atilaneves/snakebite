@@ -240,7 +240,7 @@ private Nullable!Type typeOfPart(Lookup)(
     final switch (part.kind) with (Meaning.Kind) {
         case type:
             return typeof(return)(part.type);
-        case value:
+        case value, constantWithFoldablePlace:
             return typeof(return)(elaboration.valueOf(part).type);
         case local:
             return typeof(return)(elaboration.locals[part.local].type);
@@ -248,7 +248,7 @@ private Nullable!Type typeOfPart(Lookup)(
             return typeof(return)(elaboration.variableAt(part.variable).type);
         case field:
             return typeof(return)(elaboration.field(part.field).type);
-        case runtime, runtimeSlice, runtimeOfEnum:
+        case runtime, runtimeWithFoldablePlace, runtimeSlice, runtimeOfEnum:
             return typeof(return)(elaboration.runtimeTypeOf(part));
         case none, symbol, sequence, function_, container, module_:
             return typeof(return).init;

@@ -2184,22 +2184,20 @@ extern(C++) private final class FunctionCompiler: LoweringVisitor {
     ) {
         import core.stdc.string: strlen;
         import snakebite.language.call.druntimehook: DruntimeHook, planOf;
-        import snakebite.native.value: arrayLengthOffset, arrayPointerOffset;
 
         const message = compileMessage(failure.messageExpression);
         const file = expression.loc.filename;
-        Arg[] args = [
-            Arg(message + arrayLengthOffset, 0, size_t.sizeof),
-            Arg(message + arrayPointerOffset, 0, size_t.sizeof),
-            constantArgument(strlen(file), size_t.sizeof),
-            constantArgument(_bytecode.adoptedString(file), size_t.sizeof),
-            constantArgument(expression.loc.linnum, uint.sizeof),
-        ];
-        auto plan = planOf(
+        const plan = planOf(
             _bytecode._staticWorld.plans,
             DruntimeHook.assertMessage,
         );
-        _code.callNative(plan, args, /*returnWidth*/ 0, discardResult);
+        _code.raiseAssertion(
+            plan,
+            message,
+            strlen(file),
+            _bytecode.adoptedString(file),
+            expression.loc.linnum,
+        );
     }
 
     // `-checkaction=C`: the C runtime aborts the process.

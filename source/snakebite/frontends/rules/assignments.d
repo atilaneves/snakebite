@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castTo, converted, lastNumber, lastOperand, valueOperand;
+    AllowsNoreturn, anyOperand, castTo, converted, lastNumber, lastOperand,
+    valueOperand;
 import snakebite.frontends.rules.lengths:
     isLengthOfArray, lengthAssignment, lengthCompound, lengthStep;
 import snakebite.frontends.rules.operators:
@@ -23,7 +24,7 @@ import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Assignment, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssignParts, BasicType, Node, OperandParts, Operator, Qualifiers;
+    AssignParts, BasicType, isFloating, Node, OperandParts, Operator, Qualifiers;
 import snakebite.language.operators.integral: CompoundRule;
 import std.typecons: nullable, Nullable;
 
@@ -87,7 +88,7 @@ package Value targetOf(Reading)(
                 vector: {
             reading.target = node;
             reading.assigned = assigned;
-            const target = valueOperand(reading, node);
+            const target = valueOperand(reading, node, AllowsNoreturn.yes);
             if (reading.isInvalid)
                 return Value.init;
             // D permits one to each element of an array that has no address.
@@ -205,7 +206,7 @@ private Value numberTargetOf(Reading)(ref Reading reading, in NodeIndex node) {
     const isFirst = canSetFirst(reading, node);
     const target =
         targetOf(reading, node, /*assigned*/ NodeIndex.init, isFirst);
-    if (!reading.isInvalid && !target.isNumber && !isPointer(reading, target))
+    if (!reading.isInvalid && !target.type.isNumber && !isPointer(reading, target))
         reading.notImplemented(
             node,
             "an assignment with an operator to a value that is no number",
@@ -247,6 +248,8 @@ private Value movedTarget(Reading)(
     if (operator != Operator.add && operator != Operator.subtract)
         return reading.invalid;
     const value = moved(reading, node, operator, target, index);
+    if (value.isUnreachable)
+        return target.withoutStorage;
     reading.store(value, target.place);
     reading.addAssignment;
     return target;
@@ -271,7 +274,7 @@ package Value assignment(Reading)(
     import snakebite.frontends.rules.constructors: canSetFirst, setsFirst;
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.lifetimes:
-        construct, hasLifetime, replace;
+        construct, hasLifetime, keepForEnd = kept, replace;
     import snakebite.frontends.rules.returns: builtAt;
     const parts = reading.parts!AssignParts(node);
     if (isLengthOfArray(reading, parts.target))
@@ -287,7 +290,7 @@ package Value assignment(Reading)(
         : startTarget!targetFor(reading, node, kept);
     if (reading.isInvalid)
         return Value.init;
-    if (isFirst)
+    if (isFirst && !timed.target.isUnreachable)
         reading.wanted = Wanted(Wanted.Taker.field, timed.target.place);
     const isInitial = isFirst ? IsInitial.yes : IsInitial.no;
     const value = timed.finish(
@@ -303,6 +306,14 @@ package Value assignment(Reading)(
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
+    // D checks the assignment as an expression even if it cannot finish.
+    // Not `auto`, which is `const` here: the expression gets facts of its own.
+    Value result = target;
+    result.assignment = Assignment.itself;
+    if (target.isUnreachable || value.isUnreachable) {
+        reading.settled(keepForEnd(reading, value, parts.value));
+        return result.withoutStorage;
+    }
     const isArray = Reading.hasCode && !target.type.isBasic
         && reading.elaboration.kindOf(target.type)
             == TypeTable.Kind.staticArray;
@@ -335,11 +346,7 @@ package Value assignment(Reading)(
     }
     reading.addAssignment;
     timed.runAgain(reading, kept);
-    // Not `auto`, which is `const` here: it gets what D knows of the
-    // assignment.
-    Value result = timed.target;
     result.range = value.range;
-    result.assignment = Assignment.itself;
     return result;
 }
 
@@ -355,6 +362,8 @@ package Value usedAssignment(Reading)(
     const result = assignment(reading, node, Kept.newValue);
     if (reading.isInvalid)
         return Value.init;
+    if (result.isUnreachable)
+        return result;
     const value = reading.parts!AssignParts(node).value;
     if (isForEachElement(reading, value, result.type))
         reading.notImplemented(
@@ -522,7 +531,7 @@ package Value compoundAssignment(Reading)(
     auto timed = startTarget!numberTargetOf(reading, node, kept);
     if (reading.isInvalid)
         return Value.init;
-    if (!timed.target.isNumber) {
+    if (!timed.target.type.isNumber) {
         const index = timed.finish(reading, lastOperand(reading, parts.value));
         changeNumber(reading, timed.target, parts.target);
         const target = movedTarget(reading, node, timed.target, index);
@@ -538,11 +547,15 @@ package Value compoundAssignment(Reading)(
     const beforeOperand = reading.mark;
     const operand = type.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, type))
-        : lastNumber(reading, parts.value);
+        : lastNumber(reading, parts.value, AllowsNoreturn.yes);
     // dmd reads the operand before it asks whether the field has a value.
     changeNumber(reading, timed.target, parts.target);
     if (reading.isInvalid)
         return Value.init;
+    if (operand.isUnreachable) {
+        timed.finish(reading, operand);
+        return timed.target.withoutStorage;
+    }
     const isStored = reading.hasStackStoreSince(beforeOperand);
     // `auto`: it can get a copy of the target.
     auto before = timed.target;
@@ -567,7 +580,7 @@ package Value compoundAssignment(Reading)(
     // The value of the assignment is at the place that the code of the target
     // finds again.
     const result = isReadFirst ? written : target;
-    if (target.isFloating || value.isFloating) {
+    if (target.basic.isFloating || value.basic.isFloating) {
         floatingAssignment(
             reading,
             operator,
@@ -588,14 +601,17 @@ package Value compoundAssignment(Reading)(
     if (!rule.isNull)
         value = reading.settled(value);
     const start = reading.position;
+    const isShift = operator.isShift;
+    if (isShift && !isCount(value, operationType))
+        reading.unfoldable(operationType);
+    if (reading.isInvalid)
+        return Value.init;
+    if (target.isUnreachable)
+        return target;
     // The operation can write the target only when it has the same size.
     const isSameSize = operationType.factsOf.size == target.basic.factsOf.size;
     const destination = isSameSize ? destinationOf(target) : unplaced;
-    if (operator.isShift) {
-        if (!isCount(value, operationType))
-            reading.unfoldable(operationType);
-        if (reading.isInvalid)
-            return Value.init;
+    if (isShift) {
         writeCompoundShift(
             reading,
             operator,
@@ -664,7 +680,7 @@ private Nullable!Value compoundCall(Reading)(
         return Nullable!Value(reading.invalid);
 
     const start = reading.mark;
-    const value = valueOperand(reading, parts.target);
+    const value = valueOperand(reading, parts.target, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Nullable!Value(Value.init);
     const receiver = reading.settled(reading.withoutEnum(value));
@@ -700,7 +716,7 @@ package Nullable!Type assignmentTargetType(Reading)(
     // `auto`: the rules change it.
     auto checking = checkingOf(*reading.elaboration, reading.source);
     checking.dollar = reading.dollar;
-    const value = valueOperand(checking, target);
+    const value = valueOperand(checking, target, AllowsNoreturn.yes);
     return checking.isInvalid ? Nullable!Type.init : Nullable!Type(value.type);
 }
 
@@ -835,6 +851,8 @@ package Value step(Reading)(
         return Value.init;
     if (target.basic == BasicType.bool_)
         return reading.invalid;
+    if (target.isUnreachable)
+        return kept == Kept.oldValue ? target.reinterpreted(target.type) : target;
     // `auto`: finding it again changes its code.
     auto timed = TimedTarget(target, reading.codeSince(start));
 

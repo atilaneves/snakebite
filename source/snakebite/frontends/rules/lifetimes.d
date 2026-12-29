@@ -206,9 +206,14 @@ package void construct(Reading)(
     if (lifetime.isPlain || value.isConstant)
         return;
     if (value.isShared) {
-        if (lifetime.isCopied)
-            finishCopy(reading, StoredValue(value.type, place, node));
-    } else if (lifetime.isDestroyed)
+        if (lifetime.isCopied) {
+            const copy = StoredValue(value.type, place, node);
+            if (value.isUnreachable)
+                reading.uncoded({ finishCopy(reading, copy); });
+            else
+                finishCopy(reading, copy);
+        }
+    } else if (lifetime.isDestroyed && !value.isUnreachable)
         take(reading, value, Live.State.moved, node);
 }
 
@@ -245,7 +250,7 @@ package Value argumentOf(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
-    if (reading.isInvalid || value.isConstant
+    if (reading.isInvalid || value.isUnreachable || value.isConstant
             || !hasLifetime(reading, value.type))
         return value;
     if (value.isShared) {
@@ -632,7 +637,7 @@ package Finding throwingOfEnd(Reading)(
 // never takes: dmd checks the attributes of the function for it also then.
 package void checkEnd(Reading)(ref Reading reading, in StoredValue value) {
     if (!reading.isInvalid && isDestroyed(reading, value.type))
-        reading.readUnreachable({ destroy(reading, value); });
+        reading.uncoded({ destroy(reading, value); });
 }
 
 

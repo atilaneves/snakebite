@@ -101,7 +101,7 @@ private Meaning anyMeaningOf(Lookup)(
         case traits:
             return traitsMeaning(elaboration, scope_, node);
         case dot, index, slice, call, assign, prefixStep, postfixStep,
-                addressOf, dereference, super_, new_, typeid_:
+                addressOf, dereference, super_, new_, typeid_, assert_:
             return readMeaning(elaboration, scope_, node);
         case fileName, lineNumber:
             return placeMeaning(elaboration, scope_, item.kind, node);
@@ -212,8 +212,8 @@ private Meaning anyMeaningOf(Lookup)(
         case namedArgument:
             scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
-            // Only the type counts there, and an element can be a variable.
-            if (elaboration.isInTypeof)
+            // A type query or a test reads the elements without running them.
+            if (elaboration.isInTypeof || scope_.isInTest)
                 return readMeaning(elaboration, scope_, node);
             return arrayMeaning(elaboration, scope_, node);
         case comma:
@@ -230,7 +230,7 @@ private Meaning anyMeaningOf(Lookup)(
                 enumConstant,
                 enumType, enumMember, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message, expansion, templateMixin, scopeGuard, tryFinally:
             internalFailure("this node is not a type or an expression");
     }
@@ -711,7 +711,7 @@ private Meaning typeOf(Lookup)(
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type, module_:
             return Meaning.invalid;
-        case value:
+        case value, constantWithFoldablePlace:
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
             if (isPlainFunction(elaboration, meaning))
@@ -730,7 +730,7 @@ private Meaning typeOf(Lookup)(
             return Meaning(elaboration.locals[meaning.local].type);
         case variable:
             return Meaning(elaboration.variableAt(meaning.variable).type);
-        case runtime, runtimeSlice, runtimeOfEnum:
+        case runtime, runtimeWithFoldablePlace, runtimeSlice, runtimeOfEnum:
             return Meaning(elaboration.runtimeTypeOf(meaning));
         case field: {
             // In a member, a name alone is the field of `this`.

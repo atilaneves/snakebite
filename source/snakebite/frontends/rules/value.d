@@ -257,12 +257,31 @@ package enum Unused : ubyte {
 }
 
 
-// Whether an assignment can change a value and `ref` can refer to it.
+// Whether the value names storage. A choice between places can use only the
+// forms of access that each arm permits.
 package enum Addressable : ubyte {
     no,
     // D did not say: this frontend stops where that has an effect.
     unknown,
+    // A cast of a constant can lose its place when dmd folds it.
+    untilFolded,
     yes,
+}
+
+
+package bool hasKnownAddress(in Addressable state) @safe @nogc nothrow pure {
+    return state >= Addressable.untilFolded;
+}
+
+
+// Deduction asks dmd to keep the place of a reference argument when it folds
+// an arm of a runtime choice. Ordinary calls fold the cast to a value.
+package Addressable forCall(in Addressable state, in bool keepsPlace)
+    @safe @nogc nothrow pure
+{
+    return state == Addressable.untilFolded && !keepsPlace
+        ? Addressable.no
+        : state;
 }
 
 
@@ -428,6 +447,8 @@ package(snakebite.frontends) struct Value {
         // No code gives the value: the expression has the type `void`, it is
         // not valid D, or nothing uses it.
         nowhere,
+        // The expression cannot finish its evaluation.
+        unreachable,
         constant,
         // At a storage operand of an instruction.
         stored,
@@ -538,6 +559,11 @@ package(snakebite.frontends) struct Value {
         return isConstant && !isChoice && conversions != Conversions.init;
     }
 
+    // Calls and ref returns fold a cast of a constant variable into a value.
+    package bool losesPlaceWhenFolded() const @safe @nogc nothrow pure {
+        return addressable == Addressable.untilFolded;
+    }
+
     package bool isNew() const {
         return origin != Origin.other;
     }
@@ -557,7 +583,7 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool hasAddress() const {
-        return addressable == Addressable.yes;
+        return addressable.hasKnownAddress;
     }
 
     package bool isAddressUnknown() const {
@@ -584,11 +610,11 @@ package(snakebite.frontends) struct Value {
 
     // Whether the operators on integers take the value.
     package bool isInteger() const {
-        return isUsable && basic.isIntegerOrVoid;
+        return isTypedOperand && basic.isIntegerOrVoid;
     }
 
     package bool isFloating() const {
-        return isUsable && basic.isFloating;
+        return isTypedOperand && basic.isFloating;
     }
 
     // Whether the operators on numbers take the value.
@@ -704,8 +730,15 @@ package(snakebite.frontends) struct Value {
     // As `ofPlace`, there is no call for it.
     pragma(inline, true)
     package static Value ofStorage(in size_t place, in Type type) {
-        // `auto`: it gets the storage.
-        auto value = ofPlace(place, type);
+        return asStorage(ofPlace(place, type));
+    }
+
+    // A place in D whose evaluation cannot reach its storage.
+    package static Value unreachableStorage(in Type type) {
+        return asStorage(unreachable(type));
+    }
+
+    private static Value asStorage(Value value) @safe @nogc nothrow pure {
         value.isShared = true;
         value.addressable = Addressable.yes;
         return value;
@@ -734,6 +767,32 @@ package(snakebite.frontends) struct Value {
     package static Value unusedOf(in BasicType type) {
         Value value;
         value.type = Type(type);
+        return value;
+    }
+
+    // The expression has `type`, but execution never reaches its result.
+    package static Value unreachable(in Type type = Type(BasicType.noreturn_))
+        @safe @nogc nothrow pure
+    {
+        return unreachable(type, rangeOf(type));
+    }
+
+    package static Value unreachable(in Type type, in Range range)
+        @safe @nogc nothrow pure
+    {
+        Value value;
+        value._location = Location.unreachable;
+        value.type = type;
+        value.range = range;
+        return value;
+    }
+
+    // The same expression when evaluation cannot reach its result.
+    package Value withoutStorage() const @safe @nogc nothrow pure {
+        // Not `auto`, which keeps `const`: the expression loses its storage.
+        Value value = this;
+        value._payload = 0;
+        value._location = Location.unreachable;
         return value;
     }
 
@@ -779,7 +838,7 @@ package(snakebite.frontends) struct Value {
 
     // The same value when its code is there but nothing uses it.
     package Value withNoUse() const {
-        if (isConstant)
+        if (isConstant || isUnreachable)
             return this;
         // Not `auto`, which is `const` here.
         Value value = this;
@@ -828,9 +887,19 @@ package(snakebite.frontends) struct Value {
         return _location == Location.result;
     }
 
-    // Whether the expression has a value that an operator can use.
-    package bool isUsable() const {
-        return _location != Location.nowhere;
+    // Whether D can use the expression as an operand of its declared type.
+    package bool isTypedOperand() const @safe @nogc nothrow pure {
+        return isUsable || (isUnreachable
+            && !type.isAny(BasicType.void_) && !type.isAny(BasicType.noreturn_));
+    }
+
+    // Whether the expression produces a value that the code can use.
+    package bool isUsable() const @safe @nogc nothrow pure {
+        return _location != Location.nowhere && !isUnreachable;
+    }
+
+    package bool isUnreachable() const @safe @nogc nothrow pure {
+        return _location == Location.unreachable;
     }
 
     // The bits of a constant, as `normalised` gives them.

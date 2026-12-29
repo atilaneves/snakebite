@@ -14,7 +14,8 @@ import snakebite.frontends.rules.meanings:
 import snakebite.frontends.rules.nesting: Origin;
 import snakebite.frontends.rules.typeconversions: Match;
 import snakebite.frontends.rules.typetable: Type;
-import snakebite.frontends.rules.value: EnumTarget;
+import snakebite.frontends.rules.value:
+    Addressable, EnumTarget, forCall, hasKnownAddress;
 import snakebite.frontends.syntax.numbers:
     MemberSlot, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
@@ -43,6 +44,7 @@ package struct Called {
         none = 0,
         addressable = 1 << 0,
         runtimeSlice = 1 << 1,
+        foldablePlace = 1 << 2,
     }
 
     package bool hasAddress() const @safe @nogc nothrow pure {
@@ -53,14 +55,27 @@ package struct Called {
         return (_flags & Flags.runtimeSlice) != 0;
     }
 
-    private static Flags flagsOf(in Meaning meaning) @safe @nogc nothrow pure {
-        const address = meaning.isRuntime && meaning.hasAddress
+    private bool hasFoldablePlace() const @safe @nogc nothrow pure {
+        return (_flags & Flags.foldablePlace) != 0;
+    }
+
+    private static Flags flagsOf(in Meaning meaning, in bool keepsPlace)
+        @safe @nogc nothrow pure
+    {
+        const ordinary = meaning.isRuntime ? meaning.addressable : Addressable.no;
+        const state = meaning.kind == Meaning.Kind.constantWithFoldablePlace
+            ? Addressable.untilFolded
+            : ordinary;
+        const address = state.forCall(keepsPlace).hasKnownAddress
             ? Flags.addressable
             : Flags.none;
         const slice = meaning.kind == Meaning.Kind.runtimeSlice
             ? Flags.runtimeSlice
             : Flags.none;
-        return cast(Flags) (address | slice);
+        const foldable = state == Addressable.untilFolded
+            ? Flags.foldablePlace
+            : Flags.none;
+        return cast(Flags) (address | slice | foldable);
     }
 }
 
@@ -87,20 +102,23 @@ package struct Arguments {
     private Called calledAt(Lookup)(
         ref const Elaboration!Lookup elaboration,
         in uint index,
+        in bool keepsPlace = false,
+        scope const(bool)[] folded = null,
     ) const {
         const held = elaboration
             .heldFrom(first)[numArguments + 1 + hasReceiver + index];
+        const keeps = keepsPlace && (!folded.length || !folded[index]);
         if (!held.isValue)
             return Called(
                 elaboration.runtimeTypeOf(held),
-                Called.flagsOf(held),
+                Called.flagsOf(held, keeps),
                 Nullable!TypedValue.init,
                 elaboration.enumTargetOf(held),
             );
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,
-            Called.Flags.none,
+            Called.flagsOf(held, keeps),
             Nullable!TypedValue(constant),
         );
     }
@@ -128,6 +146,28 @@ package struct Arguments {
         in uint index,
     ) const {
         return Argument(elaboration.heldFrom(first)[index], kindAt(index));
+    }
+}
+
+
+// Places that candidate matching folds away. The request keeps its original
+// arguments so that a later call can use the same match.
+package struct CallFolding {
+    private bool[] _folded;
+    private uint[] _required;
+
+    private void uses(
+        in Called argument,
+        in uint index,
+        in bool keepsPlace,
+        in bool requiresPlace,
+    ) {
+        if (!_folded.length || !argument.hasFoldablePlace)
+            return;
+        if (!keepsPlace)
+            _folded[index] = true;
+        else if (requiresPlace)
+            _required ~= index;
     }
 }
 
@@ -205,6 +245,7 @@ package InstanceIndex choose(Lookup)(
     in Meaning symbol,
     in Arguments arguments,
     in Origin origin,
+    ref CallFolding folding,
 ) {
     import snakebite.frontends.rules.compiletime: valueOfFunction;
     import snakebite.frontends.rules.elaboration: orderOfAnalysis;
@@ -231,6 +272,104 @@ package InstanceIndex choose(Lookup)(
     const isCall = !arguments.numCalled.isNull;
     const isOnly = set.isAlone || elaboration.hasOneTemplate(set);
     const hasOthers = isOnly ? HasOthers.no : HasOthers.yes;
+    if (hasOthers && isCall) {
+        foreach (i; 0 .. arguments.numCalled.get)
+            if (arguments.calledAt(elaboration, i).hasFoldablePlace) {
+                folding._folded = new bool[arguments.numCalled.get];
+                break;
+            }
+    }
+    void rank(in InstanceIndex instance, in Matches match) {
+        const template_ = elaboration.instance(instance).template_;
+        const record = &module_.template_(template_);
+        const isPlain = record.form == Template.Form.function_;
+        if (match.isPossible) {
+            possible = template_;
+            possibleMatch = possibleMatch.orBetter(match);
+            return;
+        }
+        const old = best.isNone
+            ? TemplateIndex.init
+            : elaboration.instance(best).template_;
+        const isOldPlain = !best.isNone
+            && module_.template_(old).form == Template.Form.function_;
+        if (!best.isNone && isPlain != isOldPlain)
+            module_.notImplementedAt(
+                module_.positionOf(record.calledWith),
+                twoMatches,
+            );
+        const isTextOpen = match.dependsOnText || bestMatch.dependsOnText;
+        if (isTextOpen && isPlain && !best.isNone)
+            module_.notImplementedAt(
+                module_.positionOf(record.calledWith),
+                qualifiedText,
+            );
+        // Not `auto`, which is `const` here: each step can change it.
+        int order = match.ofTemplate - bestMatch.ofTemplate;
+        if (order == 0)
+            order = match.ofPattern - bestMatch.ofPattern;
+        if (order == 0 && !isPlain)
+            order = asSpecial(elaboration, symbol, module_, template_, old)
+                - asSpecial(elaboration, symbol, module_, old, template_);
+        const areFunctions = order == 0 && record.isFunction;
+        if (areFunctions) {
+            if (isTextOpen)
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    qualifiedText,
+                );
+            order = match.ofCall - bestMatch.ofCall;
+            if (order == 0 && isCall)
+                order =
+                    orderOfFunctions(elaboration, instance, best, arguments);
+            const isOneFunction = order == 0 && isPlain
+                && isRepeated(elaboration, module_, set, template_, old);
+            if (isOneFunction) {
+                // D takes the declaration that has the body, or else the first
+                // one.
+                if (!record.block.isNone) {
+                    isAmbiguous = false;
+                    best = instance;
+                }
+                return;
+            }
+            const isUnknown = order == 0 && (!isPlain || canBeCovariant(
+                elaboration,
+                module_,
+                set,
+                template_,
+                old,
+            ));
+            if (isUnknown)
+                module_.notImplementedAt(
+                    module_.positionOf(record.calledWith),
+                    twoMatches,
+                );
+            if (order == 0 && isCall)
+                order = orderOfConstructors(
+                    elaboration,
+                    module_,
+                    template_,
+                    old,
+                    arguments,
+                );
+        }
+        if (order <= 0) {
+            // dmd keeps the ambiguity of two functions before a worse one.
+            isAmbiguous = order == 0 || (isPlain && isAmbiguous);
+            return;
+        }
+        isAmbiguous = false;
+        best = instance;
+        bestMatch = match;
+    }
+
+    struct Candidate {
+        InstanceIndex instance;
+        Matches match;
+        uint[] required;
+    }
+    Candidate[] pending;
     foreach (template_; elaboration.overloadsOf(set)) {
         const record = &module_.template_(template_);
         const isPlain = record.form == Template.Form.function_;
@@ -270,6 +409,7 @@ package InstanceIndex choose(Lookup)(
         }
         if (record.form == Template.Form.functionTemplate)
             elaboration.setOrigin(instance, origin.whileMatched);
+        folding._required = null;
         const match = matched(
             elaboration,
             instance,
@@ -277,6 +417,7 @@ package InstanceIndex choose(Lookup)(
             origin,
             WithConstraint.yes,
             hasOthers,
+            &folding,
         );
         // An error in the constraint of one template is an error of the
         // program, also when another template matches.
@@ -301,86 +442,20 @@ package InstanceIndex choose(Lookup)(
                 module_.positionOf(record.parameters),
                 "a call of a function that shares its name with this template",
             );
-        if (match.get.isPossible) {
-            possible = template_;
-            possibleMatch = possibleMatch.orBetter(match.get);
-            continue;
-        }
-        const old = best.isNone
-            ? TemplateIndex.init
-            : elaboration.instance(best).template_;
-        const isOldPlain = !best.isNone
-            && module_.template_(old).form == Template.Form.function_;
-        if (!best.isNone && isPlain != isOldPlain)
-            module_.notImplementedAt(
-                module_.positionOf(record.calledWith),
-                twoMatches,
-            );
-        const isTextOpen = match.get.dependsOnText || bestMatch.dependsOnText;
-        if (isTextOpen && isPlain && !best.isNone)
-            module_.notImplementedAt(
-                module_.positionOf(record.calledWith),
-                qualifiedText,
-            );
-        // Not `auto`, which is `const` here: each step can change it.
-        int order = match.get.ofTemplate - bestMatch.ofTemplate;
-        if (order == 0)
-            order = match.get.ofPattern - bestMatch.ofPattern;
-        if (order == 0 && !isPlain)
-            order = asSpecial(elaboration, symbol, module_, template_, old)
-                - asSpecial(elaboration, symbol, module_, old, template_);
-        const areFunctions = order == 0 && record.isFunction;
-        if (areFunctions) {
-            if (isTextOpen)
-                module_.notImplementedAt(
-                    module_.positionOf(record.calledWith),
-                    qualifiedText,
-                );
-            order = match.get.ofCall - bestMatch.ofCall;
-            if (order == 0 && isCall)
-                order =
-                    orderOfFunctions(elaboration, instance, best, arguments);
-            const isOneFunction = order == 0 && isPlain
-                && isRepeated(elaboration, module_, set, template_, old);
-            if (isOneFunction) {
-                // D takes the declaration that has the body, or else the first
-                // one.
-                if (!record.block.isNone) {
-                    isAmbiguous = false;
-                    best = instance;
-                }
-                continue;
-            }
-            const isUnknown = order == 0 && (!isPlain || canBeCovariant(
-                elaboration,
-                module_,
-                set,
-                template_,
-                old,
-            ));
-            if (isUnknown)
-                module_.notImplementedAt(
-                    module_.positionOf(record.calledWith),
-                    twoMatches,
-                );
-            if (order == 0 && isCall)
-                order = orderOfConstructors(
-                    elaboration,
-                    module_,
-                    template_,
-                    old,
-                    arguments,
-                );
-        }
-        if (order <= 0) {
-            // dmd keeps the ambiguity of two functions before a worse one.
-            isAmbiguous = order == 0 || (isPlain && isAmbiguous);
-            continue;
-        }
-        isAmbiguous = false;
-        best = instance;
-        bestMatch = match.get;
+        // A later candidate can fold a place that this candidate needs.
+        // Keep ranking in source order once a match has to wait.
+        if (folding._required.length || pending.length)
+            pending ~= Candidate(instance, match.get, folding._required);
+        else
+            rank(instance, match.get);
     }
+    foreach (ref candidate; pending) {
+        import std.algorithm.searching: any;
+
+        if (!candidate.required.any!(index => folding._folded[index]))
+            rank(candidate.instance, candidate.match);
+    }
+
     // A template that matches worse than two equal ones takes their ambiguity
     // away in dmd.
     if (!called.isNone
@@ -642,6 +717,7 @@ private Nullable!Matches matched(Lookup)(
     in Origin origin,
     in WithConstraint withConstraint,
     in HasOthers hasOthers,
+    scope CallFolding* folding = null,
 ) {
     import snakebite.frontends.rules.arguments: argumentMatch, defaultMatch;
     import snakebite.frontends.rules.compiletime: staticCondition;
@@ -655,7 +731,12 @@ private Nullable!Matches matched(Lookup)(
         return Matches.none.nullable;
 
     // How many parameters of the template the call cannot give a meaning.
-    const infers = infersArguments(elaboration, instance, arguments);
+    const infers = !arguments.numCalled.isNull && infersArguments(
+        elaboration,
+        elaboration.symbolOf(elaboration.instance(instance).symbol),
+        template_,
+        arguments.numArguments,
+    );
     const numGiven = infers
         ? numArguments
         : template_.numParameters;
@@ -720,6 +801,8 @@ private Nullable!Matches matched(Lookup)(
             numGiven,
             origin,
             hasOthers,
+            infers,
+            folding,
         );
         if (match.isNull || match.get.isNone)
             return match;
@@ -737,23 +820,19 @@ private Nullable!Matches matched(Lookup)(
 
 
 // Whether the arguments of the call can give a parameter of the function
-// template of `instance` its meaning. When the source gives arguments to the
+// `template_` of `set` its meaning. When the source gives arguments to the
 // one template with the name, and each other parameter has a default argument,
 // dmd makes the instance before it looks at the call (`needsTypeInference` in
 // `expressionsem.d`).
-private bool infersArguments(Lookup)(
+package bool infersArguments(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in InstanceIndex instance,
-    in Arguments arguments,
+    in Symbol set,
+    in Template template_,
+    in uint numArguments,
 ) {
-    if (arguments.numCalled.isNull
-            || !elaboration.templateOf(instance).isFunction)
-        return false;
-    return arguments.numArguments == 0 || !hasAllArguments(
-        elaboration,
-        elaboration.symbolOf(elaboration.instance(instance).symbol),
-        arguments.numArguments,
-    );
+    return template_.form == Template.Form.functionTemplate
+        && (numArguments == 0
+            || !hasAllArguments(elaboration, set, numArguments));
 }
 
 
@@ -807,6 +886,8 @@ private Nullable!Matches matchedCall(Lookup)(
     in uint numGiven,
     in Origin origin,
     in HasOthers hasOthers,
+    in bool infers,
+    scope CallFolding* folding,
 ) {
     import snakebite.frontends.rules.arguments:
         argumentMatch, deducedMatch, defaultMatch;
@@ -824,6 +905,15 @@ private Nullable!Matches matchedCall(Lookup)(
 
     const scope_ = parameters.scope_;
     const template_ = scope_.template_(index);
+    const folded = folding is null ? null : folding._folded;
+    alias Compared = Nullable!(Nullable!Match);
+    const numCalled = arguments.numCalled.get(0);
+    const numCompared = folded.length && infers ? numCalled : 0;
+    // A comparison can be inconclusive. Keep that result too, so ranking
+    // uses the same conversion that folded the argument.
+    // `auto`: matching fills the array.
+    auto compared = numCompared ? new Compared[numCompared] : null;
+    bool reachesArgument = numCompared != 0;
     // `auto`: each argument can make it worse.
     auto result = Matches.init;
     // Whether a parameter of the function gets its default argument.
@@ -844,7 +934,6 @@ private Nullable!Matches matchedCall(Lookup)(
         result.ofCall = match;
     }
     if (!arguments.numCalled.isNull) {
-        const numCalled = arguments.numCalled.get;
         const isVariadic =
             template_.extraArguments != Template.ExtraArguments.none;
         if (isVariadic && hasOthers)
@@ -894,6 +983,8 @@ private Nullable!Matches matchedCall(Lookup)(
                         arguments,
                         numGiven,
                         numDone,
+                        infers,
+                        folded,
                     );
                 // The parameters before the sequence can have their default
                 // arguments.
@@ -908,6 +999,8 @@ private Nullable!Matches matchedCall(Lookup)(
                     arguments,
                     numDone,
                     end,
+                    infers,
+                    folded,
                 );
                 numDone = end;
                 isDeduced = true;
@@ -934,6 +1027,8 @@ private Nullable!Matches matchedCall(Lookup)(
                     arguments,
                     numGiven,
                     numDone,
+                    infers,
+                    folded,
                 );
             if (!isGiven && !parameters.areSeenIn(firstDeduced, parts.type))
                 scope_.notImplemented(
@@ -966,9 +1061,14 @@ private Nullable!Matches matchedCall(Lookup)(
                     hasDefault = true;
                     continue;
                 }
-                const argument =
-                    arguments.calledAt(elaboration, item.number);
                 const passedAs = scope_.node(node).passedAs;
+                const keepsPlace = infers && passedAs.isRef;
+                const argument = arguments.calledAt(
+                    elaboration,
+                    item.number,
+                    keepsPlace,
+                    folded,
+                );
                 const isRef = passedAs.isRefFor(argument.hasAddress);
                 isDeduced |= passedAs.isAuto;
                 const isOut = scope_.storageOf(node).isOut;
@@ -976,7 +1076,26 @@ private Nullable!Matches matchedCall(Lookup)(
                     | Qualifiers.inout_;
                 const isRefused = isRef && (!argument.hasAddress
                     || (isOut && (argument.type.qualifiers & fixed)));
-                if (isGiven && isRefused)
+                if (reachesArgument) {
+                    const requiresPlace = isRef && !passedAs.isAuto;
+                    folding.uses(
+                        argument, item.number, keepsPlace, requiresPlace,
+                    );
+                    if (isGiven && !item.type.isNull) {
+                        const match = matchOfCalled(
+                            elaboration,
+                            argument,
+                            item.type.get,
+                            isRef,
+                        );
+                        compared[item.number] = Compared(match);
+                        reachesArgument = match.get(Match.possible) != Match.none;
+                    }
+                }
+                // Ordinary matching checks the number of arguments before
+                // a conversion can fold any of them.
+                const checksAfterArity = folded.length && !infers;
+                if (isGiven && isRefused && !checksAfterArity)
                     return parameterTypesAt(elaboration, scope_, parts.type)
                         .isInvalid
                         ? Nullable!Matches.init
@@ -1104,6 +1223,8 @@ private Nullable!Matches matchedCall(Lookup)(
                     arguments,
                     numGiven,
                     arguments.numCalled.get(0),
+                    infers,
+                    folded,
                 );
             }
             const number = item.number;
@@ -1115,16 +1236,32 @@ private Nullable!Matches matchedCall(Lookup)(
             if (isUnknown)
                 scope_.notImplemented(node, choiceWithOut);
             const isGiven = number < arguments.numCalled.get(0);
-            const isRef = passedAs.isRefFor(
-                isGiven && arguments.calledAt(elaboration, number).hasAddress,
-            );
+            const argument = isGiven
+                ? arguments.calledAt(
+                    elaboration, number, infers && passedAs.isRef, folded,
+                )
+                : Called.init;
+            const isRef = passedAs.isRefFor(argument.hasAddress);
             // With one function, a conversion with no answer is an error of the
             // call and not of the choice.
             if (isGiven && hasOthers) {
-                const argument = arguments.calledAt(elaboration, number);
+                if (folded.length && !infers) {
+                    folding.uses(
+                        argument,
+                        number,
+                        /*keepsPlace*/ false,
+                        /*requiresPlace*/ false,
+                    );
+                    if (isRef && !argument.hasAddress)
+                        return Matches.none.nullable;
+                }
                 const from = argument.type;
-                const match =
-                    matchOfCalled(elaboration, argument, type.get, isRef);
+                const earlier = compared.length
+                    ? compared[number]
+                    : Compared.init;
+                const match = earlier.get(
+                    matchOfCalled(elaboration, argument, type.get, isRef),
+                );
                 // The enum that dmd finds in an argument can match in each way.
                 if (match.isNull && (isRef || !argument.enum_.isNone))
                     scope_.notImplemented(node, dependsOnValue);
@@ -1297,6 +1434,8 @@ private Nullable!Matches matchedBefore(Lookup)(
     in Arguments arguments,
     in uint numGiven,
     in uint numRead,
+    in bool infers,
+    scope const(bool)[] folded,
 ) {
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.parametertypes: parameterTypesAt;
@@ -1323,12 +1462,15 @@ private Nullable!Matches matchedBefore(Lookup)(
         foreach (item; types.numbered(elaboration, numDone)) {
             if (item.type.isNull || item.number >= numCompared)
                 return Nullable!Matches.init;
-            const argument = arguments.calledAt(elaboration, item.number);
+            const passedAs = scope_.node(node).passedAs;
+            const argument = arguments.calledAt(
+                elaboration, item.number, infers && passedAs.isRef, folded,
+            );
             const match = matchOf(
                 elaboration,
                 argument.type,
                 item.type.get,
-                scope_.node(node).passedAs.isRefFor(argument.hasAddress),
+                passedAs.isRefFor(argument.hasAddress),
             );
             if (match.isNull)
                 scope_.notImplemented(node, dependsOnValue);
@@ -1486,6 +1628,8 @@ private void deduceSequence(Lookup)(
     in Arguments arguments,
     in uint first,
     in uint end,
+    in bool infers,
+    scope const(bool)[] folded,
 ) {
     import snakebite.frontends.rules.deduction: ofCopy;
     import snakebite.frontends.syntax.representation: ParameterParts;
@@ -1496,7 +1640,9 @@ private void deduceSequence(Lookup)(
     const type = scope_.parts!ParameterParts(node).type;
     scope held = elaboration.startHolding;
     foreach (number; first .. end) {
-        const argument = arguments.calledAt(elaboration, number);
+        const argument = arguments.calledAt(
+            elaboration, number, infers && passedAs.isRef, folded,
+        );
         const isPlace = !isOut && passedAs.isRefFor(argument.hasAddress);
         const own = isPlace
             ? argument.type
@@ -1525,17 +1671,26 @@ package AutoRefs autoRefsOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in InstanceIndex chosen,
     in Arguments arguments,
+    in CallFolding folding,
 ) {
     import snakebite.frontends.rules.parametertypes: parameterTypesAt;
     import snakebite.frontends.syntax.representation: ParameterParts;
     import std.algorithm.searching: any;
 
     const scope_ = elaboration.scopeOf(chosen);
+    const instance = elaboration.instance(chosen);
+    const template_ = scope_.template_(instance.template_);
     // `auto`: a range is no `const`.
-    auto nodes = scope_.calledWith(elaboration.instance(chosen).template_);
+    auto nodes = scope_.calledWith(instance.template_);
     AutoRefs result;
     if (!nodes.save.any!(node => scope_.node(node).passedAs.isAuto))
         return result;
+    const infers = infersArguments(
+        elaboration,
+        elaboration.symbolOf(instance.symbol),
+        template_,
+        arguments.numArguments,
+    );
     uint numDone;
     foreach (node; nodes) {
         const type = scope_.parts!ParameterParts(node).type;
@@ -1546,7 +1701,10 @@ package AutoRefs autoRefsOf(Lookup)(
             if (!scope_.node(node).passedAs.isAuto)
                 continue;
             result.hasAny = true;
-            if (!arguments.calledAt(elaboration, item.number).hasAddress)
+            const argument = arguments.calledAt(
+                elaboration, item.number, infers, folding._folded,
+            );
+            if (!argument.hasAddress)
                 continue;
             if (item.number >= Arguments.maxNumAny)
                 scope_.notImplemented(node, "so many `auto ref` parameters");

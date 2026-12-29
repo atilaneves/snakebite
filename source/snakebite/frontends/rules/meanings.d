@@ -11,7 +11,7 @@ private:
 import snakebite.frontends.rules.hashindex: HashIndex;
 import snakebite.frontends.rules.modulepaths: ModulePath;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
-import snakebite.frontends.rules.value: EnumTarget;
+import snakebite.frontends.rules.value: Addressable, EnumTarget, hasKnownAddress;
 import snakebite.frontends.syntax.column: Column;
 import snakebite.frontends.syntax.numbers:
     ModuleIndex, Number, TemplateIndex, TextIndex;
@@ -53,6 +53,8 @@ package(snakebite.frontends) struct Meaning {
         none,
         type,
         value,
+        // A known argument whose source place can still guide deduction.
+        constantWithFoldablePlace,
         // Templates and functions that one name declares.
         symbol,
         sequence,
@@ -63,6 +65,8 @@ package(snakebite.frontends) struct Meaning {
         // An expression whose value is known only when the program runs. All
         // that is known of it is its type and whether it has an address.
         runtime,
+        // A runtime choice whose place can be lost when it is folded.
+        runtimeWithFoldablePlace,
         // A runtime slice whose conversion uses its type, as for a variable.
         runtimeSlice,
         // Something that only has members with names: an instance of a
@@ -89,6 +93,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     private enum uint numIndexBits = 28;
+    static assert(Kind.max <= uint.max >> numIndexBits);
     // The kind, and then the `Absence`, the number of the type, or the place
     // of the item in `Meanings`.
     private uint _bits;
@@ -134,7 +139,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package bool isValue() const @safe @nogc nothrow pure {
-        return kind == Kind.value;
+        return kind == Kind.value || kind == Kind.constantWithFoldablePlace;
     }
 
     package bool isSymbol() const @safe @nogc nothrow pure {
@@ -210,6 +215,16 @@ package(snakebite.frontends) struct Meaning {
         return Meaning(Kind.runtime, withFlag(type.number, hasAddress));
     }
 
+    package static Meaning ofRuntime(in Type type, in Addressable addressable)
+        @safe @nogc nothrow pure
+    {
+        if (addressable == Addressable.untilFolded) {
+            const number = withFlag(type.number, /*hasAddress*/ false);
+            return Meaning(Kind.runtimeWithFoldablePlace, number);
+        }
+        return ofRuntime(type, addressable.hasKnownAddress);
+    }
+
     package static Meaning ofRuntimeSlice(in Type type, in bool hasAddress)
         @safe @nogc nothrow pure
     {
@@ -225,7 +240,8 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package bool isRuntime() const @safe @nogc nothrow pure {
-        return kind == Kind.runtime || kind == Kind.runtimeSlice;
+        return kind == Kind.runtime || kind == Kind.runtimeSlice
+            || kind == Kind.runtimeWithFoldablePlace;
     }
 
     package this(in InstanceIndex instance) @safe @nogc nothrow pure {
@@ -295,7 +311,15 @@ package(snakebite.frontends) struct Meaning {
     package bool hasAddress() const @safe @nogc nothrow pure
     in (isRuntime)
     {
-        return (index & flagBit) != 0;
+        return addressable.hasKnownAddress;
+    }
+
+    package Addressable addressable() const @safe @nogc nothrow pure
+    in (isRuntime)
+    {
+        if (kind == Kind.runtimeWithFoldablePlace)
+            return Addressable.untilFolded;
+        return (index & flagBit) != 0 ? Addressable.yes : Addressable.no;
     }
 
     package bool isValid() const @safe @nogc nothrow pure {
@@ -407,6 +431,12 @@ package struct Meanings {
 
     package Meaning ofValue(in TypedValue value) {
         return Meaning(Meaning.Kind.value, _values.intern(value));
+    }
+
+    package Meaning ofConstantWithFoldablePlace(in TypedValue value) {
+        return Meaning(
+            Meaning.Kind.constantWithFoldablePlace, _values.intern(value),
+        );
     }
 
     pragma(inline, true)

@@ -232,71 +232,77 @@ private void readReturns(Reading)(
 }
 
 
-package void returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
+// Returns whether control can return from the function at this statement.
+package bool returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.expressions:
-        anyOperand, converted, expression;
+        AllowsNoreturn, anyOperand, converted, expression;
     import snakebite.frontends.rules.functions: checkType;
     import snakebite.frontends.rules.lifetimes: beginExpression;
 
     beginExpression(reading);
     const operand = reading.firstChild(node);
-    const isAbsent = reading.isAbsent(operand);
-    // `auto`: the first `return` of a function can give the type.
-    auto returned = reading.findings.returnType;
+    const returned = reading.findings.returnType;
     const isInferred = returned.isNull || reading.infersType;
+    const infersAnother = isInferred &&
+        (returned.isNull || returned.get.isAny(BasicType.noreturn_));
     const isVoid = !returned.isNull && returned.get.isAny(BasicType.void_);
-    if (isAbsent) {
-        if (!returned.isNull && !isVoid)
+    if (reading.isAbsent(operand)) {
+        if (!infersAnother && !isVoid)
             reading.invalid;
         reading.findings.returnType = Type(BasicType.void_);
         returnNothing(reading, node);
-        return;
+        return true;
     }
     if (isVoid) {
-        // A function that returns nothing can return an expression that gives
-        // nothing. The value of a comma expression is used here, and D does
-        // not permit that.
+        // D permits a void or noreturn expression, with no comma expression.
         const isComma = reading.node(unmixed(reading, operand)).kind
             == Node.Kind.comma;
         const type = discarded(reading, operand).value.type;
+        if (type.isAny(BasicType.noreturn_)) {
+            endExpression(reading, reading.firstTemporary, node);
+            return false;
+        }
         if (isComma || !type.isAny(BasicType.void_))
             reading.invalid;
         returnNothing(reading, node);
-        return;
+        return true;
     }
-    if (reading.returnsPlace && !isInferred)
-        return returnPlace(reading, node, anyOperand(reading, operand));
     if (!reading.returnsPlace)
         reading.wanted = Wanted(Wanted.Taker.caller);
-    if (!isInferred)
-        return returnValue(
-            reading,
-            node,
-            converted(reading, operand, returned.get, IsReturned.yes),
-        );
-    // `auto`: it gets the type of the function.
-    auto value = expression(reading, operand);
+    // `auto`: it can get a conversion when D infers the result type.
+    auto value = Value.init;
+    if (isInferred)
+        value = expression(reading, operand);
+    else if (reading.returnsPlace)
+        value = anyOperand(reading, operand, AllowsNoreturn.yes);
+    else
+        value = converted(reading, operand, returned.get, IsReturned.yes);
     if (reading.isInvalid)
-        return;
-    if (!returned.isNull && value.type != returned.get)
+        return false;
+    if (infersAnother) {
+        reading.infersType = true;
+        reading.findings.returnType = value.type;
+    }
+    if (value.type.isAny(BasicType.noreturn_)) {
+        endExpression(reading, reading.firstTemporary, node);
+        return false;
+    }
+    if (isInferred && !infersAnother && value.type != returned.get)
         value = asReturned(reading, node, value, returned.get);
     const type = value.type;
-    if (returned.isNull) {
-        reading.infersType = true;
-        returned = type;
-        reading.findings.returnType = returned;
-    }
-    if (type.isAny(BasicType.void_)) {
+    if (!value.isUnreachable && type.isAny(BasicType.void_)) {
         returnNothing(reading, node);
-        return;
+        return true;
     }
-    if (Reading.hasCode)
-        checkType(*reading.elaboration, reading.source, node, type);
+    static if (Reading.hasCode)
+        if (isInferred)
+            checkType(*reading.elaboration, reading.source, node, type);
     if (reading.returnsPlace)
         returnPlace(reading, node, value);
     else
         returnValue(reading, node, value);
+    return true;
 }
 
 
@@ -341,6 +347,8 @@ private void returnValue(Reading)(
             reading.invalid;
             return;
     }
+    if (value.isUnreachable)
+        return endExpression(reading, reading.firstTemporary, node);
     if (isReturnedInMemory(reading, value.type))
         return returnInMemory(reading, node, value);
     const result = resultAtEnd(
@@ -477,6 +485,10 @@ private void returnPlace(Reading)(
 
     if (reading.isInvalid)
         return;
+    if (value.losesPlaceWhenFolded) {
+        reading.invalid;
+        return;
+    }
     if (value.isAddressUnknown)
         reading.notImplemented(node, "a `ref` to this expression");
     // dmd converts the value first, and the result can have another address.
@@ -493,6 +505,10 @@ private void returnPlace(Reading)(
         );
     if (value.owner == Owner.caller && !givesEachPlace(reading))
         reading.findings.safe = Finding.unknown;
+    if (value.isUnreachable) {
+        endExpression(reading, reading.firstTemporary, node);
+        return;
+    }
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     if (returnsThroughGuard(reading)) {

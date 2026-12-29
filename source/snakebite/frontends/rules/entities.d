@@ -198,7 +198,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
             return Entity(address(reading, node));
         case call, dollar, integer, boolean, binary, unary, conditional, cast_,
                 andAnd, orOr, not, assign, prefixStep, postfixStep, comma, new_,
-                super_, typeid_, arrayLiteral:
+                super_, typeid_, arrayLiteral, assert_:
             return Entity(valueAt(reading, node));
         case instance: {
             const template_ = reading.firstChild(node);
@@ -233,7 +233,7 @@ package Entity namedEntity(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
@@ -741,7 +741,7 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (!isRuntime(reading, base, name))
         return Receiver(ofMeaning(reading, base.meaning, node, name));
     const own = valueOf(reading, base, named.base);
-    if (!own.isUsable)
+    if (!own.isTypedOperand)
         return Receiver(Meaning.invalid);
     const lookup = memberOnValue(reading, own, name, node);
     const value = lookup.receiver;
@@ -799,7 +799,7 @@ package Meaning functionOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid || !isRuntime(reading, base, name))
         return Meaning.unset;
     const own = valueOf(reading, base, named.get.base);
-    if (!own.isUsable)
+    if (!own.isTypedOperand)
         return Meaning.unset;
     const member = memberOnValue(reading, own, name, node).meaning;
     return isFunctionSymbol(*reading.elaboration, member)
@@ -862,8 +862,8 @@ private Entity dereferenced(Reading)(ref Reading reading, in NodeIndex node) {
     if (pointer.isUsable && isOther)
         reading.notImplemented(node, "`*` before this value");
     // D gives `*a` a type also when the type of `a` is the one of `null`.
-    const isPointer = pointer.isUsable && (pointer.type.isAny(BasicType.null_)
-        || kind == TypeTable.Kind.pointer);
+    const isPointer = (pointer.isUsable || pointer.isUnreachable)
+        && (pointer.type.isAny(BasicType.null_) || kind == TypeTable.Kind.pointer);
     return Entity(isPointer ? behind(reading, pointer, node) : reading.invalid);
 }
 
@@ -913,12 +913,15 @@ private Value storageBehind(Reading)(
     in Type type,
 ) {
     // An address in other storage goes to the frame.
-    const isInFrame = !pointer.isShared || CodeWriter.isInFrame(pointer.place);
-    const slot = isInFrame
-        ? reading.placeOf(pointer)
-        : reading.owned(pointer).place;
+    const isInFrame = !pointer.isShared || pointer.isUnreachable
+        || CodeWriter.isInFrame(pointer.place);
     // `auto`: it gets the owner.
-    auto value = Value.ofStorage(CodeWriter.placeBehind(slot), type);
+    auto value = storageWhen(type, !pointer.isUnreachable, {
+        const slot = isInFrame
+            ? reading.placeOf(pointer)
+            : reading.owned(pointer).place;
+        return CodeWriter.placeBehind(slot);
+    });
     value.owner = pointer.points;
     value.access = pointer.isShared && isInFrame
         ? Access.behindVariable
@@ -928,13 +931,27 @@ private Value storageBehind(Reading)(
 }
 
 
+// A projection keeps its place information even when it cannot compute an
+// address.
+private Value storageWhen(Place)(
+    in Type type,
+    in bool canFinish,
+    scope Place place,
+) {
+    return canFinish
+        ? Value.ofStorage(place(), type)
+        : Value.unreachableStorage(type);
+}
+
+
 // `&a`.
 private Value address(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: addAddressed;
     import snakebite.frontends.rules.variables: storedVariable;
 
     const operandNode = unmixed(reading, reading.firstChild(node));
+    const previous = reading.addressed;
     reading.addressed = operandNode;
+    scope(exit) reading.addressed = previous;
     const operand = namedEntity(reading, operandNode);
     if (reading.isInvalid)
         return Value.init;
@@ -964,31 +981,22 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         return reading.invalid;
     }
     const value = operand.value;
-    if (value.isAddressUnknown)
-        reading.notImplemented(node, "the address of this expression");
-    if (value.type.isAny(BasicType.noreturn_))
-        reading.notImplemented(node, "the address of what `null` is for");
-    if (!value.hasAddress)
-        return reading.invalid;
-    // The rules keep the value and not the variable.
-    if (value.isConstant)
-        reading.notImplemented(node, "the address of a constant variable");
-    addAddressed(reading, operandNode);
-    // dmd permits the address of a field and of an element in `@safe` code.
-    // With `-preview=dip1000` it permits that of a variable too.
-    if (isVariable(reading, operandNode)
-            && !reading.elaboration.previews.dip1000)
-        reading.findings.safe = Finding.broken;
+    checkAddress(reading, operandNode, value, node);
+    if (reading.isInvalid)
+        return Value.init;
     const type = reading.elaboration.pointerTo(value.type);
     // `&*a` is `a`, which can be null.
     if (reading.node(operandNode).kind == Node.Kind.dereference) {
         // `auto`: it gets the owner.
-        auto pointer = Value.ofPlace(reading.temporary(type), type);
-        reading.copyValue(
-            pointer.place,
-            reading.addressOf(value.place),
-            reading.factsOf(type).size,
-        );
+        auto pointer = value.isUnreachable
+            ? Value.unreachable(type)
+            : Value.ofPlace(reading.temporary(type), type);
+        if (!value.isUnreachable)
+            reading.copyValue(
+                pointer.place,
+                reading.addressOf(value.place),
+                reading.factsOf(type).size,
+            );
         pointer.points = value.owner;
         if (isOfPointer(reading, operandNode))
             pointer.addressable = Addressable.unknown;
@@ -1000,6 +1008,35 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         == TypeTable.Kind.staticArray;
     guardAddressOf(reading, value.path, node);
     return addressAs(reading, isArray ? value.withoutName : value, type);
+}
+
+
+// Checks a place that D takes the address of at `node`.
+package void checkAddress(Reading)(
+    ref Reading reading,
+    in NodeIndex operandNode,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.constructors: addAddressed;
+
+    if (value.isAddressUnknown)
+        reading.notImplemented(node, "the address of this expression");
+    if (value.type.isAny(BasicType.noreturn_))
+        reading.notImplemented(node, "the address of what `null` is for");
+    if (!value.hasAddress) {
+        reading.invalid;
+        return;
+    }
+    // The rules keep the value and not the variable.
+    if (value.isConstant)
+        reading.notImplemented(node, "the address of a constant variable");
+    addAddressed(reading, operandNode);
+    // dmd permits the address of a field and of an element in `@safe` code.
+    // With `-preview=dip1000` it permits that of a variable too.
+    if (isVariable(reading, operandNode)
+            && !reading.elaboration.previews.dip1000)
+        reading.findings.safe = Finding.broken;
 }
 
 
@@ -1183,10 +1220,12 @@ package Value addressAs(Reading)(
     in Value value,
     in Type type,
 ) {
-    const place = reading.temporary(type);
-    reading.storeAddress(value, place);
     // `auto`: it gets the owner.
-    auto pointer = Value.ofPlace(place, type);
+    auto pointer = value.isUnreachable
+        ? Value.unreachable(type)
+        : Value.ofPlace(reading.temporary(type), type);
+    if (!value.isUnreachable)
+        reading.storeAddress(value, pointer.place);
     reading.refersTo(value.owner);
     pointer.points = value.owner;
     return pointer;
@@ -1264,6 +1303,7 @@ private Entity memberAt(Reading)(
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.objects: infoOfClass;
     import snakebite.frontends.rules.properties: ofType;
+    import snakebite.frontends.rules.typetable: isArrayKind = isArray;
     import snakebite.frontends.rules.variables: variableValue;
 
     // `auto`: the rules change it.
@@ -1323,7 +1363,7 @@ private Entity memberAt(Reading)(
     const own = named.name == Identifiers.WellKnown.length_
         ? baseValueOf(reading, base, named.base)
         : valueOf(reading, base, named.base);
-    if (!own.isUsable) {
+    if (!own.isTypedOperand) {
         // `a` gives nothing, but D gives `void` a size.
         const hasSize = !reading.isInvalid && isOfType(name)
             && name != Identifiers.WellKnown.init_
@@ -1391,6 +1431,7 @@ private Entity memberAt(Reading)(
     // effects of its elements.
     if (name == Identifiers.WellKnown.length_
             && reading.node(baseNode).kind == Node.Kind.arrayLiteral
+            && !value.isUnreachable
             && hasEffects(reading, baseNode))
         reading.notImplemented(
             node,
@@ -1574,7 +1615,7 @@ private Meaning memberIn(Reading)(
 
 
 // The field `index` of `value`, which the expression at `node` names.
-private Value fieldValue(Reading)(
+package Value fieldValue(Reading)(
     ref Reading reading,
     in Value value,
     in FieldIndex index,
@@ -1591,7 +1632,7 @@ private Value fieldValue(Reading)(
         return fieldOfObject(reading, value, index, node);
     if (value.isConstant && hasLifetime(reading, value.type))
         reading.notImplemented(node, "a field of an initial value");
-    if (value.isLiteral) {
+    if (value.isLiteral && !value.isUnreachable) {
         const constant = fieldOfLiteral(reading, value, index, node);
         if (reading.isInvalid || !constant.isNull)
             return constant.get(Value.init);
@@ -1620,12 +1661,13 @@ private Value fieldValue(Reading)(
     if (value.assignment != Assignment.none)
         stopNext(reading, node, StoppedOperation.assignedStruct);
     // `auto`: it gets the owner.
-    auto part = Value.ofStorage(
-        CodeWriter.placeAfter(
+    auto part = storageWhen(
+        elaboration.qualified(field.type, value.type.qualifiers),
+        !holder.isUnreachable,
+        () => CodeWriter.placeAfter(
             reading.placeOf(holder),
             cast(size_t) field.offset,
         ),
-        elaboration.qualified(field.type, value.type.qualifiers),
     );
     part.access = value.access;
     part.path = value.path.toField;
@@ -1661,9 +1703,9 @@ private Value fieldOfObject(Reading)(
         elaboration.qualified(field.type, reference.type.qualifiers);
     const object = storageBehind(reading, reference, type);
     // `auto`: it gets where the object is.
-    auto part = Value.ofStorage(
-        CodeWriter.placeAfter(object.place, cast(size_t) field.offset),
-        type,
+    auto part = storageWhen(
+        type, !object.isUnreachable,
+        () => CodeWriter.placeAfter(object.place, cast(size_t) field.offset),
     );
     part.owner = object.owner;
     part.access = object.access;
@@ -1982,6 +2024,8 @@ package Value pointerToElements(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const type = elaboration.pointerTo(elaboration.nextOf(array.type));
+    if (array.isUnreachable)
+        return Value.unreachable(type);
     if (elaboration.kindOf(array.type) == TypeTable.Kind.dynamicArray) {
         // `auto`: it gets the owner.
         auto pointer = partOfSlice(reading, array, arrayPointerOffset, type);
@@ -2005,6 +2049,8 @@ private Value partOfSlice(Reading)(
     in size_t offset,
     in Type type,
 ) {
+    if (slice.isUnreachable)
+        return Value.unreachable(type);
     const place = CodeWriter.placeAfter(reading.placeOf(slice), offset);
     // `auto`: it gets the owner.
     auto part = Value.ofPlace(place, type).withStorageOf(slice);
@@ -2105,7 +2151,6 @@ private Value elementOf(Reading)(
     in bool isSeen,
     in Reading.Mark start,
 ) {
-    import snakebite.frontends.rules.expressions: lastOperand;
     import snakebite.frontends.rules.order:
         canBeSeen, Division, hasDollar, hold;
     import snakebite.frontends.rules.pointers: isPointer, moved;
@@ -2148,7 +2193,7 @@ private Value elementOf(Reading)(
     // Not `auto`, which is `const` here: it gets a place that stays.
     Value pointer = base;
     hold(reading, pointer, indexNode, Division.first);
-    const index = lastOperand(reading, indexNode);
+    const index = boundAt(reading, reading.dollar, indexNode);
     if (reading.isInvalid)
         return Value.init;
     // dmd folds the index of a constant text. It does not count the zero after
@@ -2395,7 +2440,7 @@ private bool isArray(Reading)(
     in Value array,
     in NodeIndex node,
 ) {
-    if (reading.isInvalid || !array.isUsable)
+    if (reading.isInvalid || (!array.isUsable && !array.isUnreachable))
         return false;
     final switch (reading.elaboration.kindOf(array.type))
             with (TypeTable.Kind) {
@@ -2444,6 +2489,10 @@ private ElementOperands elementOperands(Reading)(
         operands.repeated = reading.codeSince(start);
     const turn = reading.turn;
     operands.index = indexOf(reading, operands.array, node);
+    if (operands.index.isUnreachable && !hasDollar(reading, parts.index))
+        reading.exchange(reading.codeSince(start).first, turn.place);
+    if (operands.array.isUnreachable || operands.index.isUnreachable)
+        return operands;
     operands.array =
         arrayInTurn(reading, operands.array, turn, reading.position);
     return operands;
@@ -2476,7 +2525,7 @@ private Value arrayInTurn(Reading)(
     import snakebite.frontends.rules.order: Taken, takenInTurn;
     import snakebite.frontends.rules.pointers: isPointer;
 
-    if (!reading.canChangeSince(later))
+    if (array.isUnreachable || !reading.canChangeSince(later))
         return array;
     return isPointer(reading, array) || isSliceValue(reading, array)
         ? takenInTurn!(Taken.value)(reading, array, later, start)
@@ -2527,6 +2576,14 @@ private ElementOperands elementOperandsInOrder(Reading)(
         );
         return operands;
     }
+
+    // The index is checked before the array is read unless `$` needs it.
+    if (operands.index.isUnreachable) {
+        reading.exchange(arrayCode.first, arrayCode.end);
+        return operands;
+    }
+    if (elements.isUnreachable)
+        return operands;
 
     // `auto`: the code can move.
     auto indexCode = reading.codeSince(indexStart);
@@ -2604,6 +2661,7 @@ private Value element(Reading)(
 
     const array = operands.array;
     const index = operands.index;
+    const type = reading.elaboration.nextOf(array.type);
     const isSlice = isSliceValue(reading, array);
     const isKnown = isSlice ? array.isText : array.isConstant;
     if (isKnown && !array.hasAddress && index.isConstant)
@@ -2614,10 +2672,12 @@ private Value element(Reading)(
             "an element of a static array that is not a variable",
         );
     checkConstant(reading, array, node);
-    const type = reading.elaboration.nextOf(array.type);
-    const place = elementPlace(reading, operands, node);
     // `auto`: it gets the owner. It is a variable only when the array is one.
-    auto result = Value.ofStorage(place, type);
+    auto result = storageWhen(
+        type,
+        !array.isUnreachable && !index.isUnreachable,
+        () => elementPlace(reading, operands, node),
+    );
     // An element of a `void[]` has an address, but no value.
     if (!type.isAny(BasicType.void_) || node != reading.addressed)
         checkRunnable(reading, result, node);
@@ -2704,11 +2764,7 @@ package Value lengthOf(Reading)(ref Reading reading, in Value array) {
         );
     if (array.isText)
         return Value.ofConstant(reading.lengthOfText(array), BasicType.ulong_);
-    const length = Value.ofPlace(
-        CodeWriter.placeAfter(reading.placeOf(array), arrayLengthOffset),
-        BasicType.ulong_,
-    );
-    return length.withStorageOf(array);
+    return partOfSlice(reading, array, arrayLengthOffset, Type(BasicType.ulong_));
 }
 
 
@@ -3028,6 +3084,8 @@ package struct AssignedSlice {
     package Value forCopy(Reading)(ref Reading reading) {
         import snakebite.frontends.rules.order: Taken, takenInTurn;
 
+        if (_operands.slice.isUnreachable)
+            return _operands.slice;
         const valueStart = _valueTurn.place;
         if (!_isOnce) {
             const start = reading.exchange(_start, valueStart);
@@ -3045,6 +3103,8 @@ package struct AssignedSlice {
     package Value forFill(Reading)(ref Reading reading) {
         import snakebite.frontends.rules.order: canAssign;
 
+        if (_operands.slice.isUnreachable)
+            return _operands.slice;
         const hasBounds = hasBounds(reading, _node);
         const valueEnd = reading.position;
         // The check of the bounds also runs the first bound again.
@@ -3163,7 +3223,8 @@ package AssignedSlice assignedSlice(Reading)(
         );
         if (reading.isInvalid)
             return AssignedSlice.init;
-        result._isOnce = hasCheck(reading, result._operands, node);
+        result._isOnce = !result._operands.slice.isUnreachable
+            && hasCheck(reading, result._operands, node);
     } else {
         // dmd drops the `[]` and assigns to the left operand.
         if (reading.node(base).kind == Node.Kind.assign
@@ -3303,6 +3364,15 @@ private SliceOperands sliceOperands(Reading)(
     operands.end = boundAt(reading, dollar, parts.end);
     if (reading.isInvalid)
         return operands;
+    if (elements.isUnreachable || first.isUnreachable
+            || operands.end.isUnreachable) {
+        const element = reading.elaboration.nextOf(array.type);
+        const type = reading.elaboration.arrayOf(element);
+        operands.slice = Value.unreachable(type);
+        if ((isLast && !isAssigned) || (isLate && !needsLength))
+            reading.exchange(arrayCode.first, arrayCode.end);
+        return operands;
+    }
     if (isLast && isAssigned) {
         const isOrderSeen =
             canChange(reading, node) || canFail(reading, operands, node);
@@ -3424,6 +3494,8 @@ private Value part(Reading)(
     import snakebite.frontends.rules.pointers: isPointer;
 
     const slice = operands.slice;
+    if (slice.isUnreachable)
+        return slice;
     const first = operands.first;
     const end = operands.end;
     const isOfPointer = isPointer(reading, slice);
@@ -3547,12 +3619,14 @@ package Value sliceOfArray(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const type = elaboration.arrayOf(elaboration.nextOf(array.type));
+    if (array.isUnreachable)
+        return Value.unreachable(type);
     if (!array.hasAddress && Reading.hasCode)
         reading.notImplemented(
             node,
             "a slice of a static array that is not a variable",
         );
-    const type = elaboration.arrayOf(elaboration.nextOf(array.type));
     const place = reading.temporary(type);
     reading.loadWord(
         place + arrayLengthOffset,

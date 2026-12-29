@@ -28,6 +28,51 @@ package enum Match : ubyte {
 }
 
 
+// Whether `to` is the const form of the whole type `from`.
+package bool isConstForm(ref TypeTable types, in Type from, in Type to)
+    @safe nothrow pure
+{
+    // DMD can replace the outer immutable qualifier when it adds const.
+    const source = from.qualifiers == Qualifiers.immutable_
+        ? from.unqualified
+        : from;
+    return types.qualified(source, Qualifiers.const_) == to;
+}
+
+
+// What D sees at the top of the expression after a cast.
+package enum CastForm {
+    unchanged,
+    generatedComma,
+    removedWhenFolded,
+    retained,
+}
+
+
+package imported!"snakebite.frontends.rules.typeconversions".CastForm castForm(
+    ref imported!"snakebite.frontends.rules.typetable".TypeTable types,
+    in imported!"snakebite.frontends.rules.typetable".Type from,
+    in imported!"snakebite.frontends.rules.typetable".Type to,
+    in bool isImplicit,
+) {
+    if (from == to)
+        return CastForm.unchanged;
+    // DMD appends the destination's initial value to a non-returning cast.
+    if (from.isAny(BasicType.noreturn_))
+        return CastForm.generatedComma;
+    const fromValues = types.valuesOf(from);
+    const toValues = types.valuesOf(to);
+    const isObject = types.kindOf(from).isClassOrInterface;
+    if (fromValues == toValues
+            || ((isImplicit || !isObject) && isConstForm(types, from, to)))
+        return CastForm.unchanged;
+    if (fromValues.unqualified == toValues.unqualified
+            || (isObject && types.kindOf(to).isClassOrInterface))
+        return CastForm.removedWhenFolded;
+    return CastForm.retained;
+}
+
+
 // How well D converts a value of the type `from` to `to` with no cast, when
 // nothing is known of the value.
 package Match conversionOf(Lookup)(

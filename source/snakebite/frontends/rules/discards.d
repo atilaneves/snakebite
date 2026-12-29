@@ -7,16 +7,18 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
-    assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart,
-    stopAtAssignmentOfTwoTypes;
+    assignmentOfChoice, branchOn, branchOnLeft, checkCondition,
+    commonOfConditionalArms, Condition, decidingValueOf, joined, logicalStart,
+    stopAtAssignmentOfTwoTypes, unreachableLogical;
 import snakebite.frontends.rules.expressions:
-    assigned, castOfOther, castTo, expression;
+    assigned, assignmentAfterCast, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
-import snakebite.frontends.rules.pointers: stopWithoutTruth;
+import snakebite.frontends.rules.pointers: makeCondition;
 import snakebite.frontends.rules.reading: callWithNoEffect;
 import snakebite.frontends.rules.statements: qualifiersOfInferred;
-import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
+import snakebite.frontends.rules.typeconversions: castForm, CastForm;
+import snakebite.frontends.rules.types: promoted;
+import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Truth, truthOf, Unused, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -77,7 +79,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const use = isZero ? Use.accepted : Use.effect;
             return Discarded(value.withNoUse, use);
         }
-        case new_:
+        case new_, assert_:
             return dropped(Use.effect);
         case call, name, lateName, slot, dot, moduleScope, instance:
             return discardedValue(reading, node);
@@ -120,7 +122,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             if (!isIntegerOrVoid(operand.value)
                     || !type.get.basicOfValues.isIntegerOrVoid)
                 reading.notImplemented(node, castOfOther);
-            return discardedCast(reading, operand, type.get.basicOfValues);
+            return discardedCast(reading, operand, type.get);
         }
         case unary: {
             if (item.operator != Operator.plus)
@@ -128,7 +130,11 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
             const operand = discarded(reading, reading.firstChild(node));
             if (!isIntegerOrVoid(operand.value))
                 reading.notImplemented(node, operatorOnOther);
-            const type = operand.value.basic.promoted;
+            const basic = operand.value.basic;
+            const promotedType = basic.promoted;
+            const type = basic == promotedType
+                ? operand.value.type
+                : Type(promotedType);
             return discardedCast(reading, operand, type);
         }
         case index, slice:
@@ -148,7 +154,7 @@ package Discarded discarded(Reading)(ref Reading reading, in NodeIndex node) {
                 variableRecord, alias_, enumConstant, enumType, enumMember,
                 successor, aggregate, bases, field, template_,
                 templateParameter, aliasAssign, staticVariable, staticIf,
-                staticForeach, staticAssert, assert_, attribute, fullImport,
+                staticForeach, staticAssert, attribute, fullImport,
                 message,
                 expansion, templateMixin, scopeGuard, tryFinally:
         case Node.Kind.expression:
@@ -242,21 +248,55 @@ private bool isIntegerOrVoid(in Value value) @safe @nogc nothrow pure {
 
 
 // The result of `operand` after a cast to `type`, which is not `void`.
-private Discarded discardedCast(Reading)(
+private imported!"snakebite.frontends.rules.discards".Discarded
+discardedCast(Reading)(
     ref Reading reading,
-    in Discarded operand,
-    in BasicType type,
+    in ref imported!"snakebite.frontends.rules.discards".Discarded operand,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
 ) {
     if (operand.value.basic == BasicType.void_)
         reading.invalid;
-    // A cast to the type that the value has is no operation.
-    if (operand.value.basic == type)
-        return operand;
-    const value = operand.value.isConstant
-        ? castTo(reading, operand.value, type)
-        : Value.unusedOf(type);
-    const isAccepted = operand.use == Use.acceptedInCast;
-    return Discarded(value, isAccepted ? operand.use : Use.useless);
+    // `auto`: a cast can add types to the type table.
+    auto elaboration = reading.elaboration;
+    const isImplicit = false;
+    const form = castForm(*elaboration, operand.value.type, type, isImplicit);
+    // `auto`: it gets the assignment fact for the converted type.
+    auto value = valueOfDiscardedCast(reading, operand.value, type);
+    value.assignment = assignmentAfterCast(*elaboration, operand.value, form);
+    return Discarded(value, useAfterCast(operand.use, form));
+}
+
+
+private imported!"snakebite.frontends.rules.value".Value
+valueOfDiscardedCast(Reading)(
+    ref Reading reading,
+    in ref imported!"snakebite.frontends.rules.value".Value value,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+) {
+    if (value.type == type)
+        return value;
+    const basic = type.basicOfValues;
+    const keepsFacts = value.basic == basic || value.isConstant
+        || value.isUnreachable;
+    const converted = keepsFacts
+        ? castTo(reading, value, basic)
+        : Value.unusedOf(basic);
+    return converted.reinterpreted(type);
+}
+
+
+private imported!"snakebite.frontends.rules.discards".Use useAfterCast(
+    in imported!"snakebite.frontends.rules.discards".Use use,
+    in imported!"snakebite.frontends.rules.typeconversions".CastForm form,
+) @safe @nogc nothrow pure {
+    final switch (form) with (CastForm) {
+        case unchanged:
+            return use;
+        case generatedComma:
+            return Use.acceptedInCast;
+        case removedWhenFolded, retained:
+            return use == Use.acceptedInCast ? use : Use.useless;
+    }
 }
 
 
@@ -302,6 +342,11 @@ private Discarded discardedLogical(Reading)(
     const start = logicalStart(reading);
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
+    if (!left.unreachableType.isNull)
+        return Discarded(
+            unreachableLogical(reading, left, rightNode),
+            Use.effect,
+        );
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Discarded right;
@@ -318,7 +363,11 @@ private Discarded discardedLogical(Reading)(
         reading.resolveHere(end);
         return Discarded(Value.init, use);
     }
-    stopWithoutTruth(reading, right.value.type, rightNode);
+    // `auto`: D checks the condition although nothing uses its truth.
+    auto conditionValue = right.value.withoutStorage;
+    makeCondition(reading, conditionValue, rightNode);
+    if (reading.isInvalid)
+        return Discarded.init;
 
     const condition = joined(
         reading,
@@ -329,6 +378,8 @@ private Discarded discardedLogical(Reading)(
         end,
     );
     reading.resolveHere(end);
+    if (!condition.unreachableType.isNull)
+        return Discarded(Value.unreachable(condition.unreachableType.get), use);
     const value = condition.isConstant
         ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
         : Value.unusedOf(BasicType.bool_).withTruth(condition.truth);
@@ -336,9 +387,10 @@ private Discarded discardedLogical(Reading)(
 }
 
 
-private Discarded discardedConditional(Reading)(
+private imported!"snakebite.frontends.rules.discards".Discarded
+discardedConditional(Reading)(
     ref Reading reading,
-    in NodeIndex node,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
 ) {
     import snakebite.frontends.rules.constructors: joinPaths;
 
@@ -379,41 +431,59 @@ private Discarded discardedConditional(Reading)(
     joinPaths(reading, setInFirst);
     reading.resolveHere(end);
 
-    if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))
+    const hasStoppedArm = first.value.isUnreachable || second.value.isUnreachable;
+    if (!hasStoppedArm && (!first.value.isIntegerOrVoid
+            || !second.value.isIntegerOrVoid))
         reading.notImplemented(
             node,
             "a `?:` with an arm that is not an integer",
         );
-    stopAtAssignmentOfTwoTypes(reading, first.value, second.value, node);
-    const firstType = first.value.basic;
-    const secondType = second.value.basic;
-    // D casts both arms to `void` when one of them is.
-    if (firstType == BasicType.void_ || secondType == BasicType.void_)
-        return Discarded(Value.init, Use.accepted);
-    const type = firstType == secondType
-        ? firstType
-        : commonTypeOfArms(firstType, secondType);
-    const firstArm = discardedCast(reading, first, type);
-    const secondArm = discardedCast(reading, second, type);
-    // One arm with an effect is enough, unless a cast to the common type
-    // hides the effect.
-    const isUseful = firstArm.use == Use.effect
-        || secondArm.use == Use.effect
-        || (firstArm.use != Use.useless && secondArm.use != Use.useless);
-    if (!isUseful && (firstArm.use == Use.call || secondArm.use == Use.call))
-        reading.notImplemented(node, callWithNoEffect);
-    const use = isUseful ? Use.accepted : Use.useless;
-    if (truth == Truth.unknown) {
-        // `auto`: it gets what D knows of the arms.
-        auto value = Value.unusedOf(type);
-        value.assignment = assignmentOf(firstArm.value, secondArm.value, type);
-        return Discarded(value, use);
+    if (!hasStoppedArm)
+        stopAtAssignmentOfTwoTypes(reading, first.value, second.value, node);
+
+    const found =
+        commonOfConditionalArms(reading, first.value, second.value, node);
+    if (found.isNull) {
+        reading.invalid;
+        return Discarded.init;
     }
-    const takesFirst = truth == Truth.alwaysTrue;
-    const chosen = takesFirst ? firstArm.value : secondArm.value;
-    const other = takesFirst ? secondArm.value : firstArm.value;
-    // Not `auto`, which is `const` here: as above.
-    Value value = chosen;
-    value.assignment = assignmentOfChosen(chosen, other, type);
+    const common = found.get;
+    const type = common.type;
+    const canFinish = (truth != Truth.alwaysFalse && !first.value.isUnreachable)
+        || (truth != Truth.alwaysTrue && !second.value.isUnreachable);
+    // `auto`: the result type matters also when it has no storage.
+    auto value = canFinish ? Value.init : Value.unreachable(type);
+    value.type = type;
+    if (type.isAny(BasicType.void_))
+        return Discarded(value, Use.accepted);
+    const takesSecond = truth == Truth.alwaysFalse;
+    const chosen = takesSecond ? second.value : first.value;
+    const other = takesSecond ? first.value : second.value;
+    if (!hasStoppedArm && truth != Truth.unknown)
+        value = valueOfDiscardedCast(reading, chosen, type);
+    value.assignment =
+        assignmentOfChoice(reading, chosen, other, common, truth);
+    // `auto`: the conversion rules can add types to the type table.
+    auto elaboration = reading.elaboration;
+    const firstForm = common.formOfArm(*elaboration, first.value.type);
+    const secondForm = common.formOfArm(*elaboration, second.value.type);
+    const firstUse = useAfterCast(first.use, firstForm);
+    const secondUse = useAfterCast(second.use, secondForm);
+    const use = useOfArms(reading, firstUse, secondUse, node);
     return Discarded(value, use);
+}
+
+
+// D checks the converted arms before it discards one or finds that it stops.
+private imported!"snakebite.frontends.rules.discards".Use useOfArms(Reading)(
+    ref Reading reading,
+    in imported!"snakebite.frontends.rules.discards".Use first,
+    in imported!"snakebite.frontends.rules.discards".Use second,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) {
+    const isUseful = first == Use.effect || second == Use.effect
+        || (first != Use.useless && second != Use.useless);
+    if (!isUseful && (first == Use.call || second == Use.call))
+        reading.notImplemented(node, callWithNoEffect);
+    return isUseful ? Use.accepted : Use.useless;
 }

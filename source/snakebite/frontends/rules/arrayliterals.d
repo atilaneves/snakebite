@@ -3,7 +3,8 @@
 // The type of a literal can depend on all of its elements, and the ones of an
 // inner literal can depend on the use of the outer one. Each element is still
 // read one time. The rules hold the numbers of a literal until they know the
-// type of all of them. For other elements the first one gives the type: D
+// type of all of them. An element of type `noreturn` can take that type.
+// For other elements the first one gives the type: D
 // converts between such types only for some literals, and this frontend stops
 // there.
 module snakebite.frontends.rules.arrayliterals;
@@ -75,7 +76,8 @@ package Value literalValue(Reading)(ref Reading reading, in NodeIndex node) {
 // Whether the program needs the expression that the rules read to compile, and
 // no function has it.
 private bool isForCompile(Reading)(ref Reading reading) {
-    return !reading.elaboration.isInTypeof && !reading.isOfBody;
+    return !reading.elaboration.isInTypeof && !reading.source.isInTest
+        && !reading.isOfBody;
 }
 
 
@@ -417,29 +419,31 @@ private Literal innermostLiteral(Reading)(
     in bool isOnStack,
 ) {
     import snakebite.frontends.rules.expressions:
-        anyOperand, implicitlyConverted;
+        AllowsNoreturn, anyOperand, implicitlyConverted;
     import snakebite.frontends.rules.reading: canConvert;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const level = choice._depth - 1;
     const leaf = choice._leaf;
-    const first = reading.readFolded(leaf, () => anyOperand(reading, leaf));
+    const first = reading.readFolded(
+        leaf, () => anyOperand(reading, leaf, AllowsNoreturn.yes),
+    );
     if (reading.isInvalid)
         return Literal.init;
-    const isNumber = first.isNumber;
+    const isHeld = first.type.isNumber || first.type.isAny(BasicType.noreturn_);
     scope truncated = elaboration.heldNumbers.truncatedAtEnd;
-    const held = isNumber
+    const held = isHeld
         ? holdNumbers(reading, node, leaf, first)
         : HeldNumbers.init;
-    const value = isNumber ? first : reading.settled(first);
+    const value = isHeld ? first : reading.settled(first);
     if (reading.isInvalid)
         return Literal.init;
-    const own = isNumber ? held._common : first.type;
+    const own = isHeld ? held._common : first.type;
     choice.decide(
         *elaboration,
         own,
-        (in Type element) => isNumber
+        (in Type element) => isHeld
             ? held.canBecome(reading, element)
             : canConvert(reading, value, element, leaf),
     );
@@ -448,9 +452,12 @@ private Literal innermostLiteral(Reading)(
     // An array of `void` gets its type after the literal has its elements.
     const typed =
         elaboration.nextOf(type).isVoid ? elaboration.arrayOf(own) : type;
-    const storage = storageFor(reading, node, typed, isOnStack, Wanted.init);
-    const literal = isNumber
-        ? writeNumbers(reading, node, typed, storage, held)
+    const canFinish = !isHeld || held.canFinish(reading);
+    const storage = storageFor(
+        reading, node, typed, isOnStack, Wanted.init, canFinish,
+    );
+    const literal = isHeld
+        ? writeNumbers(reading, node, typed, storage, held, canFinish)
         : writeElements(
             reading,
             node,
@@ -527,6 +534,7 @@ private Storage storageFor(Reading)(
     in Type type,
     in bool isOnStack,
     in Wanted wanted,
+    in bool canFinish = true,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.calls: callOfObject;
@@ -548,6 +556,8 @@ private Storage storageFor(Reading)(
                 node,
                 "an array literal with another length than its static array",
             );
+        if (!canFinish)
+            return Storage(Value.unreachable(type));
         checkRunnable(reading, Value.ofInitial(type), node);
         const place = placeForNew(reading, wanted, type, IsConstructed.no);
         return Storage(Value.ofNew(place, type), place);
@@ -555,6 +565,10 @@ private Storage storageFor(Reading)(
     const storage = arrayStorage(numElements, isOnStack);
     if (storage == ArrayStorage.empty)
         return Storage(Value.ofInitial(type));
+    if (storage == ArrayStorage.lowering)
+        reading.findings.nogc = Finding.broken;
+    if (!canFinish)
+        return Storage(Value.unreachable(type));
 
     checkRunnable(reading, Value.ofInitial(type), node);
     const element = elaboration.nextOf(type);
@@ -585,7 +599,6 @@ private Storage storageFor(Reading)(
     );
     if (reading.isInvalid)
         return Storage.init;
-    reading.findings.nogc = Finding.broken;
     const settled = reading.settled(memory);
     reading.copyValue(pointer, settled.place, TypeFacts.pointer.size);
     return Storage(value, CodeWriter.placeBehind(pointer));
@@ -606,7 +619,7 @@ private Literal writeElements(Reading)(
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.expressions:
-        anyOperand, implicitlyConverted;
+        AllowsNoreturn, anyOperand, implicitlyConverted;
     import snakebite.frontends.rules.lifetimes: constructPart;
     import snakebite.frontends.rules.value: joined;
 
@@ -618,6 +631,7 @@ private Literal writeElements(Reading)(
     auto points = Owner.other;
     Nullable!Type common;
     bool hasEmpty;
+    bool isUnreachable;
     size_t offset;
     foreach (child; reading.children(node)) {
         if (reading.isInvalid)
@@ -645,14 +659,16 @@ private Literal writeElements(Reading)(
                 );
             else {
                 reading.wanted = wanted;
-                part.value =
-                    reading.readFolded(child, () => anyOperand(reading, child));
+                part.value = reading.readFolded(
+                    child, () => anyOperand(reading, child, AllowsNoreturn.yes),
+                );
                 part.own = part.value.type;
             }
         }
         if (reading.isInvalid)
             return Literal.init;
-        if (part.value.isNumber && !hasEmpty && common.isNull) {
+        const isBottom = part.own.isAny(BasicType.noreturn_);
+        if ((part.value.type.isNumber || isBottom) && !hasEmpty && common.isNull) {
             scope truncated = elaboration.heldNumbers.truncatedAtEnd;
             const held = holdNumbers(reading, node, child, part.value);
             // The literal beside this one gave the type.
@@ -660,11 +676,13 @@ private Literal writeElements(Reading)(
                 stopAtTwoTypes(reading, child);
             return reading.isInvalid
                 ? Literal.init
-                : writeNumbers(reading, node, type, storage, held);
+                : writeNumbers(
+                    reading, node, type, storage, held, held.canFinish(reading),
+                );
         }
         // `[]` takes the type of the other elements.
         hasEmpty = hasEmpty || isEmpty;
-        if (!isEmpty) {
+        if (!isEmpty && !isBottom) {
             if (part.value.isNumber
                     || (!common.isNull && common.get != part.own))
                 stopAtTwoTypes(reading, child);
@@ -673,7 +691,11 @@ private Literal writeElements(Reading)(
         const value = implicitlyConverted(reading, part.value, element, child);
         if (reading.isInvalid)
             return Literal.init;
-        constructPart(reading, value, place, child);
+        isUnreachable = isUnreachable || value.isUnreachable;
+        if (!isUnreachable)
+            constructPart(reading, value, place, child);
+        else
+            reading.settled(value);
         points = points.joined(value.points);
         offset += size;
     }
@@ -681,7 +703,8 @@ private Literal writeElements(Reading)(
     const own = common.get(hasEmpty ? elaboration.arrayOf(none) : none);
     checkOwn(reading, node, choice, element, own, hasEmpty);
     return Literal(
-        completed(reading, node, storage, points),
+        isUnreachable
+            ? Value.unreachable(type) : completed(reading, node, storage, points),
         elaboration.arrayOf(own),
     );
 }
@@ -768,6 +791,13 @@ private struct HeldNumbers {
     // Whether they have more than one type.
     private bool _isMixed;
 
+    private bool canFinish(Reading)(ref Reading reading) const {
+        import std.algorithm.searching: any;
+
+        return !reading.elaboration.heldNumbers.items[_first .. _end]
+            .any!(element => element.value.isUnreachable);
+    }
+
     // Whether D converts each of them to `type`. No code does it.
     private bool canBecome(Reading)(ref Reading reading, in Type type) const {
         import snakebite.frontends.rules.checking: checkingOf;
@@ -795,6 +825,9 @@ private struct HeldNumbers {
         import snakebite.frontends.syntax.representation: isFloating;
 
         const number = reading.elaboration.heldNumbers[index];
+        if (number.value.isUnreachable)
+            return implicitlyConverted(reading, number.value, type, number.node)
+                .nullable;
         // Not `auto`, which is `const` here: it gets the conversions.
         Value value = number.value;
         bool isCast;
@@ -843,7 +876,7 @@ private HeldNumbers holdNumbers(Reading)(
     in NodeIndex first,
     in Value value,
 ) {
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -858,13 +891,16 @@ private HeldNumbers holdNumbers(Reading)(
         if (isLiteral(reading, child))
             stopAtTwoTypes(reading, child);
         const isFirst = child == first;
-        const number = isFirst
-            ? value
-            : reading.readFolded(child, () => anyOperand(reading, child));
+        const number = isFirst ? value : reading.readFolded(
+            child, () => anyOperand(reading, child, AllowsNoreturn.yes),
+        );
         if (reading.isInvalid)
             return HeldNumbers.init;
         auto merged = Nullable!BasicType.init;
-        if (number.type != held._common) {
+        if (held._common.isAny(BasicType.noreturn_))
+            held._common = number.type;
+        else if (number.type != held._common
+                && !number.type.isAny(BasicType.noreturn_)) {
             held._common = mergedType(reading, held._common, number, child);
             if (reading.isInvalid)
                 return HeldNumbers.init;
@@ -916,12 +952,13 @@ private Literal writeNumbers(Reading)(
     in Type type,
     in Storage storage,
     in HeldNumbers held,
+    in bool canFinish,
 ) {
     import snakebite.backends.bytecode.writer: CodeWriter;
     import snakebite.frontends.rules.lifetimes: constructPart;
 
     const element = reading.elaboration.nextOf(type);
-    const size = reading.factsOf(element).size;
+    const size = canFinish ? reading.factsOf(element).size : 0;
     size_t offset;
     foreach (index; held._first .. held._end) {
         const value = held.converted(reading, index, element);
@@ -929,16 +966,19 @@ private Literal writeNumbers(Reading)(
             reading.invalid;
         if (reading.isInvalid)
             return Literal.init;
-        constructPart(
-            reading,
-            value.get,
-            CodeWriter.placeAfter(storage._elements, offset),
-            reading.elaboration.heldNumbers[index].node,
-        );
+        if (canFinish)
+            constructPart(
+                reading,
+                value.get,
+                CodeWriter.placeAfter(storage._elements, offset),
+                reading.elaboration.heldNumbers[index].node,
+            );
         offset += size;
     }
     return Literal(
-        completed(reading, node, storage, Owner.other),
+        canFinish
+            ? completed(reading, node, storage, Owner.other)
+            : Value.unreachable(type),
         reading.elaboration.arrayOf(held._common),
     );
 }

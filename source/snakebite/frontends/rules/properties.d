@@ -43,7 +43,7 @@ package Meaning memberNamed(Lookup)(
             if (name == WellKnown.sizeof_ || name == WellKnown.alignof_)
                 return Meaning.invalid;
             scope_.notImplemented(node, "this property of a sequence");
-        case value: {
+        case value, constantWithFoldablePlace: {
             if (!isOfType(name))
                 scope_.notImplemented(
                     node,
@@ -77,7 +77,8 @@ package Meaning memberNamed(Lookup)(
             return ofField(elaboration, scope_, node, base, name);
         case module_:
             return memberOfModule(elaboration, scope_, node, base, name);
-        case function_, local, runtime, runtimeSlice, runtimeOfEnum, variable:
+        case function_, local, runtime, runtimeWithFoldablePlace, runtimeSlice,
+                runtimeOfEnum, variable:
             scope_.notImplemented(
                 node,
                 "a member of a value that only the program knows",
