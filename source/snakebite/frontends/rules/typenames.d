@@ -133,8 +133,8 @@ package IdentifierNumber nameOfDeclared(Lookup)(
 private alias HasFullArguments = Flag!"HasFullArguments";
 
 
-// The name of the class `type` in its class information: `toPrettyChars` in
-// `dsymbol.d` of dmd.
+// The name of the enum or the type with members `type` in its type
+// information: `toPrettyChars` in `dsymbol.d` of dmd.
 package string prettyNameOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
@@ -143,7 +143,7 @@ package string prettyNameOf(Lookup)(
 }
 
 
-// As above, for a type with members.
+// As above.
 private string prettyNameOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
@@ -193,6 +193,17 @@ private string prettyAround(Lookup)(
                 elaboration.spellingOf(own.identifierOf(name)),
                 ".",
             );
+        case functionTemplate: {
+            const spelling = elaboration.spellingOf(own.identifierOf(name));
+            return text(
+                around,
+                spelling,
+                prettyArguments(elaboration, own, areFull),
+                ".",
+                spelling,
+                ".",
+            );
+        }
         case block, struct_, union_, class_, interface_:
             return text(
                 around,
@@ -202,7 +213,7 @@ private string prettyAround(Lookup)(
             );
         case mixedDeclarations, mixedStatements:
             return around;
-        case functionTemplate, constant, alias_, literal, mixinTemplate:
+        case constant, alias_, literal, mixinTemplate:
             own.notImplementedAt(
                 /*position*/ 0,
                 "class information of a class in such a declaration",

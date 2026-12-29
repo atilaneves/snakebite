@@ -6,7 +6,7 @@ private:
 
 import snakebite.ffi.argumentplan: Linkage;
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
-import snakebite.frontends.rules.functions: DeclaredFunction;
+import snakebite.frontends.rules.functions: DeclaredFunction, Findings;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.symbols: ownSymbolOf;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
@@ -17,6 +17,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.representation:
     BasicType, FunctionAttributes, ParameterStorage, Qualifiers, Safety,
     Template, TemplateName;
+import std.typecons: Nullable;
 
 
 // The linker symbol of `function_`, as dmd makes it. The body of a function
@@ -422,13 +423,13 @@ private struct Mangler(Lookup) {
     // Whether `type` is a class whose name dmd keeps for itself. A symbol of
     // something in the class has the module all the same.
     private bool hasReservedClassName(in Type type) {
+        import snakebite.frontends.rules.typenames: nameOfDeclared;
         import snakebite.frontends.rules.typetable: isClassOrInterface;
 
         if (!_elaboration.kindOf(type).isClassOrInterface)
             return false;
         const declared = _elaboration.declaredType(type);
-        const scope_ = _elaboration.scopeOfDeclared(type);
-        const name = scope_.identifierAt(scope_.firstChild(declared.node));
+        const name = nameOfDeclared(*_elaboration, type);
         const isInObject = declared.instance.isNone
             && declared.module_ == _elaboration.objectModule;
         return isReservedName(_elaboration.spellingOf(name), isInObject);
@@ -436,22 +437,23 @@ private struct Mangler(Lookup) {
 
     // The names of what is around the declaration of `type`.
     private void aroundDeclared(in Type type) {
+        import snakebite.frontends.rules.typenames: nameOfDeclared;
+
         const declared = _elaboration.declaredType(type);
         const scope_ = _elaboration.scopeOfDeclared(type);
-        if (!declared.instance.isNone
-                && _elaboration.templateOf(declared.instance).isFunction)
-            scope_.notImplemented(
-                declared.node,
-                "the symbol of a type in a function",
-            );
         around(declared.instance, scope_);
+        localParent(
+            declared.instance,
+            scope_,
+            declared.node,
+            nameOfDeclared(*_elaboration, type),
+        );
     }
 
     private void declaredIdentifier(in Type type) {
-        const declared = _elaboration.declaredType(type);
-        const scope_ = _elaboration.scopeOfDeclared(type);
-        // It is the first child of the declaration.
-        identifier(scope_.identifierAt(scope_.firstChild(declared.node)));
+        import snakebite.frontends.rules.typenames: nameOfDeclared;
+
+        identifier(nameOfDeclared(*_elaboration, type));
     }
 
     // `__T`, the name of the template and the arguments of `instance`.
@@ -579,21 +581,31 @@ private struct Mangler(Lookup) {
 
         const template_ = &_elaboration.templateOf(function_.instance);
         const scope_ = _elaboration.scopeOf(function_.instance);
-        const attributes = attributesOf(*_elaboration, function_);
+        // As a parent of a local symbol, dmd mangles `originalType`: declared
+        // attributes and enclosing purity, with no inferred or overridden ones.
+        const attributes = withResult
+            ? attributesOf(*_elaboration, function_)
+            : template_.attributes;
         if (function_.hasFirstWord)
             output.put('M');
         qualifiers(attributes.qualifiers);
         output.put(letterOf(attributes.linkage));
         const givesThis = isConstructor(*_elaboration, function_);
         const result = givesThis
-            ? _elaboration.qualified(
+            ? Nullable!Type(_elaboration.qualified(
                 _elaboration.thisParameterOf(function_).type,
                 Qualifiers.none,
-            )
-            : function_.returnType;
+            ))
+            : function_.findings.returnType;
         const returnsRef = function_.returnsPlace
             || (givesThis && _elaboration.thisParameterOf(function_).isRef);
-        functionAttributes(function_, attributes, result, returnsRef);
+        functionAttributes(
+            function_,
+            attributes,
+            result,
+            returnsRef,
+            withResult,
+        );
 
         // `this` has no node in the text.
         const parameters =
@@ -611,7 +623,8 @@ private struct Mangler(Lookup) {
             if (isOnStack && !storage.isScope)
                 storage.isReturn = false;
             const losesReturn = !parameter.isRef && !returnsRef
-                && !result.isAny(BasicType.void_) && !hasPointers(result);
+                && !result.isNull && !result.get.isAny(BasicType.void_)
+                && !hasPointers(result.get);
             if (losesReturn)
                 storage.isReturn = false;
             storageOf(storage, parameter.isRef);
@@ -622,18 +635,21 @@ private struct Mangler(Lookup) {
         }
         output.put(endOf(template_.extraArguments));
         if (withResult)
-            type(result, Qualifiers.none);
+            type(result.get, Qualifiers.none);
     }
 
     private void functionAttributes(
         in DeclaredFunction function_,
         in FunctionAttributes attributes,
-        in Type result,
+        in Nullable!Type result,
         in bool returnsRef,
+        in WithResult withResult,
     ) {
         import snakebite.frontends.rules.functions: certainFindings, Finding;
 
-        const findings = certainFindings(*_elaboration, function_);
+        const findings = withResult
+            ? certainFindings(*_elaboration, function_)
+            : declaredFindings(function_, attributes);
         if (findings.pure_ == Finding.kept)
             output.put("Na");
         if (findings.nothrow_ == Finding.kept)
@@ -652,8 +668,9 @@ private struct Mangler(Lookup) {
                 || hasPointers(_elaboration.thisParameterOf(function_).type)));
         const isReturnScope = attributes.isReturnScope
             && (isScope || !function_.hasThis);
-        const isReturn = attributes.isReturn
-            && (returnsRef || hasPointers(result))
+        const keepsReturn = !withResult || returnsRef
+            || hasPointers(result.get);
+        const isReturn = attributes.isReturn && keepsReturn
             && (isReturnScope || !attributes.isReturnScope);
         if (isReturnScope)
             output.put("NjNl");
@@ -669,6 +686,21 @@ private struct Mangler(Lookup) {
             output.put("Ne");
         else if (findings.safe == Finding.kept)
             output.put("Nf");
+    }
+
+    private static Findings declaredFindings(
+        in DeclaredFunction function_,
+        in FunctionAttributes attributes,
+    ) @safe @nogc nothrow pure {
+        import snakebite.frontends.rules.functions: declaredFinding;
+
+        Findings result;
+        result.pure_ =
+            declaredFinding(attributes.isPure || function_.isPureFromOutside);
+        result.nothrow_ = declaredFinding(attributes.isNothrow);
+        result.nogc = declaredFinding(attributes.isNogc);
+        result.safe = declaredFinding(attributes.safety == Safety.safe);
+        return result;
     }
 
     private bool isClassDestructor(in DeclaredFunction function_) {
