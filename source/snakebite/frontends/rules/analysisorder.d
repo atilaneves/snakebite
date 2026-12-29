@@ -400,7 +400,6 @@ package bool checkDeclarations(Lookup, Roots)(
     progress._checksRoots = true;
     progress._places[elaboration.objectModule] =
         AnalysisProgress.ModulePlace(AnalysisProgress.endOfModule);
-    scope(exit) elaboration.analysisPlace = AnalysisPlace.init;
     foreach (root; roots) {
         bool hasDiagnostic;
         const result = advanceModule(
@@ -409,6 +408,7 @@ package bool checkDeclarations(Lookup, Roots)(
         if (result == Advance.invalid || hasDiagnostic)
             return false;
     }
+    // Function bodies still use the aliases resolved by the first pass.
     elaboration.analysisPlace = AnalysisPlace(ModuleIndex.init, 0, progress);
     foreach (index; progress._laterInitializers)
         if (!index.match!(

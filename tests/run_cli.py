@@ -12701,6 +12701,34 @@ def test_name_uses_dmd_declaration_order(
     assert_ordered_value(tmp_path, runner, modules, expression, expected)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_selective_import_resolves_an_alias_after_its_provider(
+    tmp_path: Path, runner: str,
+) -> None:
+    app = tmp_path / "app" / "app.d"
+    write(app, """
+        module app;
+        import handles : Handle;
+        int main() {
+            Handle value;
+            return value == 0 ? 80 + value.sizeof : 81;
+        }
+        """)
+    write(tmp_path / "lib" / "handles.d",
+          "module handles;\nimport sizes;\nalias Handle = Word;\n")
+    write(tmp_path / "lib" / "sizes.d",
+          "module sizes;\nstatic if (true) alias Word = ulong;\n")
+    if runner == "native":
+        result = run_native(tmp_path, ["-Iapp", "-Ilib"], [str(app)])
+    else:
+        option = (
+            "--frontend=fused" if runner == "fused" else f"--backend={runner}"
+        )
+        result = run_sb(option, "-I", "lib", "app", cwd=tmp_path)
+    assert result.returncode == 88, output(result)
+    assert result.stderr == "", output(result)
+
+
 def assert_ordered_value(
     tmp_path: Path, runner: str, modules: dict[str, str],
     expression: str, expected: int,

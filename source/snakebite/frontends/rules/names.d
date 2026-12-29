@@ -1476,7 +1476,9 @@ package Meaning boundMeaning(Lookup)(
     const from = elaboration.importedModule(scope_.module_, binding.import_);
     const found = selectiveTarget(elaboration, scope_, binding, from, site);
     const meaning = readFound(elaboration, found, access, target);
-    return meaning == Meaning.unset ? Meaning.invalid : meaning;
+    return meaning == Meaning.unset && access != NameAccess.selection
+        ? Meaning.invalid
+        : meaning;
 }
 
 
@@ -1490,8 +1492,10 @@ private Found selectiveTarget(Lookup)(
     in DeclarationSite site,
 ) {
     const hasDiagnostic = analyseImportedModule(elaboration, from);
-    const progress = elaboration.analysisPlace.progress;
-    if (progress is null || site.declaration.isNone) {
+    const place = elaboration.analysisPlace;
+    const progress = place.progress;
+    if (progress is null || site.declaration.isNone
+            || (place.module_.isNone && progress.resolvedTarget(site).isNull)) {
         // `auto`: the target module can have reported a diagnostic.
         auto found = searchImportTarget(elaboration, scope_, binding, from);
         found._hasError = found._hasError || hasDiagnostic;
@@ -1517,6 +1521,7 @@ package bool analyseSelectiveImport(Lookup)(
 ) {
     // `auto`: the first check records each selected target.
     auto progress = elaboration.analysisPlace.progress;
+    const resolvesAliases = elaboration.isRoot(scope_.module_);
     bool hasError;
     foreach (index; scope_.declarationIndices) {
         const binding = scope_.declaration(index);
@@ -1535,6 +1540,10 @@ package bool analyseSelectiveImport(Lookup)(
         hasError = hasError || found._hasError;
         found._hasError = false;
         progress.noteResolvedTarget(site, found);
+        if (resolvesAliases) {
+            const resolved = resolveFound(elaboration, found, NameAccess.selection);
+            hasError = hasError || resolved._meaning == Meaning.invalid;
+        }
     }
     return hasError;
 }
@@ -1596,6 +1605,7 @@ private enum NameAccess {
     open,
     qualified,
     compare,
+    selection,
 }
 
 
@@ -1629,6 +1639,12 @@ private Found resolveFound(Lookup)(
     if (scope_.declaration(binding.declaration).import_.isNone)
         elaboration.demandDeclaration(binding.module_, binding.declaration);
     const declaration = scope_.declaration(binding.declaration);
+    const isImport = !declaration.import_.isNone;
+    const isAlias = !isImport && scope_.node(declaration.node).kind == Node.Kind.alias_;
+    // A root selection follows aliases. It does not read the value of the
+    // declaration that the last alias names.
+    if (access == NameAccess.selection && !isImport && !isAlias)
+        return found;
     // `auto`: resolving a binding can apply its protection.
     auto progress = elaboration.analysisPlace.progress;
     if (progress !is null
@@ -1637,13 +1653,13 @@ private Found resolveFound(Lookup)(
         progress.noteAnalysis(binding);
     // `auto`: an alias can give the binding the identity of its target.
     auto resolved = Found(Meaning.unset, binding);
-    if (!declaration.import_.isNone) {
+    if (isImport) {
         resolved._meaning = boundMeaning(
             elaboration, scope_, declaration, access, &resolved._binding, binding,
         );
         return resolved;
     }
-    if (scope_.node(declaration.node).kind == Node.Kind.alias_) {
+    if (isAlias) {
         const target = progress is null
             ? Nullable!Found.init
             : progress.resolvedTarget(binding);
@@ -1895,8 +1911,11 @@ private Found searchModule(Lookup)(
         return Found.init;
     scope(exit) elaboration.setSearched(from, /*isSearched*/ false);
 
+    // Later reads share resolved declarations. They do not replay searches
+    // made before the first pass finished adding names.
+    const place = elaboration.analysisPlace;
     // `auto`: a search can replace the cached binding.
-    auto progress = elaboration.analysisPlace.progress;
+    auto progress = place.module_.isNone ? null : elaboration.analysisPlace.progress;
     if (progress !is null) {
         const cached = progress.cachedSearch(from, identifier, onlyPublic);
         if (cached !is null)
