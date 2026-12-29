@@ -148,6 +148,7 @@ public void load(
     ref Program program,
     ref Runner runner,
     in DependencyImage* image,
+    scope void delegate(scope void delegate()) attach = null,
 ) {
     import std.algorithm.iteration: map;
     import std.array: array;
@@ -157,25 +158,29 @@ public void load(
     program.store.takeFrom(&program.memory);
     foreach (ref reader; readers)
         loadProgram(reader._file, program, runner, image);
-    foreach (ref reader; readers)
-        reader._file.writeSymbolAddresses;
-    // The address of an interface of a class information reads the class
-    // information, which can be the program's own copy: it is written once
-    // every other address in the data is written.
-    foreach (ref reader; readers)
-        reader._file.writeAddresses(reader._file._interfaceAddresses);
-
-    program.eachFunction((function_) {
-        if (const reason = Program.complete(
-                function_,
-                program.plans,
-                runner.jitSetting,
-                runner.jitInstance,
-            ))
-            throw new SnakebiteException(
-                "the program file is not valid: " ~ reason,
-            );
-    });
+    void complete() {
+        foreach (ref reader; readers)
+            reader._file.writeSymbolAddresses;
+        // An interface address can refer to the program's own class
+        // information, which must have its addresses first.
+        foreach (ref reader; readers)
+            reader._file.writeAddresses(reader._file._interfaceAddresses);
+        program.eachFunction((function_) {
+            if (const reason = Program.complete(
+                    function_,
+                    program.plans,
+                    runner.jitSetting,
+                    runner.jitInstance,
+                ))
+                throw new SnakebiteException(
+                    "the program file is not valid: " ~ reason,
+                );
+        });
+    }
+    if (attach is null)
+        complete;
+    else
+        attach(&complete);
     program.memory.checkFull;
 }
 
@@ -245,6 +250,11 @@ private void transferSignature(ref Archive archive, ref Signature signature) {
 }
 
 
+// The values of ordinary and adjusted also read the two values of the
+// adjustment flag that older files write.
+private enum NameKind : ubyte { ordinary = 0, adjusted = 1, weak = 2 }
+
+
 // The names that the program refers to (`snakebite.ffi.names`), in the order
 // of the first reference, so that a name comes after the name of its code. A
 // name of a symbol: the index of the symbol, the distance and the end of its
@@ -254,7 +264,7 @@ private void transferSignature(ref Archive archive, ref Signature signature) {
 // archive that the body was written to; a read archive is its own source.
 private void transferNames(ref Archive archive, ref Archive source) {
     // `auto`: `transfer` assigns to the array when the archive reads.
-    auto adjusted = source._nameIsAdjusted;
+    auto kinds = source._nameKinds;
     auto targets = source._nameTargets;
     auto distances = source._nameDistances;
     auto declarationEnds = source._declarationEnds;
@@ -262,7 +272,7 @@ private void transferNames(ref Archive archive, ref Archive source) {
     auto signatures = source._adjustedSignatures;
     // The load needs the tables only while it runs; the names keep the text
     // of the declarations and the signatures.
-    transferTemporary(archive, adjusted);
+    transferTemporary(archive, kinds);
     transferTemporary(archive, targets);
     transferTemporary(archive, distances);
     transferTemporary(archive, declarationEnds);
@@ -279,7 +289,7 @@ private void transferNames(ref Archive archive, ref Archive source) {
     transferTemporary(archive, signatures);
     if (archive.isWriting)
         return;
-    const count = adjusted.length;
+    const count = kinds.length;
     if (targets.length != count || distances.length != count
             || declarationEnds.length != count)
         throw new SnakebiteException(
@@ -291,18 +301,27 @@ private void transferNames(ref Archive archive, ref Archive source) {
             if (end < declarationStart || end > declarations.length)
                 throw new SnakebiteException(
                     "the program file holds names that do not match");
-            if (!adjusted[index]) {
+            const encoded = kinds[index];
+            if (encoded > NameKind.max)
+                throw new SnakebiteException(
+                    "the program file holds names that do not match");
+            const kind = cast(NameKind) encoded;
+            made.distance = cast(ptrdiff_t) distances[index];
+            final switch (kind) with (NameKind) {
+            case ordinary:
+            case weak:
                 made.symbol = archive.symbolNameAt(targets[index]);
-                made.distance = cast(ptrdiff_t) distances[index];
                 made.declaredBy = declarations[declarationStart .. end];
-            } else {
+                made.isWeakReference = kind == weak;
+                break;
+            case adjusted:
                 if (signature >= signatures.length)
                     throw new SnakebiteException(
                         "the program file holds names that do not match");
                 made.isAdjusted = true;
                 made.code = targets[index];
-                made.distance = cast(ptrdiff_t) distances[index];
                 made.signature = signatures[signature++];
+                break;
             }
             declarationStart = end;
         });
@@ -413,7 +432,7 @@ private struct Archive {
     // The names that the program refers to (`transferNames`). Writing: the
     // index of each name, and what makes it again. Reading: the names.
     private size_t[const(Name)*] _nameIndex;
-    private bool[] _nameIsAdjusted;
+    private ubyte[] _nameKinds;
     private size_t[] _nameTargets;
     private size_t[] _nameDistances;
     private size_t[] _declarationEnds;
@@ -503,8 +522,17 @@ private struct Archive {
 
     // Writes at each of `pending` the address of its name.
     void writeAddresses(PendingAddress[] pending) {
-        foreach (address; pending)
-            writeWord(address.place, _program.plans.wordOfName(address.target));
+        foreach (address; pending) {
+            const word = isName(address.target.kind)
+                ? _program.plans.wordOfName(address.target)
+                : _program.plans.addressOfTarget(address.target);
+            writeWord(address.place, word);
+        }
+    }
+
+    bool waitsForRootEntry(in Target.Kind kind) const {
+        return kind == Target.Kind.callbackEntry && _image !is null
+            && _image.needsRootEntries;
     }
 
     static Archive reading(
@@ -707,12 +735,13 @@ private struct Archive {
             _nameTargets ~= nameIndexOf(adjusted.code);
             _nameDistances ~= cast(size_t) adjusted.adjustment;
             _adjustedSignatures ~= cast() adjusted.signature;
+            _nameKinds ~= NameKind.adjusted;
         } else {
             _nameTargets ~= symbolIndexOfName(name.symbol);
             _nameDistances ~= name.distance;
             _declarations ~= name.declaredBy;
+            _nameKinds ~= name.isWeakReference ? NameKind.weak : NameKind.ordinary;
         }
-        _nameIsAdjusted ~= name.adjusted !is null;
         _declarationEnds ~= _declarations.length;
         return _nameIndex[name] = _nameIndex.length;
     }
@@ -1401,7 +1430,7 @@ private void transferAddresses(ref Archive archive, ref StaticBlocks blocks) {
             if (link.kind == Target.Kind.interfaceTable
                     || link.kind == Target.Kind.interfaceRecord)
                 archive._interfaceAddresses ~= PendingAddress(place, target);
-            else if (isName(link.kind))
+            else if (isName(link.kind) || archive.waitsForRootEntry(link.kind))
                 archive._symbolAddresses ~= PendingAddress(place, target);
             else
                 writeWord(place, target.address);
@@ -1446,7 +1475,8 @@ private void transferModule(
             // RAM leaves it.
             size_t named;
             foreach (ref reloc; function_.relocs)
-                if (isName(reloc.target.kind))
+                if (isName(reloc.target.kind)
+                        || archive.waitsForRootEntry(reloc.target.kind))
                     function_.relocs[named++] = reloc;
                 else
                     applyReloc(*function_, reloc);

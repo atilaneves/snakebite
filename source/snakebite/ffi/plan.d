@@ -132,10 +132,13 @@ public struct PlanCache {
     // The name of the host code of `function_` (`snakebite.ffi.names`),
     // made once for each function, with its declaration.
     public Name* nameOf(FuncDeclaration function_) {
+        import snakebite.frontend.dmd.mangle: isWeakReference;
+
         if (auto found = function_ in _names)
             return *found;
         return *_names.insert(function_, _store.names.named(
-            hostSymbolOf(function_), 0, function_.toString));
+            hostSymbolOf(function_), 0, function_.toString,
+            function_.isWeakReference));
     }
 
     // `TypeFunction`, not `const(TypeFunction)`: a `SharedTable` entry
@@ -351,7 +354,7 @@ public struct PlanCache {
         if (const failure = intrinsicFailure(function_, name.symbol))
             if (_store.addressIfPresent(name) is null)
                 throw new Exception(failure);
-        return _store.planAt(signature, name, _store.addressOf(name));
+        return _store.planAt(signature, name, _store.addressOfReference(name));
     }
 
     // The plan of one execution of a variadic call through an address. A caller that
@@ -516,12 +519,14 @@ private string intrinsicFailure(
 ) {
     version (LDC) {
         import gen.dpragma: LDCPragma;
+        import snakebite.frontend.dmd.mangle: isWeakReference;
         import std.conv: text;
 
         // LDC compiles this declaration inline, so the host has no symbol
         // for it; a wrapper in `snakebite.builtin.ldc` is the
         // way to a result, and this one has none.
-        if (function_.llvmInternal != LDCPragma.LLVMnone)
+        if (function_.llvmInternal != LDCPragma.LLVMnone
+                && !function_.isWeakReference)
             return text("no host wrapper serves the LDC intrinsic `",
                 function_.mangleOverride.length
                     ? function_.mangleOverride : symbol,

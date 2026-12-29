@@ -9,6 +9,7 @@ import snakebite.ffi.names: asksProcess, chosenCopy, DefinitionHere,
     GuestFunction, Linked, Name, Names;
 import snakebite.ffi.symbol: Resolver;
 import snakebite.image.dependency: DependencyImage;
+import snakebite.image.rootexports: RootBinding;
 import snakebite.native.address: DatumRef, Target;
 import snakebite.native.staticstore: startOf;
 import std.array: Appender;
@@ -83,12 +84,26 @@ public struct CallPlanStore {
     // the program has its dependency image.
     public void putWord(size_t* place, in Target target) {
         if (!isNamed(target)) {
-            *place = target.address;
+            *place = addressOfTarget(target);
             return;
         }
         *place = wordOfName(target);
         if (_expectsImage)
             _namedWords ~= NamedWord(place, target);
+    }
+
+    // A stored callback for a root definition uses the original native
+    // address when the image exposes that definition.
+    public size_t addressOfTarget(in Target target) {
+        if (target.kind == Target.Kind.callbackEntry && callbacks !is null)
+            return cast(size_t) callbacks.originalOf(
+                cast(const(void)*) target.address);
+        return target.address;
+    }
+
+    // The root definition uses the entry of the guest function `word`.
+    public const(void)* bindRoot(const(void)* word, const(RootBinding)* root) {
+        return callbacks.bindRoot(word, root);
     }
 
     // The resolver of the symbols that the call plans bind to.
@@ -106,6 +121,11 @@ public struct CallPlanStore {
             return address;
         const symbol = symbolOf(name);
         throw missing(symbol.symbol, symbol.declaredBy);
+    }
+
+    // A weak reference that no object defines has a null address.
+    public void* addressOfReference(Name* name) {
+        return name.isWeakReference ? addressIfPresent(name) : addressOf(name);
     }
 
     // As `addressOf`, but null for a symbol that no object defines. The order
@@ -142,6 +162,9 @@ public struct CallPlanStore {
     // can be the one that the program uses, and outside the lock of `keep`.
     private void* keptAddressOfSymbol(Name* name) {
         const here = names.definitionHere(name.symbol);
+        if (here !is null)
+            if (auto redirect = resolver.redirected(name.symbol))
+                return names.keep(name, (own) => redirect + name.distance);
         // `auto`: `chosenCopy` takes a mutable pointer.
         auto processCopy = here.asksProcess
             ? resolver.resolve(name.symbol)
@@ -159,8 +182,8 @@ public struct CallPlanStore {
     // a guest function through its callback entry.
     private void* addressOfDefinition(in DefinitionHere definition) {
         return definition.match!(
-            (in GuestFunction guest) =>
-                cast(void*) callbacks.entryOf(guest.code),
+            (in GuestFunction guest) => cast(void*) callbacks.originalOf(
+                callbacks.entryOf(guest.code)),
             (in DatumRef datum) => cast(void*) startOf(datum),
         );
     }
@@ -168,13 +191,12 @@ public struct CallPlanStore {
     // The guest function that an SBC file defines for the code that `plan`
     // names (`Names.defineHere`), or null when the program asks the process
     // for the symbol (`asksProcess`) or no function defines it.
-    public const(void)* guestDefinitionOf(const(CallPlan)* plan) const
-            @safe pure nothrow @nogc {
+    public const(void)* guestDefinitionOf(const(CallPlan)* plan) const {
         const name = plan.name;
         if (name is null)
             return null;
         const here = names.definitionHere(name.symbol);
-        if (here.asksProcess)
+        if (here.asksProcess || resolver.redirected(name.symbol) !is null)
             return null;
         return here.definition.match!(
             (in GuestFunction guest) => guest.code,
@@ -196,6 +218,9 @@ public struct CallPlanStore {
         in char[] symbol, scope CopyOf copyOf,
     ) const {
         const here = names.definitionHere(symbol);
+        if (here !is null)
+            if (auto redirect = resolver.redirected(symbol))
+                return redirect;
         // `auto`: `chosenCopy` takes a mutable pointer.
         auto processCopy = here.asksProcess
             ? resolver.resolveThreadLocal(symbol)
@@ -211,9 +236,9 @@ public struct CallPlanStore {
         if (name is null)
             return linked.held;
         static if (is(T == E[], E))
-            return (cast(E*) addressOf(name))[0 .. linked.length];
+            return (cast(E*) addressOfReference(name))[0 .. linked.length];
         else
-            return cast(T) addressOf(name);
+            return cast(T) addressOfReference(name);
     }
 
     // The word that refers to `target`, which is a name (`isNamed`), in a
@@ -230,10 +255,11 @@ public struct CallPlanStore {
 
         auto name = cast(Name*) target.address;
         const address = addressIfPresent(name);
-        if (address is null)
-            return _expectsImage
-                ? cast(size_t) name
-                : cast(size_t) absentReferenceOf(name);
+        if (address is null) {
+            if (_expectsImage)
+                return cast(size_t) name;
+            return name.isWeakReference ? 0 : cast(size_t) absentReferenceOf(name);
+        }
         if (target.kind == Target.Kind.hostSymbol)
             return cast(size_t) address;
         const info = cast(const(TypeInfo_Class)) address;
@@ -475,7 +501,7 @@ public struct CallPlanStore {
         if (name is null || pending.failure.length != 0
                 && store.addressIfPresent(name) is null)
             throw new Exception(pending.failure);
-        plan.bindAddress(store.addressOf(name));
+        plan.bindAddress(store.addressOfReference(name));
         return plan;
     }
 }

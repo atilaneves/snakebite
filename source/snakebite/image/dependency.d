@@ -84,6 +84,11 @@ public struct DependencyImage {
     private alias Modules = extern(C) const(ModuleInfo*)* function(size_t*);
     private Modules _modules;
     import snakebite.host.runtimeentry: RuntimeEntry;
+    import snakebite.image.linkedsymbols: LinkedSymbolTable;
+    import snakebite.image.rootexports: RootBinding;
+    import std.typecons: Nullable;
+    private LinkedSymbolTable _linkedSymbols;
+    private const(RootBinding)*[string] _roots;
     // The image's own function for each function of `RuntimeEntry`, or null.
     // Code in the image calls it and takes its address, so a guest
     // reference must give the same address.
@@ -95,13 +100,29 @@ public struct DependencyImage {
     // up.
     public enum registrySymbol = "snakebite_dependency_image_symbols_v1";
     // The name of the function that is the part of the registry of an image
-    // source, in the module of the image source (`imageDeclarations`). The
+    // source, in the module of the image source (`imageNeeds`). The
     // registry asks each part in turn.
     public enum registryPartName = "symbols";
     public enum entryStartupSettings = deferredRegistrySource;
 
     public string path() @safe @nogc nothrow pure const return scope {
         return _path;
+    }
+
+    public bool needsRootEntries() const @safe pure nothrow @nogc {
+        return _path.length != 0 && _handle is null;
+    }
+
+    public bool hasRootEntries() const @safe pure nothrow @nogc {
+        return _roots.length != 0;
+    }
+
+    // The original definition. The linked reference table can instead refer
+    // to a wrapper for references from another object.
+    public void* rootEntry(in char[] name) const {
+        if (const binding = name in _roots)
+            return cast(void*) (*binding).original;
+        return null;
     }
 
     public const(ModuleInfo*)[] deferredModules() const {
@@ -112,20 +133,51 @@ public struct DependencyImage {
         return records[0 .. count];
     }
 
-    public void* resolve(in char[] name) const {
-        import core.sys.posix.dlfcn: dlerror, dlsym;
+    // The address the linker gave a reference that it redirected, for example
+    // with `--wrap`. A library can define a symbol of the root package too.
+    // Such an ordinary definition keeps its name in the shared object.
+    public void* redirected(in char[] name) const {
+        import core.sys.posix.dlfcn: dlsym;
         import std.string: toStringz;
 
+        // `auto`: the address in the binding can be a writable datum.
+        auto binding = _linkedSymbols.resolve(name);
+        if (!binding.isNull) {
+            const original = rootEntry(name);
+            const own = original is null
+                ? dlsym(cast(void*) _handle, name.toStringz) : original;
+            if (binding.get !is own)
+                return binding.get;
+        }
+        return null;
+    }
+
+    public void* resolve(in char[] name) const {
+        // `auto`: the address in the binding can be a writable datum.
+        auto binding = bindingOf(name);
+        return binding.isNull ? null : binding.get;
+    }
+
+    // A binding can be null when the symbol belongs to a weak reference.
+    public Nullable!(void*) bindingOf(in char[] name) const {
+        import core.sys.posix.dlfcn: dlerror, dlsym;
+        import std.string: toStringz;
+        import std.typecons: nullable;
+
         if (_handle is null)
-            return null;
+            return typeof(return).init;
+        // `auto`: the address in the binding can be a writable datum.
+        auto binding = _linkedSymbols.resolve(name);
+        if (!binding.isNull)
+            return binding;
         dlerror;
         // const qualifies this description, not the loader's opaque handle.
         const address = dlsym(cast(void*) _handle, name.toStringz);
         if (dlerror is null) {
             foreach (i, function_; RuntimeEntry.druntime)
                 if (_wrappers[i] !is null && address == function_)
-                    return cast(void*) _wrappers[i];
-            return cast(void*) address;
+                    return nullable(cast(void*) _wrappers[i]);
+            return nullable(cast(void*) address);
         }
 
         alias Registry = extern(C) void* function(const(char)[]);
@@ -133,39 +185,195 @@ public struct DependencyImage {
         const registry = cast(Registry) dlsym(cast(void*) _handle,
             registrySymbol.toStringz);
         if (dlerror !is null || registry is null)
-            return null;
-        return registry(name);
+            return typeof(return).init;
+        if (auto registered = registry(name))
+            return nullable(registered);
+        return typeof(return).init;
     }
+}
+
+
+// A build opens both outputs while it holds the same lock as when it opens
+// the program. A later build can replace their names before this run loads.
+public struct RootImageFiles {
+    import std.stdio: File;
+
+    private File _image;
+    private File _provider;
+
+    public static RootImageFiles of(in string path) {
+        import snakebite.image.rootexports: providerPath;
+
+        if (!hasRootProvider(path))
+            return RootImageFiles.init;
+        return RootImageFiles(File(path, "rb"), File(providerPath(path), "rb"));
+    }
+
+    public void close() {
+        _provider.close;
+        _image.close;
+    }
+
+    private bool hasProvider() const @safe pure nothrow {
+        return _provider.isOpen;
+    }
+
+    private void copyTo(in string image, in string provider) const {
+        import std.conv: text;
+        import std.file: copy;
+
+        enum descriptorPath = "/proc/self/fd/";
+        copy(text(descriptorPath, _image.fileno), image);
+        copy(text(descriptorPath, _provider.fileno), provider);
+    }
+}
+
+
+// An instance whose provider slots are bound to just one runner. The provider
+// and image use distinct files because an already loaded image stays loaded
+// and an earlier runner's callbacks can still run.
+public void attachRootEntries(
+    ref DependencyImage image,
+    scope imported!"snakebite.image.rootexports".RootCallback entryOf,
+    scope void delegate() ready = null,
+    in RootImageFiles* rootFiles = null,
+) {
+    import core.sys.posix.dlfcn:
+        dlclose, dlsym, RTLD_LAZY, RTLD_NODELETE;
+    import snakebite.failure.report: internalFailure;
+    import snakebite.host.runlock: guestRunLock;
+    import snakebite.image.rootexports: RootCallback, RootProvider, originalName,
+        providerName, providerPath, providerSymbol;
+    import std.file: copy, mkdir, rmdirRecurse, tempDir;
+    import std.path: buildPath;
+    import std.string: toStringz;
+    import std.uuid: randomUUID;
+
+    struct Activation {
+        DependencyImage* image;
+        RootProvider* provider;
+        RootCallback entryOf;
+        void delegate() ready;
+    }
+    static extern(C) void activate(void* context, void* handle) {
+        import snakebite.image.linkedsymbols: LinkedSymbolTable;
+
+        if (handle is null)
+            internalFailure("cannot activate the dependency image");
+        auto activation = cast(Activation*) context;
+        auto owner = activation.image;
+        owner._handle = handle;
+        owner._linkedSymbols = LinkedSymbolTable.of(handle);
+        auto provider = activation.provider;
+        // `auto`: the initializer fills the bindings in place.
+        auto bindings = provider.bindings[0 .. provider.numBindings];
+        foreach (index, ref binding; bindings) {
+            binding.original = dlsym(handle, originalName(index).toStringz);
+            if (binding.original is null)
+                internalFailure("the image has no original root definition "
+                    ~ binding.symbol);
+            owner._roots[binding.symbol] = &binding;
+        }
+        foreach (ref binding; bindings) {
+            binding.target = activation.entryOf(binding.symbol, &binding);
+            if (binding.target is null)
+                internalFailure("the runner has no callback entry for "
+                    ~ binding.symbol);
+        }
+        if (activation.ready !is null)
+            activation.ready();
+    }
+
+    const directory = tempDir.buildPath("snakebite-roots-" ~ randomUUID.toString);
+    directory.mkdir;
+    scope(exit) directory.rmdirRecurse;
+    const imagePath = directory.buildPath("image.so");
+    const provider = directory.buildPath(providerName);
+    if (rootFiles !is null)
+        rootFiles.copyTo(imagePath, provider);
+    else {
+        image._path.copy(imagePath);
+        providerPath(image._path).copy(provider);
+    }
+
+    guestRunLock.lock;
+    scope(exit) guestRunLock.unlock;
+    // `auto`: the loader's opaque handle is mutable.
+    auto handle = openNativeImage(provider, RTLD_LAZY | RTLD_NODELETE);
+    scope(exit) dlclose(handle);
+    // `auto`: the loader fills the provider before the image loads.
+    auto rootProvider = cast(RootProvider*) dlsym(handle, providerSymbol.ptr);
+    if (rootProvider is null || rootProvider.bindings is null
+            || rootProvider.numBindings == 0)
+        internalFailure("the image has an invalid root provider");
+    scope activation = Activation(&image, rootProvider, entryOf, ready);
+    rootProvider.owner = &activation;
+    rootProvider.activate = &activate;
+    loadImageLocked(image, imagePath);
 }
 
 
 // Loads an image that is already built, instead of having `prepareImage`
 // (in `snakebite.image.preparation`) make one.
-public DependencyImage loadImage(in string path) {
+public DependencyImage loadImage(
+    in string path, in RootImageFiles* rootFiles = null,
+) {
     import snakebite.host.runlock: guestRunLock;
+    import std.path: absolutePath;
+
+    DependencyImage image;
+    image._path = path;
+    const hasProvider = rootFiles is null
+        ? hasRootProvider(path) : rootFiles.hasProvider;
+    if (hasProvider) {
+        image._path = path.absolutePath;
+        return image;
+    }
 
     // Hooks belong to the process, and a guest run installs and watches them
     // under this lock. A load must not capture or restore a run's hooks.
     guestRunLock.lock;
     scope(exit) guestRunLock.unlock;
-    return loadImageLocked(path);
+    loadImageLocked(image, path);
+    return image;
 }
 
 
-private DependencyImage loadImageLocked(in string path) {
-    import core.sys.posix.dlfcn:
-        dlerror, dlopen, dlsym, RTLD_LAZY, RTLD_NODELETE;
-    import std.string: fromStringz, toStringz;
-    import std.conv: text;
+private bool hasRootProvider(in string path) @safe nothrow {
+    import snakebite.host.files: FileStamp;
+    import snakebite.image.rootexports: providerPath;
+
+    const provider = FileStamp.of(providerPath(path));
+    return !provider.isNull && provider.get.size != 0;
+}
+
+
+private void* openNativeImage(in string path, in int flags) {
+    import core.sys.posix.dlfcn: dlerror, dlopen;
     import snakebite.failure.report: SnakebiteException;
+    import std.conv: text;
+    import std.string: fromStringz, toStringz;
+
+    auto handle = dlopen(path.toStringz, flags);
+    if (handle is null)
+        throw new SnakebiteException(text("Cannot load dependency image ",
+            path, ": ", dlerror.fromStringz));
+    return handle;
+}
+
+
+private void loadImageLocked(ref DependencyImage image, in string path) {
+    import core.sys.posix.dlfcn:
+        dlsym, RTLD_LAZY, RTLD_NODELETE;
+    import std.string: toStringz;
+    import std.conv: text;
     import snakebite.host.runtimeentry: RuntimeEntry;
+    import snakebite.image.linkedsymbols: LinkedSymbolTable;
 
     const savedHooks = TestHooks.current;
     scope(exit) savedHooks.install;
     TestHooks.init.install;
 
-    DependencyImage image;
-    image._path = path;
     // A plain `dlopen`, not `Runtime.loadLibrary`. Both register the
     // image with druntime on this thread (`_d_dso_registry` runs from
     // the image's own constructor): the GC scans its TLS, its module and
@@ -183,10 +391,8 @@ private DependencyImage loadImageLocked(in string path) {
     // `RTLD_NODELETE` keeps the one loader reference taken here for the
     // whole process, so symbols stay valid after this call returns and
     // nothing ever closes the image.
-    image._handle = dlopen(path.toStringz, RTLD_LAZY | RTLD_NODELETE);
-    if (image._handle is null)
-        throw new SnakebiteException(text("Cannot load dependency image ",
-            path, ": ", dlerror.fromStringz));
+    image._handle = openNativeImage(path, RTLD_LAZY | RTLD_NODELETE);
+    image._linkedSymbols = LinkedSymbolTable.of(image._handle);
     image._modules = cast(DependencyImage.Modules) dlsym(image._handle,
         "snakebite_dependency_image_modules_v1");
     if (image._modules !is null) {
@@ -209,7 +415,6 @@ private DependencyImage loadImageLocked(in string path) {
         image.testHooks = TestHooks.current;
         _imageTestHooks[image._handle] = image.testHooks;
     }
-    return image;
 }
 
 

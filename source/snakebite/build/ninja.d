@@ -14,23 +14,27 @@ public void writeBuildFile(
     in imported!"snakebite.build".Build build,
 ) {
     import snakebite.build: buildFiles, writeChanged;
+    import snakebite.host.files: FileStamp;
     import snakebite.project.dub: dubBuildInputs, dubDescribeProject, dubSources;
     import std.algorithm.iteration: map;
+    import std.algorithm.searching: any;
     import std.array: join;
-    import std.file: mkdirRecurse, setTimes;
     import std.datetime: Clock;
+    import std.file: mkdirRecurse, setTimes;
 
+    const started = Clock.currTime;
     auto description = dubDescribeProject(directory);
-    const sources = dubSources(directory, description);
+    const sources = dubSources(directory, description, resolvesLibraries: true);
     const files = buildFiles(directory, build);
     const compiles = compilesOf(files, directory, build, sources);
+    const inputs = dubBuildInputs(description, sources.files);
     const text = buildFileText(
         files,
         directory,
         build,
         sources,
         compiles,
-        dubBuildInputs(description, sources.files),
+        inputs,
     );
     files.directory.mkdirRecurse;
     writeChanged(files.workingDirectoryFileName, sources.runDirectory(directory));
@@ -40,11 +44,17 @@ public void writeBuildFile(
     );
     if (writeChanged(files.ninjaFile, text))
         return;
-    // The run that makes the text can make an input of it, as dub makes its
-    // test runner directory. ninja takes the inputs as they were before this
-    // command ran, so the file must be newer than all of them.
-    const now = Clock.currTime;
-    setTimes(files.ninjaFile, now, now);
+    // Dub can create a missing input, such as its test runner, after ninja
+    // checks the inputs. Record that it is already in the graph. Otherwise
+    // ninja's restat preserves the image when the graph is the same.
+    const createdInput = inputs.any!((path) {
+        const stamp = FileStamp.of(path);
+        return !stamp.isNull && stamp.get.isChangedSince(started);
+    });
+    if (createdInput) {
+        const finished = Clock.currTime;
+        setTimes(files.ninjaFile, finished, finished);
+    }
 }
 
 
@@ -169,11 +179,13 @@ private string buildFileText(
     import snakebite.frontend.hostcompiler: compilerConfigurationFiles, hostCompiler,
         hostConfigurationFiles;
     import snakebite.image.preparation: compilerPath, defaultCompiler;
+    import snakebite.image.rootexports: providerPath;
+    import snakebite.project.dependencies: linkArguments;
     import std.algorithm.iteration: filter, map, uniq;
     import std.algorithm.searching: canFind;
     import std.algorithm.sorting: sort;
     import std.array: array, join;
-    import std.file: exists, thisExePath;
+    import std.file: exists, isFile, thisExePath;
 
     const sb = thisExePath;
     // The frontend of the compile reads the configuration of the compiler
@@ -185,8 +197,12 @@ private string buildFileText(
         compilerConfigurationFiles(compiler));
     // A configuration file changes the text: the statements name it. When it
     // is removed, `build.ninja` is made again without it.
+    string[] linkerGeneratorInputs;
+    const link = sources.linkArguments(directory, linkerGeneratorInputs);
+    const linkOptions = link.arguments.map!(flag => "--lflag=" ~ flag).array;
     const generatorInputs = [sb] ~ buildInputs ~ frontendConfiguration
-        ~ compilerConfiguration;
+        ~ compilerConfiguration
+        ~ linkerGeneratorInputs.map!existingAncestor.array;
     const variables = [
         "flags": sources.flags.compilerArguments
             .map!(argument => "--dflag=" ~ argument).array,
@@ -228,6 +244,8 @@ private string buildFileText(
         ["depfile = $out.dep", "deps = gcc", "pool = console"],
     );
 
+    const namedFiles = link.files.filter!(path => path.exists && path.isFile)
+        .array;
     // The outputs are the libraries that dub's build makes. A linker file
     // that exists before the build is an input of the image. `inputs` names
     // each name that the recipe of a package can have: only the files that
@@ -239,7 +257,8 @@ private string buildFileText(
     // each input that no statement makes, so that a removed input is not an
     // error.
     const sourceInputs = (generatorInputs ~ (libraries.length ? dependencyInputs : null)
-            ~ sources.files ~ frontendConfiguration ~ sources.linkerFiles)
+            ~ sources.files ~ frontendConfiguration ~ sources.linkerFiles
+            ~ namedFiles)
         .filter!(path => !libraries.canFind(path)).array.dup.sort.uniq.array;
 
     text ~= statement(
@@ -253,9 +272,9 @@ private string buildFileText(
         generatorInputs,
     );
     text ~= statement(sourceInputs, "phony", null, null);
-    const compileOptions = sources.importedCFilesAreRoots
-        ? ["--c-imports-are-roots"]
-        : null;
+    const compileOptions =
+        (sources.importedCFilesAreRoots ? ["--c-imports-are-roots"] : null)
+        ~ linkOptions ~ sources.linkerFiles;
     // The compile statements depend on no other statement: an edit of an
     // imported module starts each compile whose dependency file names it.
     foreach (compile; compiles) {
@@ -284,18 +303,30 @@ private string buildFileText(
         [files.image],
         "image",
         imageSources ~ sources.linkerFiles,
-        [sb, compiler] ~ compilerConfiguration,
+        [sb, compiler] ~ compilerConfiguration ~ namedFiles
+            ~ (linkerGeneratorInputs.length ? [files.ninjaFile] : null),
+        implicitOutputs: link.linksCode(sources.linkerFiles.length != 0)
+            ? [providerPath(files.image)] : null,
     );
     foreach (name; compilerVariables)
         text ~= statementVariable(name, variables[name]);
-    text ~= statementVariable(
-        "options",
-        sources.linkerFlags.map!(flag => "--lflag=" ~ flag).array,
-    );
+    text ~= statementVariable("options", linkOptions);
     const defaults = compiles.map!(compile => compile.program).array
         ~ files.image;
     text ~= "\ndefault " ~ defaults.map!ninjaPath.join(" ") ~ "\n";
     return text;
+}
+
+
+// The creation of a search directory changes the first directory above it
+// that exists. Until then there is no library inside it for ninja to watch.
+private string existingAncestor(string path) @safe {
+    import std.file: exists;
+    import std.path: dirName;
+
+    while (!path.exists)
+        path = path.dirName;
+    return path;
 }
 
 

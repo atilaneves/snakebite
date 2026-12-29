@@ -7,6 +7,19 @@ private:
 import snakebite.failure.report: internalFailure;
 
 
+// LDC permits an external reference without a definition. Only a strong
+// reference can cause the linker to take a member of an archive.
+public bool isWeakReference(imported!"dmd.declaration".Declaration declaration)
+        @safe pure nothrow @nogc {
+    version (LDC) {
+        import gen.dpragma: LDCPragma;
+
+        return declaration.llvmInternal == LDCPragma.LLVMextern_weak;
+    } else
+        return false;
+}
+
+
 // A function's type is not complete until dmd has run semantic on its
 // body when the type is inferred: `auto`/`auto ref` return types, and
 // attribute inference (`pure`, `nothrow`, `@nogc`, `@safe`, `scope`/

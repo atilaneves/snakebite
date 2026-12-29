@@ -95,18 +95,46 @@ public struct Program {
     public FuncDeclaration linkedFunctionOf(
         FuncDeclaration function_,
     ) const {
-        return _links.definitionOf(function_);
+        import snakebite.frontend.dmd.mangle: mangledNameOf;
+
+        // DMD declarations are mutable.
+        auto definition = _links.definitionOf(function_);
+        if (definition !is function_ && dependencyImage !is null) {
+            if (dependencyImage.needsRootEntries)
+                return function_;
+            if (dependencyImage.redirected(mangledNameOf(function_)))
+                return function_;
+        }
+        return definition;
     }
 
     public bool definesLinkableFunctions() const {
         return _links.definesLinkableFunctions;
     }
 
+    // The root functions that another object can reach by name.
+    public void eachLinkableFunction(
+        scope void delegate(string, FuncDeclaration) visit,
+    ) const {
+        _links.eachFunction(visit);
+    }
+
+    public FuncDeclaration linkableFunctionNamed(in string name) const {
+        return _links.functionNamed(name);
+    }
+
     // As `linkedFunctionOf`, for an `extern` variable.
     public imported!"snakebite.frontend.ast".VarDeclaration linkedVariableOf(
         imported!"snakebite.frontend.ast".VarDeclaration variable,
     ) const {
-        return _links.definitionOf(variable);
+        import snakebite.frontend.dmd.mangle: nativeSymbolName;
+
+        // DMD declarations are mutable.
+        auto definition = _links.definitionOf(variable);
+        if (definition !is variable && dependencyImage !is null
+                && dependencyImage.redirected(nativeSymbolName(variable)))
+            return variable;
+        return definition;
     }
 
     // Whether the `main` of the program is the C entry point. The choice of

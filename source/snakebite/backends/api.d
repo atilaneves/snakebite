@@ -70,6 +70,7 @@ public struct Owned(B : Backend) {
 
 public abstract class Backend {
     import snakebite.frontend.ast: FuncDeclaration;
+    import snakebite.image.rootexports: RootBinding;
 
     // The program this backend runs. Whether a callee is interpreted or
     // called natively is the program's one decision (`whereDefined`),
@@ -147,6 +148,14 @@ public abstract class Backend {
     // first call of the handle. The start data (`StartData`) needs a frontend
     // declaration in this and in `staticStorage`, and nowhere else.
     public abstract FunctionHandle compiledFunction(FuncDeclaration function_);
+
+    // Bind the native address of a root definition to its existing callback
+    // entry, after the image has its linked addresses.
+    public const(void)* rootCallback(in string name, const(RootBinding)* root) {
+        import snakebite.failure.report: internalFailure;
+
+        internalFailure("a backend without native callbacks received a root export");
+    }
 
     // The storage of the `ModuleStart` of `module_`. It must stay at its
     // address for the life of the backend. The default is a heap block.

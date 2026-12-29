@@ -60,6 +60,38 @@ prepareStartupDependencies(
 }
 
 
+// Whether a program of `sources` can call code that is not D source, so that it
+// needs an image also when no template instance needs one.
+public bool linksCode(in SourceSet sources) @safe {
+    return sources.linkArguments.linksCode(sources.linkerFiles.length != 0);
+}
+
+
+// Whether the arguments of the native link of `sources` can decide what a
+// symbol of the program means.
+public bool decidesSymbols(in SourceSet sources) @safe {
+    return sources.linkArguments.decideSymbols;
+}
+
+
+public imported!"snakebite.image.linkarguments".LinkArguments linkArguments(
+    in SourceSet sources, in string directory, ref string[] generatorInputs,
+) @safe {
+    import snakebite.image.linkarguments: LinkArguments;
+
+    return LinkArguments(sources.linkerFlags, directory, generatorInputs,
+        sources.dependencies.executableDirectory);
+}
+
+
+private imported!"snakebite.image.linkarguments".LinkArguments linkArguments(
+    in SourceSet sources, in string directory = null,
+) @safe {
+    string[] generatorInputs;
+    return sources.linkArguments(directory, generatorInputs);
+}
+
+
 // What the image needs to know of a program.
 private struct Analysis {
     import snakebite.image.preparation: ImageSource;
@@ -75,17 +107,22 @@ private struct Analysis {
 // from the root code, in the module of `sourceModuleName`.
 public imported!"snakebite.image.preparation".ImageSource imageSource(
     imported!"snakebite.program".Program program,
+    in imported!"std.typecons".Flag!"withLinkedSymbols" withLinkedSymbols,
+    in imported!"std.typecons".Flag!"withRootExports" withRootExports,
 ) {
     import snakebite.frontend.compiler: withCompilerLock;
     import snakebite.image.preparation: ImageSource;
-    import snakebite.project.imagesource: imageDeclarations;
+    import snakebite.project.imagesource: imageNeeds;
 
     ImageSource source;
     withCompilerLock({
+        const needs = imageNeeds(program, withLinkedSymbols, withRootExports);
         source = ImageSource(
             sourceModuleName(program),
             defersStartup(program),
-            imageDeclarations(program),
+            needs.declarations,
+            needs.linkedSymbols,
+            needs.rootExports,
         );
     });
     return source;
@@ -143,7 +180,7 @@ private struct Preparation {
             sources.stringImportPaths,
             sources.flags.compilerArguments,
             sources.linkerFiles,
-            sources.linkerFlags,
+            sources.linkArguments(directory),
             optimise,
         );
         _mode = mode;
@@ -170,7 +207,7 @@ private struct Preparation {
 
         // `auto`: the loader changes the image.
         auto image = new DependencyImage;
-        const restored = cache.restoreUnanalysed(*image, _sources.files);
+        const restored = cache.restoreUnanalysed(*image, _sources.files, &loadImage);
         if (!restored.isNull)
             return restored.get ? image : null;
         // End scratch analysis before the cache can build or load an image:
@@ -203,15 +240,25 @@ private struct Preparation {
             return analysis.source;
         }, {
             _sources.dependencies.build;
-            DependencyImage built;
-            if (analysis.source.declarations.length
-                    || _sources.linkerFiles.length)
+            ProjectImageCache.Prepared built;
+            if (analysis.source.declarations.length || _build.linksCode)
                 built = prepareImage(_build, analysis.source, analysis.inputs,
-                    _imageDirectory);
-            return ProjectImageCache.Prepared(built, analysis.inputs
-                ~ _sources.linkerFiles ~ _sources.dependencies.inputs);
-        });
+                    _imageDirectory, &loadImage);
+            built.inputs ~= _sources.dependencies.inputs;
+            return built;
+        }, &loadImage);
         return hasImage ? image : null;
+    }
+
+    // Relative loader paths use the directory where dub runs the program.
+    private DependencyImage loadImage(in string path) const {
+        import snakebite.image.dependency: openImage = loadImage;
+        import snakebite.project.loading: ProjectDirectory;
+
+        if (!_sources.workingDirectory.length)
+            return openImage(path);
+        scope entered = ProjectDirectory(_sources.workingDirectory);
+        return openImage(path);
     }
 
     private imported!"snakebite.image.preparation".ProjectImageCache cache()
@@ -236,12 +283,19 @@ private struct Preparation {
         imported!"snakebite.program".Program program,
     ) const {
         import snakebite.image.preparation: ImageSource;
-        import snakebite.project.imagesource: imageDeclarations, imageInputs;
+        import snakebite.project.imagesource: imageInputs, imageNeeds;
+        import std.typecons: Flag;
 
+        const withLinkedSymbols =
+            cast(Flag!"withLinkedSymbols") _build.decidesSymbols;
+        const withRootExports = cast(Flag!"withRootExports") _build.linksCode;
+        const needs = imageNeeds(program, withLinkedSymbols, withRootExports);
         const source = ImageSource(
             ImageSource.soleModuleName,
             defersStartOf(program),
-            imageDeclarations(program),
+            needs.declarations,
+            needs.linkedSymbols,
+            needs.rootExports,
         );
         const hasDeclarations = source.declarations.length != 0;
         return Analysis(source, hasDeclarations ? imageInputs(program) : null);

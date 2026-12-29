@@ -165,6 +165,12 @@ public struct CallSelection {
             intrinsicPlanOf(function_);
     }
 
+    // Whether the code generator replaces a call with an operation of its
+    // own, so the linker does not need a symbol for the call.
+    public bool replacesCall(FuncDeclaration function_) {
+        return function_.fbody is null && intrinsicPlanOf(function_).operation;
+    }
+
     private IntrinsicPlan intrinsicPlanOf(FuncDeclaration function_) {
         import snakebite.frontend.compiler: withCompilerQuery;
         import snakebite.frontend.dmd.functions: moduleOf;

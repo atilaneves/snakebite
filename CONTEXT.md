@@ -71,6 +71,12 @@ for it is an error when code that uses it runs, not when the program is made
 ready to run, where the link of a native build fails (ADR-0017). Compare
 **Definition**.
 
+**Linked symbol**:
+A symbol that the program refers to and that is defined elsewhere, in a project
+whose native link has an argument that can decide what a symbol means, such as
+a library or `--wrap`. The dependency image refers to each linked symbol, so the
+linker decides which code or datum it is, as in a native link.
+
 **Definition**:
 The one decision, made for each declaration, of where it is defined
 (`snakebite.language.definition`). It has three results: `rootOwned` (only the

@@ -176,6 +176,7 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
     import snakebite.language.layout.frame: FrameLayout;
     import snakebite.frontend.checks: Checks;
     import snakebite.host.sharedtable: SharedTable;
+    import snakebite.image.rootexports: RootBinding;
     import snakebite.failure.report: SnakebiteException;
     import snakebite.language.statics.world: StaticWorld;
     import snakebite.frontend.dmd.mangle: nativeSymbolName;
@@ -391,6 +392,12 @@ public final class Bytecode: imported!"snakebite.backends.api".Backend {
         return new StartFunction(
             &_runner,
             new CompileStep(() => compileFunction(function_)));
+    }
+
+    public override const(void)* rootCallback(
+        in string name, const(RootBinding)* root,
+    ) {
+        return _staticWorld.rootCallback(name, root);
     }
 
     private const(FrameLayout)* layoutOf(FuncDeclaration function_) {

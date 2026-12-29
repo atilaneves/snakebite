@@ -619,6 +619,8 @@ private struct Compilation {
             ? modules.spellingOf(variable.name).idup
             : null;
         if (variable.isThreadLocal) {
+            if (symbol.length && own.ptr is null)
+                _plans.store.names.referToThreadLocal(symbol);
             const facts = factsOf(
                 elaboration,
                 elaboration.scopeOf(variable),

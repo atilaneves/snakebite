@@ -100,7 +100,6 @@ public int run(string[] args) {
                 built,
                 [directory.baseName] ~ parsed.options.programArguments,
                 JitSetting(!parsed.options.noJit),
-                built.imagePath,
             );
             _statistics = Statistics(
                 true,

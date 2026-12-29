@@ -364,8 +364,11 @@ public struct NativeData {
     }
 
     // The name of the symbol `symbol`, which `declaredBy` declares.
-    public Name* named(string symbol, in char[] declaredBy = null) {
-        return planStore.names.named(symbol, 0, declaredBy);
+    public Name* named(
+        string symbol, in char[] declaredBy = null,
+        in bool isWeakReference = false,
+    ) {
+        return planStore.names.named(symbol, 0, declaredBy, isWeakReference);
     }
 
     // Copies `source` to `place`, with the records of the addresses in it.
@@ -545,7 +548,7 @@ public struct NativeData {
                 cast(const(TlsDescriptor)*) tlsDescriptorOf(variable).ptr));
 
         if (auto name = storageName(variable)) {
-            auto address = planStore.addressOf(name);
+            auto address = planStore.addressOfReference(name);
             return *_statics.insert(variable, Placed(address[0 .. facts.size]));
         }
 
@@ -690,7 +693,7 @@ public struct NativeData {
         if (auto found = variable in _storageNames)
             return *found;
 
-        import snakebite.frontend.dmd.mangle: nativeSymbolName;
+        import snakebite.frontend.dmd.mangle: isWeakReference, nativeSymbolName;
 
         const storage = storageFor(_whereDefined(variable));
         if (!storage.isOfSymbol)
@@ -701,7 +704,8 @@ public struct NativeData {
         // serves both sides.
         return *_storageNames.insert(
             variable,
-            named(nativeSymbolName(variable), variable.toString),
+            named(nativeSymbolName(variable), variable.toString,
+                variable.isWeakReference),
         );
     }
 

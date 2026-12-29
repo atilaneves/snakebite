@@ -64,8 +64,7 @@ configuration "unittest" {
     importPaths "acceptance"
 
     dependency "unit-threaded" version="*"
-    // The REPL's console loop is library code (`snakebite.repl.cli`),
-    // and every configuration compiles the whole library.
+    // The tests in `tests/ut/repl` run the REPL, which needs readline.
     dependency "readline" version="0.3.0"
 }
 
@@ -87,6 +86,7 @@ configuration "arena-validation" {
     importPaths "validation" "tests" "acceptance"
 
     dependency "unit-threaded" version="*"
+    // It runs all tests of `bin/ut`, those of the REPL too.
     dependency "readline" version="0.3.0"
 }
 
@@ -110,10 +110,10 @@ configuration "acceptance-test" {
     importPaths "acceptance"
     importPaths "tests"
 
+    // No REPL and no readline: see the configuration `sb`.
+    excludedSourceFiles "source/snakebite/repl/*.d"
+
     dependency "unit-threaded" version="*"
-    // The REPL's console loop is library code (`snakebite.repl.cli`),
-    // and every configuration compiles the whole library.
-    dependency "readline" version="0.3.0"
 }
 
 // The tests that are correct only when no other test runs in the process.
@@ -131,8 +131,10 @@ configuration "alone-test" {
     importPaths "alone"
     importPaths "tests"
 
+    // No REPL and no readline: see the configuration `sb`.
+    excludedSourceFiles "source/snakebite/repl/*.d"
+
     dependency "unit-threaded" version="*"
-    dependency "readline" version="0.3.0"
 }
 
 // The test runner: `build/sb.sh` produces `bin/sb` with LDC in release mode.
@@ -143,7 +145,10 @@ configuration "sb" {
     lflags "--export-dynamic-symbol=rt_options" "--version-script=$PACKAGE_DIR/build/host-exports.map" platform="linux"
 
     mainSourceFile "source/snakebite/driver/main.d"
-    dependency "readline" version="0.3.0"
+    // `sb-repl` has the REPL, and only the REPL needs readline. With readline
+    // in this process, a program that calls a function of readline and does not
+    // name the library would run. A native link of that program fails.
+    excludedSourceFiles "source/snakebite/repl/*.d"
 }
 
 // The interactive REPL: the Reggae build produces `bin/sb-repl`.
@@ -168,5 +173,7 @@ configuration "bench" {
 
     mainSourceFile "bench/source/bench/main.d"
     sourcePaths "bench/source"
-    dependency "readline" version="0.3.0"
+    // The backends run in this process, so it starts as `sb` does: without the
+    // REPL and readline.
+    excludedSourceFiles "source/snakebite/repl/*.d"
 }

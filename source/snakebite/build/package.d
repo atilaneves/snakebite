@@ -125,6 +125,8 @@ public struct NinjaRun {
     public string workingDirectory;
     // The dependency image of the program.
     public string imagePath;
+    // The open image and provider when the image needs root functions.
+    public imported!"snakebite.image.dependency".RootImageFiles rootFiles;
 }
 
 
@@ -174,6 +176,7 @@ public imported!"std.typecons".Nullable!NinjaRun buildProject(
     in Build build,
 ) {
     import snakebite.build.ninja: writeBuildFile;
+    import snakebite.image.dependency: RootImageFiles;
     import std.datetime.stopwatch: AutoStart, StopWatch;
     import std.algorithm.iteration: map;
     import std.array: array;
@@ -205,6 +208,7 @@ public imported!"std.typecons".Nullable!NinjaRun buildProject(
         programs,
         files.workingDirectoryFileName.readText,
         files.image,
+        RootImageFiles.of(files.image),
     ));
 }
 

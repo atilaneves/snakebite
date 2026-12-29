@@ -16,6 +16,7 @@ import snakebite.ffi.sysv:
     CallbackTrailer, CallFrame, callbackEntriesPerChunk, callbackEntryBytes,
     snakebite_ffi_callback_chunk, snakebite_ffi_callback_chunk_end,
     snakebite_ffi_callback_chunk_trailer, snakebite_ffi_callback_common;
+import snakebite.image.rootexports: RootBinding;
 
 
 // The pool of callback entries (ADR-0003): the addresses host code calls
@@ -592,6 +593,7 @@ public struct CallbackBridge {
     private struct Registered {
         NativeSignature signature;
         const(void)* entry;
+        const(RootBinding)* root;
     }
 
     private struct Adjusted {
@@ -760,6 +762,29 @@ public struct CallbackBridge {
     public const(void)* wordOf(const(void)* entry) const {
         auto word = entry in _wordOfEntry;
         return word is null ? null : *word;
+    }
+
+    // The image exposes the original definition under its native address.
+    // Its forwarder uses the pool entry of that same function.
+    public const(void)* bindRoot(const(void)* word, const(RootBinding)* root) {
+        auto registered = word in _words;
+        if (registered is null)
+            internalFailure("a root export has no registered callback");
+        registered.root = root;
+        _wordOfEntry.insert(root.original, word);
+        return entryOf(word);
+    }
+
+    // The address that a reference to the root definition uses. Other
+    // entries, including receiver-adjusted entries, keep their addresses.
+    public const(void)* originalOf(const(void)* entry) const {
+        if (entry in _adjustedGuestEntries)
+            return entry;
+        if (const word = wordOf(entry))
+            if (const registered = word in _words)
+                if (registered.root !is null)
+                    return registered.root.original;
+        return entry;
     }
 
     public bool contains(const(void)* word) const {

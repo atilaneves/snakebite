@@ -30,6 +30,7 @@ public final class Interpreter: imported!"snakebite.backends.api".Backend {
     import snakebite.start.data: StartData;
     import snakebite.host.threads: heapNew;
     import snakebite.host.executionstates: ExecutionStates;
+    import snakebite.image.rootexports: RootBinding;
 
     // What every thread that runs this program shares: the caches that
     // are filled once per key, and the plan cache with its callback
@@ -104,6 +105,12 @@ public final class Interpreter: imported!"snakebite.backends.api".Backend {
     // The interpreter runs a declaration, so the declaration names it.
     public override FunctionHandle compiledFunction(FuncDeclaration function_) {
         return new DeclarationHandle(this, function_);
+    }
+
+    public override const(void)* rootCallback(
+        in string name, const(RootBinding)* root,
+    ) {
+        return _shared.world.rootCallback(name, root);
     }
 
     private void prepareOnEvaluator(FuncDeclaration function_) {
@@ -386,8 +393,8 @@ private struct Shared {
             StaticWorld.Backend(
                 &guestWord,
                 (method, address) {
-                    callableDeclarations.insert(
-                        planStore.ready(address), method);
+                    if (const target = planStore.ready(address))
+                        callableDeclarations.insert(target, method);
                 },
                 (declaration, info) {
                     declarationOf.insert(cast(const(void)*) info, declaration);
@@ -806,8 +813,6 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
         void* variadicCursor,
         const(void)* variadicTypes,
     ) {
-        import core.thread: thread_stackBottom;
-
         ubyte entry; // Only its address matters: it marks an active entry.
         auto parent = _frames.backendEntry; // Restored as a mutable entry link.
         const frameMark = _frames.mark;
@@ -824,7 +829,7 @@ extern(C++) private final class Evaluator(bool nullChecks): LoweringVisitor {
             cast(void*) this, &guestPosition,
             // The lower end of the native stack that the walker runs on is
             // not known through the public API.
-            null, thread_stackBottom,
+            null, stackEntry.stackTop,
         );
         register(&_guestRun);
         executeHostToGuest(function_, returnPlace, args,

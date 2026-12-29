@@ -37,6 +37,24 @@ public struct DubDependencies {
         return _directory.length ? dubInputs(_directory, _description) : null;
     }
 
+    // The directory where Dub puts the native executable.
+    public string executableDirectory() const @safe {
+        import std.path: buildPath;
+
+        if (!_directory.length)
+            return null;
+        const project = _description.project;
+        if (const target = project.rootPackage in project.targetLookup) {
+            const settings = project.targets[*target].buildSettings;
+            return buildPath(_directory, settings.targetPath);
+        }
+        foreach (ref package_; project.packages)
+            if (package_.name == project.rootPackage
+                    && package_.configuration == project.configuration)
+                return buildPath(package_.path, package_.targetPath);
+        return _directory;
+    }
+
     // The linker files that dub's build makes: the libraries of the targets.
     // The other linker files (a `.o`, a `.a` or a `.so` that a recipe names)
     // exist before the build.
@@ -57,9 +75,13 @@ public struct SourceSet {
     public string[] files;
     public string[] importPaths;
     public string[] stringImportPaths;
+    // The arguments of the native link, in the order of dub: the files that
+    // the project names, then the flags. The libraries of the D dependencies
+    // are not in it.
     public string[] linkerFlags;
     public FrontendFlags flags;
     public string[string] sourceOverrides;
+    // The libraries of the D dependencies, which dub makes.
     public string[] linkerFiles;
     public DubDependencies dependencies;
     // Where `dub test` runs the test binary; empty when the recipe sets no
@@ -82,7 +104,11 @@ public struct SourceSet {
 public SourceSet dubSources(
     in string directory, in string[] versions = null,
 ) {
-    return dubSources(directory, dubDescribeProject(directory, versions));
+    return dubSources(
+        directory,
+        dubDescribeProject(directory, versions),
+        resolvesLibraries: true,
+    );
 }
 
 
@@ -123,7 +149,7 @@ public string[] dubBuildInputs(
 
 
 // A file of a recipe's `sourceFiles` that goes to the linker.
-private bool isLinkerFile(in string path) @safe pure {
+public bool isLinkerFile(in string path) @safe pure {
     import std.algorithm.searching: endsWith;
 
     return path.endsWith(".a", ".o", ".so") != 0;
@@ -583,12 +609,17 @@ private string fileFingerprint(in string[] files) {
 public SourceSet dubSources(
     in string directory,
     imported!"snakebite.project.dubcache".DubDescription description,
+    in bool resolvesLibraries = false,
 ) {
     import snakebite.frontend.compiler: FrontendFlags;
     import std.algorithm.iteration: filter, map;
+    import std.algorithm.searching: canFind, startsWith;
     import std.array: array;
     import std.conv: text;
-    import dub.compilers.buildsettings: BuildOption, BuildSettings;
+    import dub.compilers.buildsettings:
+        BuildOption, BuildSettings, TargetType;
+    import dub.compilers.utils: resolveLibs;
+    import dub.platform: BuildPlatform;
     import dub.description: SourceFileRole;
     import std.path: buildNormalizedPath, buildPath;
     import std.traits: EnumMembers;
@@ -640,9 +671,20 @@ public SourceSet dubSources(
     // copy (issue #401). The artifact in dub's build cache is keyed by
     // compiler and build settings, so that is what the image links.
     const artifacts = cacheArtifacts(project);
-    const linkerFiles = (settings.linkerFiles ~ sourceFiles.filter!(isLinkerFile).array)
-        .map!(file => artifacts.get(file.buildNormalizedPath, file))
+    const allLinkerFiles = settings.linkerFiles
+        ~ sourceFiles.filter!(isLinkerFile).array;
+    bool isArtifact(in string file) {
+        return (file.buildNormalizedPath in artifacts) !is null;
+    }
+    const dependencyLibraries = allLinkerFiles
+        .filter!isArtifact
+        .map!(file => artifacts[file.buildNormalizedPath])
         .array;
+    string[] otherFiles;
+    foreach (file; allLinkerFiles)
+        // Two times the same object file defines its symbols two times.
+        if (!isArtifact(file) && !otherFiles.canFind(file))
+            otherFiles ~= file;
 
     if (files.length == 0)
         throw new Exception(text("dub describe found no sources in ", directory));
@@ -661,16 +703,31 @@ public SourceSet dubSources(
 
     import snakebite.frontend.checks: expandedCompilerArguments;
 
+    if (resolvesLibraries) {
+        // DUB uses pkg-config for an executable. Its resolver sorts the array
+        // of library names in place, so keep the description's order.
+        settings.targetType = TargetType.executable;
+        settings.libs = settings.libs.dup;
+        // The resolver reads the platform only for a library target.
+        const BuildPlatform platform;
+        settings.resolveLibs(platform);
+    }
+    const flags = settings.lflags.filter!(flag => flag.length > 0).array
+        ~ settings.libs.map!(library => "-l" ~ library).array;
+    const linkerFlags = otherFiles ~ flags.map!(flag => "-L" ~ flag).array
+        ~ settings.dflags.filter!(flag => flag.startsWith("-L", "-Xcc=")).array;
+
     auto sources = SourceSet(
         files.dup,
         importPaths.dup,
         stringImportPaths.dup,
-        settings.lflags.map!(flag => "-L" ~ flag).array
-            ~ settings.libs.map!(library => "-L-l" ~ library).array,
+        linkerFlags.dup,
         FrontendFlags(expandedCompilerArguments(compilerArguments)),
         null,
-        linkerFiles.dup,
-        DubDependencies(directory, description, linkerFiles.dup),
+        dependencyLibraries.dup,
+        DubDependencies(
+            directory, description, (dependencyLibraries ~ otherFiles).dup,
+        ),
     );
     // dub describe makes the directory absolute and leaves it empty when
     // the recipe names none.

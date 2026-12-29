@@ -54,6 +54,15 @@ public struct StackPieces {
         public ~this() @safe @nogc nothrow pure {
             _stack.limit = 0;
         }
+
+        // A native stack remains valid after druntime releases its stack
+        // context. A fiber still needs the bounds of its own stack.
+        public void* stackTop() const @nogc nothrow {
+            import core.thread: thread_stackBottom;
+
+            return _threadBounds.contains(stackPointer)
+                ? cast(void*) _threadBounds.high : thread_stackBottom;
+        }
     }
 
     // Runs `work` with fresh stack under it.
@@ -240,6 +249,10 @@ private void give(Piece piece) @system {
 private struct Bounds {
     public size_t low;
     public size_t high;
+
+    public bool contains(in size_t address) const @safe @nogc nothrow pure {
+        return low <= address && address < high;
+    }
 }
 
 
@@ -252,7 +265,7 @@ private size_t limitOfCurrentStack() @system {
     const here = stackPointer;
     if (_threadBounds.high == 0)
         _threadBounds = boundsOfThisThread;
-    if (here < _threadBounds.low || here >= _threadBounds.high)
+    if (!_threadBounds.contains(here))
         return size_t.max;
     return _threadBounds.low + (_threadBounds.high - _threadBounds.low) / 2;
 }

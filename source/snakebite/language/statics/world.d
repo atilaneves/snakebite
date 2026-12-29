@@ -18,6 +18,7 @@ public struct StaticWorld {
     import snakebite.ffi: PlanCache;
     import snakebite.ffi.callplanstore: CallPlanStore;
     import snakebite.ffi.names: Linked;
+    import snakebite.image.rootexports: RootBinding;
     import snakebite.language.call.selection: CallSelection;
     import snakebite.language.statics.data: NativeData;
     import snakebite.language.statics.typeinfo: RuntimeTypes;
@@ -100,16 +101,26 @@ public struct StaticWorld {
             function_, (declaration) => _program.linkedFunctionOf(declaration));
     }
 
+    // The root definition's callback. Its guest word is ready before the
+    // image can call the entry, as for a callable address taken by the guest.
+    public const(void)* rootCallback(in string name, const(RootBinding)* root) {
+        // DMD declarations are mutable.
+        auto function_ = _program.linkableFunctionNamed(name);
+        return function_ is null ? null
+            : plans.store.bindRoot(_backend.guestWord(function_), root);
+    }
+
     // The address of `symbol` that a constant holds: the name of its symbol
     // when the program does not define it (`snakebite.ffi.names`).
     private Linked!(void*) constantSymbolAddress(Declaration symbol) {
-        import snakebite.frontend.dmd.mangle: nativeSymbolName;
+        import snakebite.frontend.dmd.mangle: isWeakReference, nativeSymbolName;
 
         if (auto function_ = symbol.isFuncDeclaration)
             return callableAddress(function_, 0);
 
         return Linked!(void*).named(
-            data.named(nativeSymbolName(symbol), symbol.toString));
+            data.named(nativeSymbolName(symbol), symbol.toString,
+                symbol.isWeakReference));
     }
 
     // The callable address of a function: the entry of a vtable slot
@@ -132,6 +143,14 @@ public struct StaticWorld {
         if (callSelection.usesNativeVariadicAddress(method))
             return Linked!(void*).named(plans.nameOf(method));
         if (callSelection.usesGuestBody(method)) {
+            if (adjustment == 0 && _program.dependencyImage !is null
+                    && _program.dependencyImage.hasRootEntries) {
+                import snakebite.frontend.dmd.mangle: mangledNameOf;
+
+                if (auto original = _program.dependencyImage.rootEntry(
+                        mangledNameOf(method)))
+                    return Linked!(void*).held(original);
+            }
             // The body is ready to run also when the address is the name of
             // its symbol: the compile defines the function.
             word = _backend.guestWord(method);

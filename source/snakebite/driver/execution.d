@@ -172,6 +172,7 @@ public ExecutionReport executeBackend(
     in bool isSnippet = false,
 ) {
     import snakebite.backends: makeBackend;
+    import snakebite.image.dependency: attachRootEntries, DependencyImage;
     import std.datetime.stopwatch: AutoStart, StopWatch;
 
     import std.stdio: stdin, stdout, stderr;
@@ -188,16 +189,24 @@ public ExecutionReport executeBackend(
     }
 
     auto stopWatch = StopWatch(AutoStart.yes);
+    DependencyImage* instance;
+    if (program.dependencyImage !is null && program.dependencyImage.needsRootEntries) {
+        instance = new DependencyImage;
+        *instance = cast(DependencyImage) *program.dependencyImage;
+        program.dependencyImage = instance;
+    }
     auto backend = makeBackend(name, program, jit);
     import snakebite.backends.statistics: ExecutionClock;
     const running = ExecutionClock.start(backend.compilationStatistics);
+    if (instance !is null)
+        attachRootEntries(*instance, &backend.rootCallback);
     auto start = &backend.startData();
     return runStartData(
         *start,
         backend.compilationStatistics,
         running,
         stopWatch,
-        testHooks,
+        instance is null ? testHooks : instance.testHooks,
         isSnippet,
         hostArguments,
         collectGarbage,
@@ -238,14 +247,11 @@ public ExecutionReport executeLoaded(
 
 
 // As `executeLoaded`, for the program files that the ninja run `built`
-// wrote, in the working directory that the run gives. A build gives the
-// dependency image `imagePath`, or none when it is empty; the files name
-// none.
+// wrote, in its working directory. The build names the dependency image.
 public ExecutionReport executeBuilt(
     imported!"snakebite.build".NinjaRun built,
     in string[] arguments,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
-    in string imagePath,
 ) {
     import snakebite.project.loading: EndsProcess, ProjectDirectory;
 
@@ -254,11 +260,13 @@ public ExecutionReport executeBuilt(
         built.workingDirectory,
         EndsProcess.yes,
     );
+    const imagePath = built.imagePath;
     return runLoaded(
         built.programs,
         arguments,
         jit,
         (in Header header) => imagePath,
+        &built.rootFiles,
     );
 }
 
@@ -279,11 +287,14 @@ private ExecutionReport runLoaded(ImagePathOf)(
     in string[] arguments,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
+    imported!"snakebite.image.dependency".RootImageFiles* rootFiles = null,
 ) {
     import std.datetime.stopwatch: AutoStart, StopWatch;
 
     auto stopWatch = StopWatch(AutoStart.yes);
-    auto loaded = loadFiles(files, jit, imagePathOf);
+    auto loaded = loadFiles(files, jit, imagePathOf, rootFiles);
+    if (rootFiles !is null)
+        rootFiles.close;
     foreach (ref file; files)
         file.close;
     return runOnce(loaded, arguments, stopWatch);
@@ -394,6 +405,7 @@ public struct CheckedProgram {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
         import snakebite.frontends.syntax.source: CheckBeforeEnd;
+        import snakebite.project.dependencies: linksCode;
         import snakebite.project.loading: Project;
         import core.memory: GC;
         import std.datetime.stopwatch: AutoStart;
@@ -408,7 +420,7 @@ public struct CheckedProgram {
         // The constructors of the dependencies can run when their image
         // loads, and a program that is not valid runs nothing: so the image
         // comes after the compile. A project with no code to link needs none.
-        const hasImage = _sources.linkerFiles.length != 0;
+        const hasImage = _sources.linksCode;
         enum DependencyImage* noImage = null;
         // `auto`: the compile and the run change the program.
         auto made = newProgram(noImage, jit);
@@ -457,13 +469,18 @@ public struct CheckedProgram {
 
     // Gives the compiled program `made` its dependency image.
     private void addImage(ref LoadedProgram made, in Optimise optimise) {
+        import snakebite.frontends.rules.manglednames: moduleRecordSymbol;
         import snakebite.image.preparation: ImageSource;
-        import snakebite.project.dependencies: prepareDependencies;
+        import snakebite.project.dependencies:
+            decidesSymbols, prepareDependencies;
 
         // The compile stops at each function that no backend can execute, so
         // the program calls no instance that only the image can hold.
         const source = ImageSource.withNoInstance(
             defersStartup: made.program.startData.hasCEntryPoint,
+            linkedSymbols: _sources.decidesSymbols
+                ? made.program.linkedSymbols!moduleRecordSymbol
+                : null,
         );
         made.image = prepareDependencies(_directory, _sources, source, optimise);
         made.program.useImage(made.image);
@@ -547,7 +564,9 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
             input.previews.dip1000 = false;
         else if (argument == "-preview=dip1008")
             input.previews.dip1008 = true;
-        else if (!withNoEffect.canFind(argument)
+        // An argument for the linker is for the image.
+        else if (!argument.startsWith("-L", "-Xcc=")
+                && !withNoEffect.canFind(argument)
                 && !withKnownRules.canFind(argument))
             notImplemented(text("the compiler option `", argument, "`"));
     }
@@ -601,6 +620,7 @@ private LoadedProgram loadFiles(ImagePathOf)(
     imported!"std.stdio".File[] files,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
+    in imported!"snakebite.image.dependency".RootImageFiles* rootFiles = null,
 ) {
     import std.algorithm.iteration: map;
     import std.array: array;
@@ -615,7 +635,7 @@ private LoadedProgram loadFiles(ImagePathOf)(
     auto parts = new Parts[files.length];
     foreach (index, ref file; files)
         parts[index] = file.byChunk(new ubyte[bufferBytes]);
-    return loadParts(parts, sizes, jit, imagePathOf);
+    return loadParts(parts, sizes, jit, imagePathOf, rootFiles);
 }
 
 
@@ -671,11 +691,13 @@ private LoadedProgram loadParts(Parts, ImagePathOf)(
     in size_t[] sizes,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     ImagePathOf imagePathOf,
+    in imported!"snakebite.image.dependency".RootImageFiles* rootFiles = null,
 ) {
     import core.memory: GC;
     import snakebite.backends.bytecode.file: load, ProgramReader;
     import snakebite.failure.report: SnakebiteException;
-    import snakebite.image.dependency: DependencyImage, loadImage;
+    import snakebite.image.dependency: attachRootEntries, DependencyImage,
+        loadImage;
     import snakebite.image.preparation: generatorKey;
 
     // The part that `next` gave stays valid until the next call.
@@ -722,11 +744,18 @@ private LoadedProgram loadParts(Parts, ImagePathOf)(
     const imagePath = imagePathOf(first);
     if (imagePath.length) {
         image = new DependencyImage;
-        *image = loadImage(imagePath);
+        *image = loadImage(imagePath, rootFiles);
     }
     auto loaded = newProgram(image, jit);
     scope(failure) loaded.runner.end;
-    load(readers, *loaded.program, *loaded.runner, loaded.image);
+    if (image !is null && image.needsRootEntries) {
+        load(readers, *loaded.program, *loaded.runner, loaded.image,
+            (scope complete) => attachRootEntries(
+                *image, &loaded.program.rootCallback, complete, rootFiles,
+            ));
+        loaded.program.startData.dependencyModules = image.deferredModules;
+    } else
+        load(readers, *loaded.program, *loaded.runner, loaded.image);
     return loaded;
 }
 

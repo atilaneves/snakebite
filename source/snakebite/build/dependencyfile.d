@@ -47,18 +47,22 @@ public void writeRetargetedDependencyFile(
     in string compilerRule,
     in string compilerTarget,
     in string intermediate,
+    in string[] linkedInputs,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontend.compiler: escapedMakePath;
+    import std.algorithm.iteration: map;
     import std.algorithm.searching: startsWith;
+    import std.array: join;
     import std.file: readText, write;
-    import std.string: replace;
+    import std.string: chomp, replace;
 
     const rule = compilerRule.readText;
     const ruleHead = escapedMakePath(compilerTarget) ~ ":";
     if (!rule.startsWith(ruleHead))
         internalFailure("the compiler's dependency file names another target");
     const inputs = rule[ruleHead.length .. $]
-        .replace(ruleInput(intermediate), "");
-    path.write(escapedMakePath(target) ~ ":" ~ inputs);
+        .replace(ruleInput(intermediate), "").chomp;
+    path.write(escapedMakePath(target) ~ ":" ~ inputs
+        ~ linkedInputs.map!ruleInput.join ~ "\n");
 }

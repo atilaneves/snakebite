@@ -23,18 +23,30 @@ public struct Resolver {
 
     public void* resolve(in char[] name) {
         version(unittest) ++_lookups;
-        auto address = _image is null ? null : _image.resolve(name);
-        if (address is null)
-            address = symbolAddress(name);
-        return RuntimeEntry.route(address);
+        return RuntimeEntry.route(addressOf(name));
+    }
+
+    // Whether the link changed an external reference to another symbol, even
+    // when a root module defines the symbol named in the reference.
+    public void* redirected(in char[] name) const {
+        return _image is null ? null : _image.redirected(name);
     }
 
     // This thread's address of a thread-local symbol. Never cached: the
     // loader answers `dlsym` on a thread-local symbol with the calling
     // thread's own copy, so one thread's answer is wrong for every other.
     public void* resolveThreadLocal(in char[] name) const {
-        auto address = _image is null ? null : _image.resolve(name);
-        return address is null ? symbolAddress(name) : address;
+        return addressOf(name);
+    }
+
+    private void* addressOf(in char[] name) const {
+        if (_image !is null) {
+            // `auto`: the address in the binding can be a writable datum.
+            auto binding = _image.bindingOf(name);
+            if (!binding.isNull)
+                return binding.get;
+        }
+        return symbolAddress(name);
     }
 
     version(unittest)

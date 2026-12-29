@@ -52,9 +52,42 @@ added through `DFLAGS` for the build alone would move the artifacts to paths
 the description does not name. Both host compilers emit position-independent
 code by default on the supported platform, which the shared image needs. The
 image includes every member of every static archive in the transitive link
-dependency chain, including members that no template reference uses. Dub
-linker files, linker flags, and system libraries are also supplied to the link.
-The root package is not linked into the image.
+dependency chain, including members that no template reference uses. The root
+package is not linked into the image.
+
+The link also gets the other arguments of the native link of the project, all of
+them and in the order of dub: the files of `sourceFiles`, `lflags`, `libs`, and
+the linker arguments in `dflags`. dub itself finds the flags of a library that
+pkg-config knows. The linker decides what these arguments mean. The link runs
+in the current directory, so a relative path is relative to the project.
+
+Three kinds of argument are left out, because the image is a shared library and
+not the executable of the project:
+
+- `-static`, `-pie` and the like say what kind of executable it is;
+- `--version-script`, `--dynamic-list`, `--export-dynamic` and the like say
+  which symbols the executable shows, and the backends need those of the image;
+- some values of `-z` say how the loader maps the executable, and one of them
+  stops the load of an image.
+
+A project has an image when it has a D dependency, or when it has a linker
+argument that is not one of these and that does more than say where a library
+is. An option that Snakebite does not know counts, because it can change what a
+symbol means.
+
+The linker takes from a static library only the members that something refers
+to, and `--wrap` and `--defsym` give another meaning to a reference. So the image
+of a project with such arguments refers to each linked symbol: each symbol that
+the program uses and does not define. The linker puts the addresses in a table
+of the image, and a backend finds a symbol there first. The walk that collects
+the template instances also collects the linked symbols, and the fused frontend
+has them from its compile. The first use of another such symbol thus makes
+another image. The libraries of the D dependencies are complete in the image, so
+a project with no other linker argument does not have this cost, and has no
+table.
+
+A symbol that nothing defines is an error where the program uses it (ADR-0009).
+When the linker reports such a symbol, the image is linked again without it.
 
 Snakebite records hashes of dependency sources, recipes, build settings, and
 archives in the project's hashed state partition under `.snakebite` in the
@@ -103,8 +136,9 @@ Prepare the image before constructing any backend. Each backend searches the
 image handle first, then the process symbols. Symbol misses and call plans stay
 cached. There is no compile step on symbol lookup.
 
-The image handle search has two steps. First, `dlsym` looks up the mangled name
-in the image. If `dlsym` misses, the lookup asks the image's function registry,
+The image handle search has three steps. The table of the linked symbols goes
+first, for an image that has one. Then `dlsym` looks up the mangled name
+in the image. If that misses, the lookup asks the image's function registry,
 the exported `extern(C)` function `snakebite_dependency_image_symbols_v1`. It
 returns the address of the retained function for a mangled name, or `null`.
 Each image source defines a part of the registry, a function in its own
@@ -180,7 +214,8 @@ Each frontend uses this one record. The fused frontend finds the image source
 while it compiles. For the dmd frontend a walk of the program finds it, which
 costs time, so the record also has the metadata of the files that decided it:
 the root files, the imported source files, and the text files that `import(...)`
-reads. While the program has the same files, none of them changed, and the kind
+reads. The linked symbols are part of the image source, so this holds for them
+too. While the program has the same files, none of them changed, and the kind
 of `main` is the same, the recorded image source is the one of the program and
 there is no walk. After a change, the walk finds the image source again, and an
 image source that is the same keeps the image. A run with the fused frontend
