@@ -11,7 +11,8 @@ import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, FunctionAttributes, isFloating, isRealFloating,
+    BasicType, Children, FunctionAttributes, isFloating, isNonRealFloating,
+    isRealFloating,
     Template;
 import std.typecons: nullable, Nullable;
 
@@ -1028,7 +1029,7 @@ package bool startsAsZero(Lookup)(
             const first = firstValueOf(elaboration, type);
             const base = elaboration.nextOf(type);
             if (!first.isValue || !base.isBasic
-                    || (base.basic.isFloating && !base.basic.isRealFloating))
+                    || base.basic.isNonRealFloating)
                 scope_.notImplemented(node, "the initial value of this enum");
             // dmd asks for the truth of the value, so -0.0 is zero here.
             const bits = elaboration.valueOf(first).bits;

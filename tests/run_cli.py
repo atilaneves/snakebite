@@ -14100,7 +14100,8 @@ def test_aggregate_template_mixin_declarations(
     ],
 )
 def test_imaginary_and_complex_basic_types(
-    tmp_path: Path, flags: list[str],
+    tmp_path: Path,
+    flags: list[str],
 ) -> None:
     write(
         tmp_path / "app" / "app.d",
@@ -14292,7 +14293,9 @@ def test_imaginary_and_complex_basic_types(
     ],
 )
 def test_fused_stops_cleanly_at_imaginary_and_complex_runtime_values(
-    tmp_path: Path, snippet: str, keyword: str,
+    tmp_path: Path,
+    snippet: str,
+    keyword: str,
 ) -> None:
     write(tmp_path / "app" / "app.d", f"module app;\n{snippet}\n")
 
@@ -14301,6 +14304,139 @@ def test_fused_stops_cleanly_at_imaginary_and_complex_runtime_values(
     assert result.returncode != 0, output(result)
     assert "fused frontend: not implemented:" in output(result), output(result)
     assert keyword not in output(result), output(result)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--frontend=dmd"],
+        ["--frontend=fused"],
+        ["--frontend=fused", "--no-jit"],
+    ],
+)
+def test_imaginary_and_complex_default_initializers(
+    tmp_path: Path,
+    flags: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct S {
+            ifloat x;
+            cfloat y;
+        }
+
+        class C {
+            ifloat a;
+            idouble b;
+            ireal c;
+            cfloat d;
+            cdouble e;
+            creal f;
+            ifloat[2] sa;
+            cdouble[2] sb;
+            S s;
+        }
+
+        static immutable float floatNan;
+        static immutable double doubleNan;
+        static immutable real realNan;
+
+        bool hasBytes(
+            const(ubyte)* actual,
+            const(void)* expected,
+            size_t count,
+        ) {
+            auto want = cast(const(ubyte)*) expected;
+            foreach (i; 0 .. count)
+                if (actual[i] != want[i])
+                    return false;
+            return true;
+        }
+
+        void checkClassBytes(const(ubyte)* base) {
+            assert(hasBytes(base + C.a.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(base + C.b.offsetof, &doubleNan, double.sizeof));
+            assert(hasBytes(base + C.c.offsetof, &realNan, real.sizeof));
+
+            assert(hasBytes(base + C.d.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(
+                base + C.d.offsetof + float.sizeof,
+                &floatNan,
+                float.sizeof,
+            ));
+
+            assert(hasBytes(base + C.e.offsetof, &doubleNan, double.sizeof));
+            assert(hasBytes(
+                base + C.e.offsetof + double.sizeof,
+                &doubleNan,
+                double.sizeof,
+            ));
+
+            assert(hasBytes(base + C.f.offsetof, &realNan, real.sizeof));
+            assert(hasBytes(
+                base + C.f.offsetof + real.sizeof,
+                &realNan,
+                real.sizeof,
+            ));
+
+            foreach (i; 0 .. 2)
+                assert(hasBytes(
+                    base + C.sa.offsetof + i * float.sizeof,
+                    &floatNan,
+                    float.sizeof,
+                ));
+
+            foreach (i; 0 .. 2) {
+                const start = C.sb.offsetof + i * 2 * double.sizeof;
+                assert(hasBytes(base + start, &doubleNan, double.sizeof));
+                assert(hasBytes(
+                    base + start + double.sizeof,
+                    &doubleNan,
+                    double.sizeof,
+                ));
+            }
+
+            const sBase = base + C.s.offsetof;
+            assert(hasBytes(sBase + S.x.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(sBase + S.y.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(
+                sBase + S.y.offsetof + float.sizeof,
+                &floatNan,
+                float.sizeof,
+            ));
+        }
+
+        void main() {
+            auto c = new C;
+            checkClassBytes(cast(const(ubyte)*) cast(const(void)*) c);
+
+            auto classInit = typeid(C).initializer();
+            assert(classInit.length == __traits(classInstanceSize, C));
+            checkClassBytes(cast(const(ubyte)*) classInit.ptr);
+
+            auto classSym = __traits(initSymbol, C);
+            assert(classSym.length == __traits(classInstanceSize, C));
+            checkClassBytes(cast(const(ubyte)*) classSym.ptr);
+
+            auto structSym = __traits(initSymbol, S);
+            assert(structSym.length == S.sizeof);
+            auto sBase = cast(const(ubyte)*) structSym.ptr;
+            assert(hasBytes(sBase + S.x.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(sBase + S.y.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(
+                sBase + S.y.offsetof + float.sizeof,
+                &floatNan,
+                float.sizeof,
+            ));
+        }
+        """,
+    )
+    result = run_sb(*flags, "app", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
 
 
 # The tests can run in parallel (see build/pytest-workers.sh) because the

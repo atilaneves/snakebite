@@ -309,7 +309,7 @@ private Value otherAsCondition(Reading)(
     import snakebite.frontends.rules.floating: isZeroInType;
     import snakebite.native.value: TypeFacts;
 
-    if (value.isFloating) {
+    if (value.isRealFloating) {
         // dmd folds a condition in an expression with the number that it has
         // while it compiles. The one of a statement or of an `assert` has the
         // number after it is rounded.

@@ -175,7 +175,7 @@ package Meaning calledMeaning(Lookup)(
         // The value of a `?:` does not say what its arms are.
         const canBeCast = value.conversions != Conversions.init
             || scope_.node(argument.node).kind == Node.Kind.conditional;
-        if (hasOthers && value.isFloating && canBeCast)
+        if (hasOthers && value.isRealFloating && canBeCast)
             scope_.notImplemented(
                 argument.node,
                 "the choice of a function for a cast of an integer",

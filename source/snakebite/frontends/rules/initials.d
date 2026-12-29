@@ -46,13 +46,13 @@ package void writeInitial(Lookup)(
     scope ubyte[] bytes,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.images: noValueOf;
+    import snakebite.frontends.rules.images: noValueOf, numberSize;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.properties: initialBits, initialValue;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            return writeWord(type.initialBits, bytes);
+            return writeWord(type.initialBits, bytes[0 .. numberSize(bytes)]);
         case pointer, delegate_, dynamicArray, associativeArray, class_,
                 interface_:
             return;

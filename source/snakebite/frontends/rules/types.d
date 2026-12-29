@@ -117,46 +117,41 @@ package BasicType commonType(in BasicType left, in BasicType right)
     @safe @nogc nothrow pure
 {
     import snakebite.frontends.syntax.representation:
-        isComplex, isFloating, isImaginary;
+        isComplex, isFloating, isImaginary, isNonRealFloating;
     import std.algorithm.comparison: max;
 
-    if (!left.isImaginary && !left.isComplex && !right.isImaginary
-            && !right.isComplex)
+    if (!left.isNonRealFloating && !right.isNonRealFloating)
         return max(left.promoted, right.promoted);
     const leftPrecision = left.isFloating ? left.realPartOf : BasicType.float_;
     const rightPrecision =
         right.isFloating ? right.realPartOf : BasicType.float_;
     const precision = max(leftPrecision, rightPrecision);
     if (left.isComplex || right.isComplex)
-        return complexOf(precision);
+        return floatingOf(precision, FloatingKind.complex);
     if (left.isImaginary && right.isImaginary)
-        return imaginaryOf(precision);
+        return floatingOf(precision, FloatingKind.imaginary);
     return precision;
 }
 
 
-private BasicType imaginaryOf(in BasicType realType) @safe @nogc nothrow pure {
-    import snakebite.failure.report: internalFailure;
-
-    final switch (realType) with (BasicType) {
-        case float_: return ifloat_;
-        case double_: return idouble_;
-        case real_: return ireal_;
-        case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
-                ulong_, char_, wchar_, dchar_, ifloat_, idouble_, ireal_,
-                cfloat_, cdouble_, creal_, null_, noreturn_:
-            internalFailure("this type is no real floating point type");
-    }
+private enum FloatingKind : ubyte {
+    imaginary,
+    complex,
 }
 
 
-private BasicType complexOf(in BasicType realType) @safe @nogc nothrow pure {
+private BasicType floatingOf(in BasicType realType, in FloatingKind kind)
+    @safe @nogc nothrow pure
+{
     import snakebite.failure.report: internalFailure;
 
     final switch (realType) with (BasicType) {
-        case float_: return cfloat_;
-        case double_: return cdouble_;
-        case real_: return creal_;
+        case float_:
+            return kind == FloatingKind.complex ? cfloat_ : ifloat_;
+        case double_:
+            return kind == FloatingKind.complex ? cdouble_ : idouble_;
+        case real_:
+            return kind == FloatingKind.complex ? creal_ : ireal_;
         case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
                 ulong_, char_, wchar_, dchar_, ifloat_, idouble_, ireal_,
                 cfloat_, cdouble_, creal_, null_, noreturn_:

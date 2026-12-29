@@ -203,7 +203,9 @@ package size_t numberSize(in ubyte[] image) @safe @nogc nothrow pure {
 
 // Gives `run` a pointer to the number of the floating point type `type` in
 // `bytes`.
-private void withNative(alias run)(in BasicType type, ubyte[] bytes) @trusted {
+private void withNative(alias run)(in BasicType type, scope ubyte[] bytes)
+    @trusted
+{
     import snakebite.frontends.rules.floating: withFloating;
 
     withFloating!((zero) { run(cast(typeof(zero)*) bytes.ptr); })(type);
@@ -468,7 +470,7 @@ private TextIndex textIn(in ubyte[] image) @trusted @nogc nothrow {
 
 // Calls `visit` with the type and the place of each part of a value of `type`
 // that an image has in a form of its own: a slice or a floating point number.
-// The value is at `start`.
+// A complex number has two floating point parts. The value is at `start`.
 private void eachPart(Lookup, Visit)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -476,12 +478,19 @@ private void eachPart(Lookup, Visit)(
     in size_t start,
     scope Visit visit,
 ) {
-    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.rules.layouts: layoutFacts = factsOf;
+    import snakebite.frontends.rules.types: basicFacts = factsOf, realPartOf;
+    import snakebite.frontends.syntax.representation: isComplex, isFloating;
 
     const basic = type.basicOfValues;
-    if (basic.isRealFloating)
-        return visit(Type(basic), start);
-    if (basic.isNumberOrVoid)
+    if (basic.isFloating) {
+        const part = basic.realPartOf;
+        visit(Type(part), start);
+        if (basic.isComplex)
+            visit(Type(part), start + part.basicFacts.size);
+        return;
+    }
+    if (basic.isIntegerOrVoid)
         return;
     const values = elaboration.valuesOf(type);
     const kind = elaboration.kindOf(values);
@@ -496,7 +505,7 @@ private void eachPart(Lookup, Visit)(
             const element = elaboration.nextOf(values);
             if (element.basicOfValues.isIntegerOrVoid)
                 return;
-            const size = factsOf(elaboration, scope_, element).size;
+            const size = layoutFacts(elaboration, scope_, element).size;
             foreach (i; 0 .. cast(size_t) elaboration.lengthOf(values))
                 eachPart(
                     elaboration,
@@ -528,7 +537,7 @@ package bool makeNative(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
-    ubyte[] bytes,
+    scope ubyte[] bytes,
 ) {
     bool isExact = true;
     void convert(in Type part, in size_t start) {
@@ -544,7 +553,7 @@ package bool makeNative(Lookup)(
 private bool writeNative(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
-    ubyte[] bytes,
+    scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.types: factsOf;
     import std.math.traits: isNaN;
@@ -570,7 +579,7 @@ package void placeInData(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in Type type,
-    ubyte[] bytes,
+    scope ubyte[] bytes,
 ) {
     void place(in Type part, in size_t start) {
         import snakebite.frontends.rules.initials: writeWord;
@@ -596,7 +605,7 @@ package void writeToData(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in TypedValue value,
-    ubyte[] bytes,
+    scope ubyte[] bytes,
 ) {
     import snakebite.frontends.rules.initials: writeImage;
 

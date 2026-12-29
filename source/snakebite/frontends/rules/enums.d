@@ -9,8 +9,8 @@ import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, EnumMemberParts, EnumTypeParts, isFloating,
-    isIntegerOrVoid, isRealFloating, Node, Qualifiers;
+    BasicType, Children, EnumMemberParts, EnumTypeParts, isIntegerOrVoid,
+    isNonRealFloating, isRealFloating, Node, Qualifiers;
 import snakebite.frontends.syntax.reals: RealBits;
 import std.algorithm.iteration: map;
 import std.algorithm.searching: all;
@@ -360,9 +360,8 @@ private Nullable!ulong givenValue(Lookup)(
     );
     const inBody = elaboration.startWith(inside);
     const base = elaboration.nextOf(enum_);
-    const basic = base.basicOfValues;
-    if (basic.isFloating && !basic.isRealFloating)
-        scope_.notImplemented(node, "an enum with values of this type");
+    if (base.basicOfValues.isNonRealFloating)
+        scope_.notImplemented(node, enumOfOtherType);
     const value = convertedMeaning(
         elaboration,
         scope_,
@@ -391,8 +390,8 @@ private Nullable!ulong startOf(Lookup)(
         case basic:
             if (base.basic.isRealFloating)
                 return elaboration.bitsOf(RealBits.of(0)).nullable;
-            if (base.basic.isFloating)
-                scope_.notImplemented(node, "an enum with values of this type");
+            if (base.basic.isNonRealFloating)
+                scope_.notImplemented(node, enumOfOtherType);
             return base.basic.isArithmetic
                 ? 0UL.nullable
                 : Nullable!ulong.init;
@@ -516,11 +515,14 @@ private Nullable!ulong following(Lookup)(
             ? Nullable!ulong.init
             : elaboration.bitsOf(RealBits.of(value + 1)).nullable;
     }
-    if (type.basic.isFloating)
-        scope_.notImplemented(node, "an enum with values of this type");
+    if (type.basic.isNonRealFloating)
+        scope_.notImplemented(node, enumOfOtherType);
     if (!type.basic.isIntegerOrVoid)
         return Nullable!ulong.init;
     return bits == limitsOf(type.basic).greatest
         ? Nullable!ulong.init
         : Nullable!ulong(bits + 1);
 }
+
+
+private enum enumOfOtherType = "an enum with values of this type";

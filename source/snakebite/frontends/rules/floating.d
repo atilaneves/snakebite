@@ -159,7 +159,8 @@ package Value.Computed computedAs(in Value value, in BasicType type)
     import std.algorithm.comparison: max;
 
     with (Value.Computed) {
-        if (value.isConstant || !value.isFloating || type == BasicType.real_)
+        if (value.isConstant || !value.isRealFloating
+                || type == BasicType.real_)
             return no;
         if (value.basic == type)
             return value.computed;
@@ -291,7 +292,7 @@ private Value.Rounded roundedConstant(Lookup)(
             result.needed = neededFor(isLossless(constant, BasicType.double_));
         return result;
     }
-    if (!constant.isFloating)
+    if (!constant.isRealFloating)
         return result;
     const value = realOf(elaboration, constant);
     const single = cast(float) value;
@@ -356,7 +357,7 @@ package bool isLossless(in Value value, in BasicType type)
 // Whether `operands` are numbers, and one of them is a floating point one.
 package bool areFloating(in Operands operands) @safe @nogc nothrow pure {
     return operands.left.isNumber && operands.right.isNumber
-        && (operands.left.isFloating || operands.right.isFloating);
+        && (operands.left.isRealFloating || operands.right.isRealFloating);
 }
 
 
@@ -479,7 +480,7 @@ package Value.Computed computedIn(in BasicType type) @safe @nogc nothrow pure {
 }
 
 
-// `run(zero)`, where `zero` has the floating point type that `type` is.
+// `run(zero)`, where `zero` has the real floating point type that `type` is.
 package auto withFloating(alias run)(in BasicType type) {
     import snakebite.failure.report: internalFailure;
 
@@ -493,7 +494,7 @@ package auto withFloating(alias run)(in BasicType type) {
         case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
                 ulong_, char_, wchar_, dchar_, ifloat_, idouble_, ireal_,
                 cfloat_, cdouble_, creal_, null_, noreturn_:
-            internalFailure("this type is no floating point type");
+            internalFailure("this type is no real floating point type");
     }
 }
 
@@ -667,7 +668,7 @@ package Value floatingAssignment(Reading)(
     const operationType = commonType(target.basic, step.basic);
     const targetSize = target.basic.factsOf.size;
     const operationSize = operationType.factsOf.size;
-    const crossesKind = !target.isFloating;
+    const crossesKind = !target.isRealFloating;
     const isUlong = target.basic == BasicType.ulong_;
     const type = crossesKind
         ? floatingTypeOf(operationSizeFor(isUlong, operationSize))

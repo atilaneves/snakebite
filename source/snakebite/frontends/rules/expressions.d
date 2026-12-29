@@ -455,7 +455,7 @@ private Value otherConverted(Reading)(
         const converted = isSlice ? plain.withKeptType : plain;
         return implicitlyConverted(reading, converted, type, node);
     }
-    if (match == Match.none && value.isFloating && isPlainInteger(type)) {
+    if (match == Match.none && value.isRealFloating && isPlainInteger(type)) {
         if (value.isConstant
                 && canBeInteger(*elaboration, value.type, value.constant))
             reading.notImplemented(node, "a zero of an enum as an integer");
@@ -910,7 +910,7 @@ private Value castOf(Reading)(
     const basic = type.basicOfValues;
     if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
-    if (value.isFloating || basic.isRealFloating)
+    if (value.isRealFloating || basic.isRealFloating)
         reading.unrounded = node;
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);

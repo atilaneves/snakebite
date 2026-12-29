@@ -390,7 +390,7 @@ private size_t numbersEqual(Reading)(
     import snakebite.frontends.rules.floating: floatingComparison;
 
     // `0.0` is equal to `-0.0`, and a NaN is not equal to itself.
-    return fields.left.isFloating
+    return fields.left.isRealFloating
         ? reading.placeOf(floatingComparison(reading, Operator.equal, fields))
         : valuesEqual(reading, fields, isTrivial);
 }

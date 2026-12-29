@@ -294,8 +294,6 @@ package Meaning ofType(Lookup)(
             );
         }
         case min_normal_.value, nan_.value, infinity_.value, epsilon_.value,
-                dig_.value, mant_dig_.value, max_10_exp_.value,
-                max_exp_.value, min_10_exp_.value, min_exp_.value,
                 re_.value, im_.value:
             // An enum has the ones of the type of its values.
             if (kind == TypeTable.Kind.enum_)
@@ -311,7 +309,21 @@ package Meaning ofType(Lookup)(
             if (type.isBasic && type.basic.isRealFloating
                     && name != re_ && name != im_)
                 return floatingProperty(elaboration, type, name);
-            if (type.isBasic && isFloatingIntegerProperty(name))
+            break;
+        case dig_.value, mant_dig_.value, max_10_exp_.value, max_exp_.value,
+                min_10_exp_.value, min_exp_.value:
+            // An enum has the ones of the type of its values.
+            if (kind == TypeTable.Kind.enum_)
+                return ofType(
+                    elaboration,
+                    scope_,
+                    node,
+                    elaboration.nextOf(type),
+                    name,
+                );
+            if (type.isBasic && !type.basic.isFloating)
+                return Meaning.invalid;
+            if (type.isBasic)
                 return floatingIntegerProperty(elaboration, type.basic, name);
             break;
         case ptr_.value, dup_.value, idup_.value, keys_.value,
@@ -357,8 +369,6 @@ private Meaning floatingProperty(Lookup)(
 ) {
     import snakebite.frontends.rules.floating: withFloating;
 
-    if (isFloatingIntegerProperty(name))
-        return floatingIntegerProperty(elaboration, type.basic, name);
     return withFloating!((zero) {
         import snakebite.frontends.rules.checking: ofValue;
         import snakebite.frontends.rules.floating: floatingConstant;
@@ -380,19 +390,6 @@ private Meaning floatingProperty(Lookup)(
             default: return Meaning.invalid;
         }
     })(type.basic);
-}
-
-
-private bool isFloatingIntegerProperty(in IdentifierNumber name)
-    @safe @nogc nothrow pure
-{
-    switch (name.value) with (WellKnown) {
-        case dig_.value, mant_dig_.value, max_10_exp_.value, max_exp_.value,
-                min_10_exp_.value, min_exp_.value:
-            return true;
-        default:
-            return false;
-    }
 }
 
 

@@ -92,6 +92,14 @@ package(snakebite.frontends) bool isComplex(in BasicType type)
 }
 
 
+// Whether the type is imaginary or complex.
+package(snakebite.frontends) bool isNonRealFloating(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type.isImaginary || type.isComplex;
+}
+
+
 // Whether the type is any floating point type: real, imaginary or complex.
 package(snakebite.frontends) bool isFloating(in BasicType type)
     @safe @nogc nothrow pure
