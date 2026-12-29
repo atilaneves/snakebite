@@ -24,6 +24,7 @@ package Meaning hasMember(Lookup)(
     in Meaning base,
     in Meaning name,
 ) {
+    import snakebite.frontends.rules.names: memberOfModule, QualifiedRead;
     import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
     import snakebite.frontends.rules.properties: memberNamed;
     import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -32,7 +33,7 @@ package Meaning hasMember(Lookup)(
     if (identifier.isNull)
         return Meaning.invalid;
     // D can also call a function with a value.
-    const isPlain = base.isType || base.isContainer
+    const isPlain = base.isType || base.isContainer || base.isModule
         || (base.isSymbol && !isFunctionSymbol(elaboration, base));
     if (!isPlain)
         scope_.notImplemented(node, "whether this has a member");
@@ -43,9 +44,16 @@ package Meaning hasMember(Lookup)(
     }
     // An error in the member is an answer.
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    const member =
-        memberNamed(elaboration, scope_, node, base, identifier.get);
-    return Meaning.ofBool(member.isValid);
+    const member = base.isModule
+        ? memberOfModule(
+            elaboration, scope_, node, base, identifier.get, null,
+            QualifiedRead.testMember,
+        )
+        : memberNamed(elaboration, scope_, node, base, identifier.get);
+    const result = elaboration.selectionResult(member);
+    return result == Meaning.pendingSelection
+        ? result
+        : Meaning.ofBool(result.isValid);
 }
 
 

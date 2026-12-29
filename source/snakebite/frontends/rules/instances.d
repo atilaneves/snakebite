@@ -172,7 +172,8 @@ package struct Instances {
         RequestIndex find(in uint hash, in Meaning wanted) {
             return _symbols.find(
                 hash,
-                (in RequestIndex index) => _requests[index]._symbol == wanted,
+                (in RequestIndex index) =>
+                    _requests[index]._symbol == wanted && isUsable(index),
             );
         }
 
@@ -182,10 +183,18 @@ package struct Instances {
             const index = RequestIndex(_numIndexed);
             const own = _requests[index]._symbol;
             const hash = hashOf(own);
-            if (find(hash, own).isNone)
+            if (isUsable(index) && find(hash, own).isNone)
                 _symbols.add(hash, index);
         }
         return !find(hashOf(symbol), symbol).isNone;
+    }
+
+    // An active request detects recursion. A finished request can answer only
+    // if it could read the declarations at its use.
+    private bool isUsable(in RequestIndex index) const @nogc {
+        const instance = instanceOf(index);
+        return instance.isNone
+            || _items[instance].result != Meaning.pendingSelection;
     }
 
     // Gives `index` `numSlots` slots, which are not less than it has.
@@ -253,7 +262,8 @@ package struct Instances {
             (in RequestIndex index) {
                 pragma(inline, true);
                 return _requests[index]._symbol == symbol
-                    && areSame(argumentsOf(index), arguments);
+                    && areSame(argumentsOf(index), arguments)
+                    && isUsable(index);
             },
         );
     }

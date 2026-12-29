@@ -22,35 +22,30 @@ package Meaning aliasedMeaning(Lookup)(
     in Scope scope_,
     in NodeIndex written,
     DeclarationSite* target = null,
-    in bool isSelection = false,
 ) {
-    import snakebite.frontends.rules.analysisorder: hasUntracedImports;
     import snakebite.frontends.rules.compiletime: isName, meaningOf;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.traits: isRefusedName;
 
-    if (isSelection && !hasOrderedOperands(scope_, written)
-            && hasUntracedImports(elaboration, scope_.module_))
-        return Meaning.unset;
     const node = unmixed(elaboration, scope_, written);
     if (node.isNone)
         return Meaning.invalid;
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.dot)
-        return aliasedMember(elaboration, scope_, node, target, isSelection);
+        return aliasedMember(elaboration, scope_, node, target);
     if (kind == Node.Kind.qualified) {
         // dmd drops the qualifier of a name that is no type.
         const named = scope_.firstChild(node);
         const inner = isName(scope_.node(named).kind)
-            ? aliasedMeaning(elaboration, scope_, named, target, isSelection)
+            ? aliasedMeaning(elaboration, scope_, named, target)
             : Meaning.unset;
         if (inner == Meaning.pendingSelection)
             return inner;
         if (inner.isValid && !inner.isType && !inner.isSequence)
             return inner;
     }
-    const meaning = meaningOf(elaboration, scope_, node, target, isSelection);
+    const meaning = meaningOf(elaboration, scope_, node, target);
     if (meaning.isRuntime)
         scope_.notImplemented(node, "an alias of this value");
     if (isRefusedName(elaboration, scope_, meaning, node))
@@ -72,20 +67,6 @@ package Meaning aliasedMeaning(Lookup)(
 }
 
 
-// The eager read can defer a name before a type uses an unproved lookup.
-// Other expressions keep their ordinary first use if earlier effects are
-// unknown.
-private bool hasOrderedOperands(in Scope scope_, in NodeIndex node)
-    @safe nothrow pure
-{
-    const kind = scope_.node(node).kind;
-    if (kind == Node.Kind.dot || kind == Node.Kind.qualified
-            || kind == Node.Kind.pointer || kind == Node.Kind.typeof_)
-        return hasOrderedOperands(scope_, scope_.firstChild(node));
-    return kind == Node.Kind.name || kind == Node.Kind.basicType;
-}
-
-
 // As `aliasedMeaning`, for `a.b` at `node`. D reads the names of such a path as
 // those of declarations, where a variable stands for its type: `alias a = s.b`
 // is `alias a = S.b`. From a constant or a property on, the path is an
@@ -96,14 +77,12 @@ private Meaning aliasedMember(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     DeclarationSite* target,
-    in bool isSelection,
 ) {
     import snakebite.frontends.rules.compiletime: isPlainFunction;
 
     const baseNode = scope_.firstChild(node);
-    const base = partOfPath(elaboration, scope_, baseNode, isSelection);
-    const member =
-        memberOfPath(elaboration, scope_, node, base, target, isSelection);
+    const base = partOfPath(elaboration, scope_, baseNode);
+    const member = memberOfPath(elaboration, scope_, node, base, target);
     if (member == Meaning.unset || member.isRuntime)
         return Meaning.invalid;
     const isFunction = member.isFunction
@@ -124,7 +103,7 @@ private bool hasExpression(Lookup)(
     in Scope scope_,
     in NodeIndex node,
 ) {
-    const part = partOfPath(elaboration, scope_, node, /*isSelection*/ false);
+    const part = partOfPath(elaboration, scope_, node);
     const isFixedField = part.isField
         && isFixed(elaboration.field(part.field).type);
     if (isFixedField || isExpression(elaboration, part))
@@ -151,23 +130,19 @@ private Meaning partOfPath(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in bool isSelection,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     if (scope_.node(node).kind != Node.Kind.dot) {
-        const first = isSelection && scope_.node(node).kind == Node.Kind.name
-            ? aliasedMeaning(elaboration, scope_, node, null, isSelection)
-            : meaningOf(elaboration, scope_, node);
+        const first = meaningOf(elaboration, scope_, node);
         // dmd takes some of these, such as `a[0].b`.
         if (first.isRuntime)
             scope_.notImplemented(node, "an alias of a member of this value");
         return first;
     }
     const first = scope_.firstChild(node);
-    const base = partOfPath(elaboration, scope_, first, isSelection);
-    const member =
-        memberOfPath(elaboration, scope_, node, base, null, isSelection);
+    const base = partOfPath(elaboration, scope_, first);
+    const member = memberOfPath(elaboration, scope_, node, base);
     if (member == Meaning.unset)
         scope_.notImplemented(node, "this property in an alias");
     return member;
@@ -199,7 +174,6 @@ private Meaning memberOfPath(Lookup)(
     in NodeIndex node,
     in Meaning base,
     DeclarationSite* target = null,
-    in bool isSelection = false,
 ) {
     import snakebite.frontends.rules.names: memberOfModule, QualifiedRead;
     import snakebite.frontends.rules.properties: isOfEachType, memberNamed;
@@ -210,13 +184,10 @@ private Meaning memberOfPath(Lookup)(
     if (!base.isValid)
         return base;
     const name = scope_.identifierAt(scope_.parts!DotParts(node).name);
-    if (base.isModule) {
-        const read =
-            isSelection ? QualifiedRead.selection : QualifiedRead.alias_;
+    if (base.isModule)
         return memberOfModule(
-            elaboration, scope_, node, base, name, target, read,
+            elaboration, scope_, node, base, name, target, QualifiedRead.alias_,
         );
-    }
     const own = typeOfPart(elaboration, base);
     if (own.isNull) {
         const member = memberNamed(elaboration, scope_, node, base, name);

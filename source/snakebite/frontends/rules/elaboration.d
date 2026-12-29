@@ -71,7 +71,7 @@ package enum Reads : bool {
 }
 
 
-// The current read of a condition for an early selective import.
+// The current read for an early selective import.
 package enum SelectionRead : ubyte {
     ordinary,
     looking,
@@ -1703,7 +1703,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _analysisPlace = place;
     }
 
-    // An unresolved lookup ends the current condition read. Its callers must
+    // An unresolved lookup ends the current read for the import. Its callers must
     // keep that result even if a rule returns no value.
     package Meaning selectionResult(in Meaning meaning)
         @safe @nogc nothrow pure

@@ -12723,6 +12723,11 @@ def test_name_uses_dmd_declaration_order(
             "alias Handle = Word*;\n", False,
             id="unused_pointer_type_after_field_type_lookup",
         ),
+        pytest.param(
+            "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n",
+            "alias Handle = typeof(new int);\n", False,
+            id="unused_allocation_type_after_field_type_lookup",
+        ),
     ],
 )
 def test_selective_import_resolves_an_alias_after_its_provider(
@@ -12755,7 +12760,16 @@ def test_selective_import_resolves_an_alias_after_its_provider(
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 @pytest.mark.parametrize(
-    "condition", ["is(Marker)", "present", "present == true"],
+    "condition",
+    [
+        "is(Marker)",
+        "present",
+        "present == true",
+        pytest.param("sizes.Marker.sizeof == 4", id="qualified_size"),
+        pytest.param(
+            '__traits(hasMember, sizes, "present")', id="module_has_member",
+        ),
+    ],
 )
 def test_unused_selective_import_can_depend_on_an_untraced_condition(
     tmp_path: Path, runner: str, condition: str,
@@ -12779,6 +12793,127 @@ def test_unused_selective_import_can_depend_on_an_untraced_condition(
         },
         "0",
         0,
+    )
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_module_has_member_checks_declarations_and_properties(
+    tmp_path: Path, runner: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": (
+                "import sizes;\n"
+                'static assert(__traits(hasMember, sizes, "present"));\n'
+                'static assert(__traits(hasMember, sizes, "hidden"));\n'
+                "static assert(!__traits(compiles, sizes.hidden));\n"
+                'static assert(!__traits(hasMember, sizes, "absent"));\n'
+                'static assert(__traits(hasMember, sizes, "stringof"));\n'
+                'static assert(__traits(hasMember, sizes, "mangleof"));\n'
+                'static assert(!__traits(hasMember, sizes, "sizeof"));\n'
+                'static assert(__traits(hasMember, sizes, "object"));\n'
+            ),
+            "lib/sizes.d": (
+                "static if (true) enum present = 1;\n"
+                "private enum hidden = 2;\n"
+            ),
+        },
+        "0",
+        0,
+    )
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param(
+            "template Pick(T, U = int) if (is(Marker)) { alias Pick = T; }\n",
+            id="constraint",
+        ),
+        pytest.param(
+            "template Pick(T, U = int) {\n"
+            "    static if (is(Marker)) alias Pick = T;\n"
+            "    else alias Pick = ubyte;\n"
+            "}\n",
+            id="body",
+        ),
+    ],
+)
+def test_unused_selective_import_preserves_a_later_template_request(
+    tmp_path: Path, runner: str, template: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": (
+                "import handles : Handle;\n"
+                "import sizes;\n"
+                "import handles : Pick;\n"
+                "int result() {\n"
+                "    static assert(is(Pick!(int, int) == Pick!int));\n"
+                "    return 80 + Pick!(int, int).sizeof;\n"
+                "}\n"
+            ),
+            "lib/handles.d": (
+                "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n"
+                "import sizes;\n"
+                + template
+                + "alias Handle = Pick!int;\n"
+            ),
+            "lib/sizes.d": (
+                "static if (true) alias Marker = int;\nenum probe = 1;\n"
+            ),
+        },
+        "result()",
+        84,
+    )
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_selective_import_leaves_unused_template_defaults_for_instantiation(
+    tmp_path: Path, runner: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": (
+                "import handles : pick;\n"
+                "int result() { return 80 + pick; }\n"
+            ),
+            "lib/handles.d": (
+                "template Earlier(T) { alias Earlier = T; }\n"
+                "void unused(T)(string caller = __FUNCTION__,\n"
+                "    string pretty = __PRETTY_FUNCTION__,\n"
+                "    string path = __FILE_FULL_PATH__,\n"
+                "    string moduleName = __MODULE__) {}\n"
+                "enum pick = 3;\n"
+            ),
+        },
+        "result()",
+        83,
+    )
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_selective_import_can_move_a_core_lifetime_value(
+    tmp_path: Path, runner: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": (
+                "import core.lifetime : move;\n"
+                "int result() { int n = 37; return move(n); }\n"
+            ),
+        },
+        "result()",
+        37,
     )
 
 

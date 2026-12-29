@@ -30,7 +30,6 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
-    in bool isSelection = false,
 ) {
     if (elaboration.selectionRead == SelectionRead.pending)
         return Meaning.pendingSelection;
@@ -45,9 +44,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         if (known.isValid)
             return known;
     }
-    const selects = isSelection
-        || elaboration.selectionRead == SelectionRead.looking;
-    const meaning = anyMeaningOf(elaboration, scope_, node, target, selects);
+    const meaning = anyMeaningOf(elaboration, scope_, node, target);
     return elaboration.selectionResult(meaning);
 }
 
@@ -58,7 +55,6 @@ private Meaning anyMeaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target,
-    in bool isSelection,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
@@ -66,14 +62,12 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names:
-        globalMeaning, lateMeaning, memberOfModule, moduleMeaningAt, NameRead,
-        outerMeaning, QualifiedRead, slotMeaning;
+        globalMeaning, lateMeaning, outerMeaning, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
-    import snakebite.frontends.syntax.representation: DotParts;
     import std.conv: text;
 
     const item = scope_.node(node);
@@ -93,15 +87,6 @@ private Meaning anyMeaningOf(Lookup)(
         case lateName:
             return lateMeaning(elaboration, scope_, node);
         case name:
-            if (isSelection)
-                return moduleMeaningAt(
-                    elaboration,
-                    scope_,
-                    item.name,
-                    scope_.positionOf(node),
-                    NameRead.selection,
-                    target,
-                );
             return outerMeaning(elaboration, scope_, item.name, node, target);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
@@ -112,27 +97,10 @@ private Meaning anyMeaningOf(Lookup)(
         case instance:
             return instanceMeaning(elaboration, scope_, node);
         case is_:
-            return isMeaning(elaboration, scope_, node, isSelection);
+            return isMeaning(elaboration, scope_, node);
         case traits:
             return traitsMeaning(elaboration, scope_, node);
-        case dot:
-            if (isSelection) {
-                const start = scope_.firstChild(node);
-                const base =
-                    meaningOf(elaboration, scope_, start, null, isSelection);
-                if (base == Meaning.pendingSelection)
-                    return base;
-                if (base.isModule) {
-                    const part = scope_.parts!DotParts(node);
-                    const identifier = scope_.identifierAt(part.name);
-                    return memberOfModule(
-                        elaboration, scope_, node, base, identifier, target,
-                        QualifiedRead.selection,
-                    );
-                }
-            }
-            goto case index;
-        case index, slice, call, assign, prefixStep, postfixStep,
+        case dot, index, slice, call, assign, prefixStep, postfixStep,
                 addressOf, dereference, super_, new_, typeid_:
             return readMeaning(elaboration, scope_, node);
         case fileName, lineNumber:
@@ -155,8 +123,7 @@ private Meaning anyMeaningOf(Lookup)(
             }
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
-            const written =
-                meaningOf(elaboration, scope_, child, null, isSelection);
+            const written = meaningOf(elaboration, scope_, child);
             if (written == Meaning.pendingSelection)
                 return written;
             // dmd drops the qualifier of a name that is no type.
@@ -185,8 +152,7 @@ private Meaning anyMeaningOf(Lookup)(
         }
         case pointer: {
             const child = scope_.firstChild(node);
-            const inner =
-                meaningOf(elaboration, scope_, child, null, isSelection);
+            const inner = meaningOf(elaboration, scope_, child);
             if (inner == Meaning.pendingSelection)
                 return inner;
             // D has no pointer to a sequence, also not to one type in it.
@@ -200,7 +166,7 @@ private Meaning anyMeaningOf(Lookup)(
         case functionType:
             return functionTypeAt(elaboration, scope_, node);
         case typeof_: {
-            const meaning = typeOf(elaboration, scope_, node, isSelection);
+            const meaning = typeOf(elaboration, scope_, node);
             // dmd looks for the name after such a `typeof` in the declaration
             // of the type, which has no qualifier (`visitTypeof` in
             // `typesem.d`).
@@ -706,7 +672,6 @@ private Meaning typeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in bool isSelection,
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType, uncalledMeaning;
@@ -726,9 +691,8 @@ private Meaning typeOf(Lookup)(
         return type.isNull ? Meaning.invalid : Meaning(type.get);
     }
     if (scope_.node(child).kind == Node.Kind.dereference) {
-        const operand = meaningOf(
-            elaboration, inside, scope_.firstChild(child), null, isSelection,
-        );
+        const operand =
+            meaningOf(elaboration, inside, scope_.firstChild(child));
         if (operand == Meaning.pendingSelection)
             return operand;
         // dmd takes the type of a pointer as a pointer here.
@@ -741,17 +705,9 @@ private Meaning typeOf(Lookup)(
                 : Meaning(next);
         }
     }
-    // A probe for an uncalled member can reach the module of that member.
-    const selected = isSelection
-        ? meaningOf(elaboration, inside, child, null, isSelection)
-        : Meaning.unset;
-    if (selected == Meaning.pendingSelection)
-        return selected;
     if (uncalledMeaning(elaboration, inside, child) != Meaning.unset)
         scope_.notImplemented(node, "the type of a function");
-    const meaning = isSelection
-        ? selected
-        : meaningOf(elaboration, inside, child);
+    const meaning = meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type, module_:
             return Meaning.invalid;

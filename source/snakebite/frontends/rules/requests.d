@@ -5,7 +5,7 @@ private:
 
 
 import snakebite.frontends.rules.elaboration:
-    Elaboration, orderOfAnalysis, Scope;
+    Elaboration, orderOfAnalysis, Scope, SelectionRead;
 import snakebite.frontends.rules.instances: Instance, RequestIndex;
 import snakebite.frontends.rules.meanings:
     InstanceIndex, Meaning, Symbol, TypedValue;
@@ -837,15 +837,17 @@ private Meaning newMeaning(Lookup)(
     const chosen = choose(elaboration, symbol, arguments, origin);
     const isOfFunction = !chosen.isNone && elaboration.templateOf(chosen).form
         == Template.Form.functionTemplate;
-    const isValid = !chosen.isNone && (!isOfFunction
-        || !arguments.numCalled.isNull || !needsCall(elaboration, chosen));
-    if (!isValid) {
+    const isValid = elaboration.selectionRead != SelectionRead.pending
+        && !chosen.isNone && (!isOfFunction
+            || !arguments.numCalled.isNull || !needsCall(elaboration, chosen));
+    const rejected = elaboration.selectionResult(Meaning.invalid);
+    if (!isValid || rejected == Meaning.pendingSelection) {
         // The instance only keeps the answer.
-        const failed = Instance(symbol: symbol, result: Meaning.invalid);
+        const failed = Instance(symbol: symbol, result: rejected);
         const index =
             elaboration.addInstance(failed, /*numSlots*/ 0, origin);
         elaboration.answer(request, index);
-        return Meaning.invalid;
+        return rejected;
     }
 
     // The rules read it before the request had this origin.
@@ -865,7 +867,8 @@ private Meaning newMeaning(Lookup)(
     const outerCount = countedFunction(elaboration, scope_, node, chosen);
     const outerSequence =
         elaboration.indexedSequence.setUntilEnd(Meaning.unset);
-    const result = resultOf(elaboration, chosen, autoRefs.refs);
+    const part = resultOf(elaboration, chosen, autoRefs.refs);
+    const result = elaboration.selectionResult(part);
     elaboration.finish(chosen, result);
     if (result.isValid)
         checkOrigin(elaboration, scope_, node, chosen, result);

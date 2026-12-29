@@ -700,6 +700,8 @@ private Meaning blockMeaning(Lookup)(
 
     const identifier = scope_.identifierOf(name);
     const place = scope_.source.placeInFile(position);
+    const isSelection = elaboration.selectionRead == SelectionRead.looking;
+    const use = NameUse(scope_.module_, position, isSelection);
     Found result;
     foreach (index; scope_.functionImports) {
         const import_ = scope_.import_(index);
@@ -711,7 +713,6 @@ private Meaning blockMeaning(Lookup)(
                 "the name of a module that a function imports",
             );
         const from = elaboration.importedModule(scope_.module_, index);
-        const use = NameUse(scope_.module_, position);
         const found = publicMeaning(
             elaboration,
             scope_.module_,
@@ -719,6 +720,8 @@ private Meaning blockMeaning(Lookup)(
             identifier,
             use,
         );
+        if (found._meaning == Meaning.pendingSelection)
+            return elaboration.selectionResult(found._meaning);
         if (!found.isNamed || found.sameBinding(result))
             continue;
         if (result.isNamed)
@@ -731,7 +734,8 @@ private Meaning blockMeaning(Lookup)(
         return Meaning.unset;
     if (result.isNamed && scope_.hasHiddenNames)
         scope_.notImplementedAt(position, hiddenName);
-    return readFound(elaboration, result, NameAccess.open, target);
+    const access = isSelection ? NameAccess.selection : NameAccess.open;
+    return readFound(elaboration, result, access, target);
 }
 
 
@@ -762,7 +766,6 @@ package enum NameRead {
     analyse,
     resolve,
     checkAlias,
-    selection,
 }
 
 
@@ -777,7 +780,7 @@ package Meaning moduleMeaningAt(Lookup)(
 ) {
     if (elaboration.selectionRead == SelectionRead.pending)
         return Meaning.pendingSelection;
-    const isLookup = read == NameRead.lookup || read == NameRead.selection;
+    const isLookup = read == NameRead.lookup;
     // The replay can read this name in an earlier declaration.
     if (isLookup
             && elaboration.analysisPlace.module_ == scope_.module_
@@ -802,8 +805,8 @@ package Meaning moduleMeaningAt(Lookup)(
     if (read != NameRead.checkAlias)
         elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const numOrderedUses = elaboration.numOrderedUses;
-    const isSelection = read == NameRead.selection
-        || (isLookup && elaboration.selectionRead == SelectionRead.looking);
+    const isSelection =
+        isLookup && elaboration.selectionRead == SelectionRead.looking;
     const use = NameUse(scope_.module_, position, isSelection);
     const result = found(elaboration, scope_, name, use, target);
     const meaning = elaboration.selectionResult(result);
@@ -882,7 +885,8 @@ package Meaning globalMeaning(Lookup)(
         scope_.identifierOf(name) == Identifiers.WellKnown.__ctfe_;
     if (!meaning.isModule && !isCtfe)
         return meaning;
-    const use = NameUse(scope_.module_, position);
+    const isSelection = elaboration.selectionRead == SelectionRead.looking;
+    const use = NameUse(scope_.module_, position, isSelection);
     const inModule = foundInModule(elaboration, scope_, name, use, target);
     return inModule == Meaning.unset ? Meaning.invalid : inModule;
 }
@@ -1053,17 +1057,22 @@ package Meaning memberOfModule(Lookup)(
     DeclarationSite* target = null,
     in QualifiedRead read = QualifiedRead.expression,
 ) {
-    import snakebite.frontends.rules.properties: isOfEachType, isOfType;
+    import snakebite.frontends.rules.properties:
+        isOfEachType, isOfType, isTextOf;
 
-    if (isOfType(identifier))
-        return Meaning.invalid;
-    if (isOfEachType(identifier))
-        scope_.notImplemented(node, "this property of a module");
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Meaning.pendingSelection;
+    const testsMember = read == QualifiedRead.testMember;
+    if (!testsMember) {
+        if (isOfType(identifier))
+            return Meaning.invalid;
+        if (isOfEachType(identifier))
+            scope_.notImplemented(node, "this property of a module");
+    }
     const path = base.modulePath;
     const part = elaboration.pathIn(path, identifier);
     const user = elaboration.scopeOf(scope_.module_);
-    const isSelection = read == QualifiedRead.selection
-        || elaboration.selectionRead == SelectionRead.looking;
+    const isSelection = elaboration.selectionRead == SelectionRead.looking;
     const use = NameUse(scope_.module_, scope_.positionOf(node), isSelection);
     if (sees(elaboration, user, part, IsWhole.no, use))
         return moduleAs(elaboration, user, part, use);
@@ -1087,7 +1096,7 @@ package Meaning memberOfModule(Lookup)(
         );
     if (!base.isImported)
         return Meaning.invalid;
-    if (isOwn) {
+    if (isOwn && !testsMember) {
         const own = moduleMeaningAt(
             elaboration,
             scope_,
@@ -1104,11 +1113,23 @@ package Meaning memberOfModule(Lookup)(
         return Meaning.invalid;
     const access = isSelection ? NameAccess.selection : NameAccess.qualified;
     if (isSelection || read != QualifiedRead.expression) {
-        // DMD first searches a type path without analysing the module.
-        // Only a miss makes it try the path as an expression.
+        // DMD searches a type path or a member test before it tries a dot
+        // expression, which can analyse the module.
         const direct = searchModule(
             elaboration, scope_.module_, from, identifier, use, OnlyPublic.no,
         );
+        if (testsMember) {
+            if (direct._meaning == Meaning.pendingSelection)
+                return elaboration.selectionResult(direct._meaning);
+            // DMD's symbol search can find a private declaration, and it
+            // needs no type or value of that declaration.
+            if (direct.isNamed && !direct._hasError)
+                return Meaning.ofBool(true);
+            if (isOfEachType(identifier) && !direct._hasError)
+                return isTextOf(identifier)
+                    ? Meaning.ofBool(true)
+                    : Meaning.invalid;
+        }
         if (direct.isNamed || direct._hasError)
             return canUseBinding(elaboration, scope_.module_, direct, use)
                 ? readFound(elaboration, direct, access, target)
@@ -1124,7 +1145,7 @@ package Meaning memberOfModule(Lookup)(
 package enum QualifiedRead {
     expression,
     alias_,
-    selection,
+    testMember,
 }
 
 
@@ -1137,15 +1158,16 @@ package Meaning objectMeaning(Lookup)(
     if (known != Meaning.unset)
         return known;
     const object = elaboration.objectModule;
+    const isSelection = elaboration.selectionRead == SelectionRead.looking;
+    const use = NameUse(ModuleIndex.init, /*position*/ 0, isSelection);
     const found = publicMeaning(
-        elaboration,
-        object,
-        object,
-        Identifiers.identifierOf(member),
-        NameUse.init,
+        elaboration, object, object, Identifiers.identifierOf(member), use,
     );
-    const meaning = readFound(elaboration, found);
-    return elaboration.objectMembers[member] = meaning;
+    const access = isSelection ? NameAccess.selection : NameAccess.open;
+    const meaning = readFound(elaboration, found, access);
+    if (meaning != Meaning.pendingSelection)
+        elaboration.objectMembers[member] = meaning;
+    return meaning;
 }
 
 
@@ -1569,6 +1591,9 @@ private Found selectiveTarget(Lookup)(
     in DeclarationSite site,
     in bool isSelection,
 ) {
+    if (isSelection && !binding.isLocal
+            && elaboration.analysisPlace.isUntracedImport(scope_.module_, from))
+        return Found(Meaning.pendingSelection);
     const hasDiagnostic = analyseImportedModule(elaboration, from);
     const place = elaboration.analysisPlace;
     const progress = place.progress;
@@ -1715,7 +1740,8 @@ private Meaning readFound(Lookup)(
     const resolved = resolveFound(elaboration, found, access);
     if (target !is null && !resolved._binding.declaration.isNone)
         *target = resolved._binding;
-    return found._hasError ? Meaning.invalid : resolved._meaning;
+    const meaning = found._hasError ? Meaning.invalid : resolved._meaning;
+    return elaboration.selectionResult(meaning);
 }
 
 
@@ -1727,7 +1753,10 @@ private Found resolveFound(Lookup)(
 ) {
     import snakebite.frontends.rules.aliases: aliasedMeaning;
     import snakebite.frontends.syntax.representation: AliasParts;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Found(Meaning.pendingSelection);
     const binding = found._binding;
     if (binding.declaration.isNone)
         return found;
@@ -1771,13 +1800,13 @@ private Found resolveFound(Lookup)(
         if (progress !is null)
             progress.noteResolvedTarget(binding, Found(Meaning.inProgress, binding));
         const value = scope_.parts!AliasParts(declaration.node).value;
-        resolved._meaning = aliasedMeaning(
-            elaboration,
-            scope_,
-            value,
-            &resolved._binding,
-            access == NameAccess.selection,
-        );
+        const read = access == NameAccess.selection
+            ? SelectionRead.looking
+            : elaboration.selectionRead;
+        const savedRead = elaboration.selectionRead.setUntilEnd(read);
+        const meaning =
+            aliasedMeaning(elaboration, scope_, value, &resolved._binding);
+        resolved._meaning = elaboration.selectionResult(meaning);
         if (progress !is null) {
             if (resolved._meaning == Meaning.unset)
                 progress.clearResolvedTarget(binding);

@@ -24,12 +24,11 @@ package Meaning isMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in bool isSelection = false,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const parts = scope_.parts!IsParts(node);
-    const meaning = testedMeaning(elaboration, scope_, parts.type, isSelection);
+    const meaning = testedMeaning(elaboration, scope_, parts.type);
     if (meaning == Meaning.pendingSelection)
         return meaning;
     if (meaning.isSequence)
@@ -74,8 +73,7 @@ package Meaning isMeaning(Lookup)(
     if (isWithNames)
         return matches(elaboration, scope_, node, parts, isEqual, type);
 
-    const target =
-        meaningOf(elaboration, scope_, parts.pattern, null, isSelection);
+    const target = meaningOf(elaboration, scope_, parts.pattern);
     if (target == Meaning.pendingSelection)
         return target;
     if (target.isSequence && isOfTypes(elaboration, target))
@@ -153,13 +151,12 @@ private Meaning testedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    in bool isSelection,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    return meaningOf(elaboration, scope_.inTest, node, null, isSelection);
+    return meaningOf(elaboration, scope_.inTest, node);
 }
 
 

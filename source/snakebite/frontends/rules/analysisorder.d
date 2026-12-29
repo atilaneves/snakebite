@@ -35,6 +35,17 @@ package struct AnalysisPlace {
     {
         return progress !is null && progress.completed(module_);
     }
+
+    // The first pass of a completed module already read its module imports.
+    // The cursor can miss their effects, for example in the preloaded object
+    // module.
+    package bool isUntracedImport(
+        in ModuleIndex importer,
+        in ModuleIndex imported,
+    ) const @safe nothrow pure {
+        return !imported.isNone && completed(importer)
+            && imported !in progress._places;
+    }
 }
 
 
@@ -385,25 +396,6 @@ package DeclarationPhase declarationPhase(Lookup)(
             && isImportedAt(elaboration, place, module_))
         return DeclarationPhase.earlier;
     return DeclarationPhase.uncertain;
-}
-
-
-// An expression can reach an import whose first pass this cursor did not
-// follow. A selection must keep the alias for demand if that can matter.
-package bool hasUntracedImports(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in ModuleIndex module_,
-) {
-    const progress = elaboration.analysisPlace.progress;
-    if (progress is null)
-        return false;
-    const reached = module_ in progress._places;
-    if (reached is null || reached._isUncertain)
-        return true;
-    foreach (imported, place; progress._places)
-        if (place._isUncertain && canImport(elaboration, module_, imported))
-            return true;
-    return false;
 }
 
 

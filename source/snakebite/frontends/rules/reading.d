@@ -6,7 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.downcasts: Downcast;
-import snakebite.frontends.rules.elaboration: Elaboration, Scope;
+import snakebite.frontends.rules.elaboration: Elaboration, Scope, SelectionRead;
 import snakebite.frontends.rules.functions: DeclaredFunction, Finding, Findings;
 import snakebite.frontends.rules.jumps: Visible;
 import snakebite.frontends.rules.lifetimes: Live;
@@ -705,10 +705,11 @@ package struct Reading(Lookup, Writer) {
         return isOfBody && promises.safety == Safety.safe;
     }
 
-    // Whether the rules found an error. Nothing uses the code that they wrote,
-    // and they read no more of the body.
+    // Whether an error or an unproved lookup stopped this read. Nothing uses
+    // the code that the rules wrote after that result.
     package bool isInvalid() const @safe @nogc nothrow pure {
-        return writer.isAbandoned;
+        return writer.isAbandoned
+            || _elaboration.selectionRead == SelectionRead.pending;
     }
 
     // The rules found an error, in an expression when the result is used.
