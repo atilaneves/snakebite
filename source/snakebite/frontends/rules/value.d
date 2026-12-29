@@ -257,12 +257,20 @@ package enum Unused : ubyte {
 }
 
 
-// Whether an assignment can change a value and `ref` can refer to it.
+// Whether the value names storage. A choice between places can use only the
+// forms of access that each arm permits.
 package enum Addressable : ubyte {
     no,
     // D did not say: this frontend stops where that has an effect.
     unknown,
+    // Calls and ref returns fold the cast of a constant to a value.
+    untilFolded,
     yes,
+}
+
+
+package bool hasKnownAddress(in Addressable state) @safe @nogc nothrow pure {
+    return state >= Addressable.untilFolded;
 }
 
 
@@ -540,6 +548,11 @@ package(snakebite.frontends) struct Value {
         return isConstant && !isChoice && conversions != Conversions.init;
     }
 
+    // Calls and ref returns fold a cast of a constant variable into a value.
+    package bool losesPlaceWhenFolded() const @safe @nogc nothrow pure {
+        return addressable == Addressable.untilFolded;
+    }
+
     package bool isNew() const {
         return origin != Origin.other;
     }
@@ -559,7 +572,7 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool hasAddress() const {
-        return addressable == Addressable.yes;
+        return addressable.hasKnownAddress;
     }
 
     package bool isAddressUnknown() const {

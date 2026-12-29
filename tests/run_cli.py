@@ -12341,6 +12341,133 @@ void main() {{ run({select_first}); }}
     assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize("suffix, arguments", [
+    pytest.param("*", "&first, &second", id="pointer"),
+    pytest.param("[]", "[first], [second]", id="slice"),
+])
+def test_conditional_qualifier_conversion_gives_a_value(
+    tmp_path: Path, runner: str, suffix: str, arguments: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+void take(ref const(int){suffix} value) {{}}
+void check(bool flag, int{suffix} p, const(int){suffix} q) {{
+    static assert(!__traits(compiles, &(flag ? p : q)));
+    static assert(!__traits(compiles, &(flag ? q : p)));
+    static assert(!__traits(compiles, &(true ? p : q)));
+    static assert(!__traits(compiles, &(false ? p : q)));
+    static assert(!__traits(compiles, take(flag ? p : q)));
+    static assert(!__traits(compiles, take(false ? p : q)));
+
+    auto selected = flag ? p : q;
+    static assert(is(typeof(selected) == const(int){suffix}));
+    assert(selected[0] == (flag ? 1 : 2));
+}}
+void main() {{
+    int first = 1, second = 2;
+    check(true, {arguments});
+    check(false, {arguments});
+}}
+""",
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_conditional_qualifier_conversion_checks_a_stopped_arm(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void take(ref const(int)* value) {}
+        void check(bool flag, int*[] slots, const(int)* other) {
+            static assert(!__traits(compiles,
+                &(flag ? slots[assert(false)] : other)));
+            static assert(!__traits(compiles,
+                take(flag ? slots[assert(false)] : other)));
+            auto selected = flag ? slots[assert(false)] : other;
+            assert(selected is other);
+        }
+        void main() {
+            check(false, null, null);
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_folded_conditional_refuses_a_constant_converted_for_a_call(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void take(ref int value) {}
+        void takeConst(ref const int value) {}
+        void check(bool flag, const int runtime) {
+            int n;
+            const int known = 1;
+            static assert(!__traits(compiles, take(flag ? (true ? known : n) : n)));
+            static assert(__traits(compiles, take(false ? (true ? known : n) : n)));
+            static assert(!__traits(compiles, take(false ? n : known)));
+            static assert(!__traits(compiles, take(true ? known : n)));
+            static assert(!__traits(compiles, takeConst(false ? n : known)));
+            static assert(__traits(compiles, take(flag ? n : known)));
+            static assert(__traits(compiles, take(false ? n : runtime)));
+            static assert(__traits(compiles, takeConst(true ? known : known)));
+        }
+        void main() { check(false, 2); }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_folded_conditional_refuses_a_constant_converted_for_a_ref_return(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        int n;
+        const int known = 1;
+        ref T folded(T)() { return false ? n : known; }
+        ref int nested(T)(bool flag) { return flag ? n : (false ? n : known); }
+        ref int dynamic(T)(bool flag) { return flag ? n : known; }
+        void main() {
+            static assert(!__traits(compiles, nested!int(false)));
+            static assert(!__traits(compiles, folded!int()));
+            static assert(!__traits(compiles, folded!(const int)()));
+            static assert(__traits(compiles, dynamic!int(false)));
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
 # DMD's CTFE interpreter reports ambiguous virtual methods in this case.
 @pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
 def test_future_method_keeps_its_virtual_slot(

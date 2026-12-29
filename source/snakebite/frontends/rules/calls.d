@@ -937,9 +937,13 @@ private Value writtenOperand(Reading)(
     import snakebite.frontends.rules.expressions: AllowsNoreturn, foldedOperand;
 
     const parameter = parameterForLiteral(reading, callee, number, argument);
-    return parameter.isNull
-        ? foldedOperand(reading, argument, AllowsNoreturn.yes)
-        : literalAsOneOf(reading, argument, [parameter.get]);
+    if (!parameter.isNull)
+        return literalAsOneOf(reading, argument, [parameter.get]);
+    // `auto`: folding a cast can leave only the value.
+    auto value = foldedOperand(reading, argument, AllowsNoreturn.yes);
+    if (value.losesPlaceWhenFolded)
+        value.dropAddress;
+    return value;
 }
 
 

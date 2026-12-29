@@ -485,6 +485,10 @@ private void returnPlace(Reading)(
 
     if (reading.isInvalid)
         return;
+    if (value.losesPlaceWhenFolded) {
+        reading.invalid;
+        return;
+    }
     if (value.isAddressUnknown)
         reading.notImplemented(node, "a `ref` to this expression");
     // dmd converts the value first, and the result can have another address.

@@ -30,7 +30,8 @@ import snakebite.frontends.rules.types: commonType, factsOf;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value:
     Addressable, Assignment, assignmentOfBoth, assignmentWithDropped,
-    Conversions, doubted, EnumTarget, isSeen, Owner, Truth, truthOf, Value;
+    Conversions, doubted, EnumTarget, hasKnownAddress, isSeen, Owner, Truth,
+    truthOf, Value;
 import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
@@ -727,11 +728,14 @@ package Value conditionalValue(Reading)(
     if (reading.isInvalid)
         return Value.init;
 
-    const storage = typeOfPlace(reading, node, first, second, takesAddress);
-    if (!storage.isNull && !isInPlace) {
+    const storage = storageOfArms(reading, node, first, second, takesAddress);
+    const keepsPlace = !storage.isNull && storage.get._addressable.hasKnownAddress;
+    if (keepsPlace && !isInPlace) {
         // `auto`: both arms give facts about the selected place.
-        auto result =
-            placeOfArms(reading, first, second, storage.get, afterFirst);
+        auto result = placeOfArms(
+            reading, first, second, storage.get._type, afterFirst,
+        );
+        result.addressable = storage.get._addressable;
         result.points = joinOwners(first.points, second.points);
         if (first.isInteger && second.isInteger)
             readNumberOfArms(reading, result, first, second, node);
@@ -744,8 +748,8 @@ package Value conditionalValue(Reading)(
         const firstValue = isInPlace ? Value.ofNew(place, first.type) : first;
         // `auto`: the arm that cannot finish still contributes its range.
         auto result = first.isUnreachable
-            ? withUnreachableArm(reading, second, first, node)
-            : withUnreachableArm(reading, firstValue, second, node);
+            ? valueOfSelectedArm(reading, second, first, node, storage)
+            : valueOfSelectedArm(reading, firstValue, second, node, storage);
         if (!reading.isInvalid && first.isInteger && second.isInteger)
             readNumberOfArms(reading, result, first, second, node);
         return result;
@@ -781,9 +785,13 @@ package Value conditionalValue(Reading)(
         const isMemoryValue = !isInPlace && isMemory(reading, first);
         const hasNull = first.type.isAny(BasicType.null_)
             || second.type.isAny(BasicType.null_);
-        const type = hasNull
-            ? typeOfConditionalArms(reading, first, second, node)
-            : Nullable!Type(first.type);
+        const converts = hasNull || (!storage.isNull && !keepsPlace);
+        // `auto`: an arm can need the type of the result for its conversion.
+        auto type = Nullable!Type(first.type);
+        if (hasNull)
+            type = typeOfConditionalArms(reading, first, second, node);
+        else if (converts)
+            type = storage.get._type;
         if (type.isNull)
             return reading.invalid;
         if (type.get.isAny(BasicType.null_)) {
@@ -800,12 +808,12 @@ package Value conditionalValue(Reading)(
             arm = placeOfArms(reading, first, second, type.get, afterFirst);
         else {
             place = reading.temporary(type.get);
-            const right = hasNull
+            const right = converts
                 ? implicitlyConverted(reading, second, type.get, parts.second)
                 : second;
             reading.store(right, place);
             finishFirst(reading, afterFirst, {
-                const left = hasNull
+                const left = converts
                     ? implicitlyConverted(reading, first, type.get, parts.first)
                     : first;
                 reading.store(left, place);
@@ -813,10 +821,14 @@ package Value conditionalValue(Reading)(
             arm = Value.ofPlace(place, type.get);
         }
         // `auto`: it gets what the rules know of the address.
-        auto value = hasNull
+        auto value = converts
             ? arm
             : asChoice(reading, arm, first, second, node);
-        value.addressable = addressableOfBoth(first, second).doubted;
+        if (converts) {
+            value.addressable = Addressable.no;
+            value.points = joinOwners(first.points, second.points);
+        } else
+            value.addressable = addressableOfBoth(first, second).doubted;
         const isDowncast = first.isDowncast != IsDowncast.no
             || second.isDowncast != IsDowncast.no;
         value.isDowncast = isDowncast ? IsDowncast.inArm : IsDowncast.no;
@@ -956,8 +968,15 @@ private Value placeOfArms(Reading)(
 }
 
 
-// The type of storage that either arm can give to an address or a reference.
-private Nullable!Type typeOfPlace(Reading)(
+// The common type of arms with compatible storage, and whether each arm
+// keeps its place through its conversion to that type.
+private struct ArmStorage {
+    private Type _type;
+    private Addressable _addressable;
+}
+
+
+private Nullable!ArmStorage storageOfArms(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in Value first,
@@ -968,22 +987,56 @@ private Nullable!Type typeOfPlace(Reading)(
     import snakebite.frontends.rules.typeconversions: withNoQualifiers;
 
     const addressable = addressableOfBoth(first, second);
-    if (addressable != Addressable.yes) {
+    if (!addressable.hasKnownAddress) {
         if (takesAddress && addressable == Addressable.unknown) {
             const unknown = first.isAddressUnknown ? first : second;
             checkAddress(reading, node, unknown, node);
         }
-        return Nullable!Type.init;
+        return Nullable!ArmStorage.init;
     }
     const firstType = withNoQualifiers(*reading.elaboration, first.type);
     const secondType = withNoQualifiers(*reading.elaboration, second.type);
     if (firstType != secondType)
-        return Nullable!Type.init;
+        return Nullable!ArmStorage.init;
     const common = typeOfConditionalArms(reading, first, second, node);
-    if (common.isNull)
-        return common;
-    const type = withNoQualifiers(*reading.elaboration, common.get);
-    return firstType == type ? common : Nullable!Type.init;
+    if (common.isNull
+            || firstType != withNoQualifiers(*reading.elaboration, common.get))
+        return Nullable!ArmStorage.init;
+    const type = common.get;
+    const keeps = keepsArmPlace(reading, first.type, type)
+        && keepsArmPlace(reading, second.type, type);
+    return Nullable!ArmStorage(
+        ArmStorage(type, keeps ? addressable : Addressable.no),
+    );
+}
+
+
+// DMD keeps a cast as an lvalue when it changes only the outer qualifiers.
+// It also leaves an lvalue intact when it paints the whole type with const.
+private bool keepsArmPlace(Reading)(
+    ref Reading reading,
+    in Type from,
+    in Type to,
+) {
+    if (from.unqualified == to.unqualified)
+        return true;
+    const kind = reading.elaboration.kindOf(from);
+    if (kind != TypeTable.Kind.pointer && kind != TypeTable.Kind.dynamicArray)
+        // The caller has checked the shape of the storage. DMD also keeps
+        // casts between static array places.
+        return true;
+    return paintsConst(reading, from, to);
+}
+
+
+private bool paintsConst(Reading)(ref Reading reading, in Type from, in Type to) {
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+
+    // `auto`: the qualifier and conversion rules change the type table.
+    auto elaboration = reading.elaboration;
+    return elaboration.qualified(from, Qualifiers.const_) == to
+        && conversionOf(*elaboration, from, to) == Match.qualifies;
 }
 
 
@@ -1119,16 +1172,20 @@ private Value chosenArm(Reading)(
         reading.fixedSlice = slice;
     }
     const storage = takesFirst
-        ? typeOfPlace(reading, node, chosen, other, takesAddress)
-        : typeOfPlace(reading, node, other, chosen, takesAddress);
-    if (!storage.isNull) {
-        chosen.type = storage.get;
+        ? storageOfArms(reading, node, chosen, other, takesAddress)
+        : storageOfArms(reading, node, other, chosen, takesAddress);
+    if (!storage.isNull && storage.get._addressable.hasKnownAddress) {
+        const type = storage.get._type;
+        if (chosen.isConstant && chosen.isNumber && chosen.type != type
+                && !paintsConst(reading, chosen.type, type))
+            chosen.addressable = Addressable.untilFolded;
+        chosen.type = type;
         return chosen.withoutName;
     }
     if (takesAddress)
         return reading.invalid;
-    if (chosen.isUnreachable || other.isUnreachable)
-        return withUnreachableArm(reading, chosen, other, node);
+    if (!storage.isNull || chosen.isUnreachable || other.isUnreachable)
+        return valueOfSelectedArm(reading, chosen, other, node, storage);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
@@ -1195,15 +1252,18 @@ private Value chosenArm(Reading)(
 }
 
 
-// A non-returning arm still takes part in type selection. This path gives
-// the value of the conditional.
-private Value withUnreachableArm(Reading)(
+// The result of a conditional with one selected arm. An arm that cannot
+// produce a value still takes part in type selection.
+private Value valueOfSelectedArm(Reading)(
     ref Reading reading,
     in Value selected,
     in Value other,
     in NodeIndex node,
+    in Nullable!ArmStorage storage,
 ) {
-    const type = typeOfConditionalArms(reading, selected, other, node);
+    const type = storage.isNull
+        ? typeOfConditionalArms(reading, selected, other, node)
+        : Nullable!Type(storage.get._type);
     if (type.isNull)
         return reading.invalid;
     if (type.get.isAny(BasicType.void_)) {
