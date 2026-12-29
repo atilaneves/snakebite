@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.declarations: MemberDeclaration;
 import snakebite.frontends.rules.layouts: Layout;
-import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
+import snakebite.frontends.rules.meanings:
+    FieldIndex, FunctionIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.properties: namesOfNoMember;
 import snakebite.frontends.rules.typetable:
     hasMembers, isAggregate, isClassOrInterface, Type, TypeTable;
@@ -43,6 +44,13 @@ package struct Aggregate {
         invalid,
         taken,
         left,
+    }
+
+    private enum IdentityAssign : ubyte {
+        unread,
+        inProgress,
+        none,
+        found,
     }
 
     package enum State : ubyte {
@@ -130,6 +138,8 @@ package struct Aggregate {
     package bool areBodiesDemanded;
     // The member that is the cause of `invalid` or of `missing`.
     package NodeIndex cause;
+    private IdentityAssign _identityAssignState;
+    private FunctionIndex _identityAssign;
 
     package bool has(in FieldIndex field) const @safe @nogc nothrow pure {
         return field.value >= first.value
@@ -753,6 +763,206 @@ private Type elementOf(Lookup)(
 }
 
 
+// The identity `opAssign` that the declaration of `type` provides, or none.
+// Matches `hasIdentityOpAssign` in `clone.d` of dmd: resolves `opAssign` with
+// an rvalue of `type`, then an lvalue, and checks that the first explicit
+// parameter has the unqualified type `type`.
+package FunctionIndex identityOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.elaboration: CallArgument;
+    import snakebite.frontends.rules.mixins: hasWaitingMixin;
+    import snakebite.frontends.rules.overloads: HasReceiver;
+    import snakebite.frontends.rules.requests: calledMeaning;
+    import snakebite.frontends.rules.value: Value;
+
+    const plain = type.unqualified;
+    const kind = elaboration.kindOf(plain);
+    if (!kind.hasMembers)
+        return FunctionIndex.init;
+    final switch (elaboration.aggregateOf(plain)._identityAssignState)
+        with (Aggregate.IdentityAssign)
+    {
+        case found:
+            return elaboration.aggregateOf(plain)._identityAssign;
+        case none, inProgress:
+            return FunctionIndex.init;
+        case unread:
+            break;
+    }
+    elaboration.aggregateOf(plain)._identityAssignState =
+        Aggregate.IdentityAssign.inProgress;
+
+    FunctionIndex finish(in FunctionIndex found) {
+        // `auto`: it stores the cached result.
+        auto aggregate = &elaboration.aggregateOf(plain);
+        aggregate._identityAssign = found;
+        aggregate._identityAssignState = found.isNone
+            ? Aggregate.IdentityAssign.none
+            : Aggregate.IdentityAssign.found;
+        return found;
+    }
+
+    if (elaboration.aggregateOf(plain).members.isNone
+            && !kind.isClassOrInterface)
+        return finish(FunctionIndex.init);
+    const node = elaboration.declaredType(plain).node;
+    const own = elaboration.aggregateOf(plain).members.isNone
+        ? elaboration.scopeOfDeclared(plain)
+        : elaboration.scopeOfMembers(plain);
+    if (kind.isAggregate
+            && !declares(elaboration, plain, Identifiers.WellKnown.opAssign_)
+            && !elaboration.hasMixins
+            && !hasWaitingMixin(elaboration, own))
+        return finish(FunctionIndex.init);
+    const member =
+        memberOf(elaboration, plain, Identifiers.WellKnown.opAssign_, own, node);
+    if (!member.isSymbol && !member.isFunction)
+        return finish(FunctionIndex.init);
+
+    FunctionIndex resolveWith(in Value argument) {
+        Meaning resolveMember() {
+            const firstCalled = elaboration.callArguments.length;
+            const truncated = elaboration.startCallArguments;
+            scope held = elaboration.startHolding;
+            const receiver = Value.ofStorage(/*place*/ 0, plain);
+            elaboration.addCallArgument(CallArgument(receiver, node));
+            elaboration.addCallArgument(CallArgument(argument, node));
+            return calledMeaning(
+                elaboration,
+                own,
+                node,
+                member,
+                held.first,
+                firstCalled,
+                HasReceiver.yes,
+            );
+        }
+
+        const resolved = member.isFunction ? member : resolveMember;
+        if (!resolved.isFunction)
+            return FunctionIndex.init;
+        return matchesIdentity(elaboration, resolved.function_, plain, argument)
+            ? resolved.function_
+            : FunctionIndex.init;
+    }
+
+    // Try rvalue first, then lvalue, matching `hasIdentityOpAssign` in dmd.
+    const found = resolveWith(Value.ofNew(/*place*/ 0, plain));
+    return finish(
+        found.isNone ? resolveWith(Value.ofStorage(/*place*/ 0, plain)) : found,
+    );
+}
+
+
+// Whether `candidate` can be called with a receiver of `plain` and `argument`,
+// and its first explicit parameter has the unqualified type `plain`.
+private bool matchesIdentity(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex candidate,
+    in Type plain,
+    in imported!"snakebite.frontends.rules.value".Value argument,
+) {
+    import snakebite.frontends.rules.calls: matchOf;
+    import snakebite.frontends.rules.typeconversions: Match;
+    import snakebite.frontends.syntax.representation: Qualifiers;
+
+    const function_ = elaboration.functionAt(candidate);
+    const parameters = elaboration.parametersOf(function_);
+    if (function_.hasThis) {
+        const thisParam = parameters[0];
+        const thisMatch = matchOf(
+            elaboration,
+            plain,
+            thisParam.type,
+            thisParam.isRef,
+        );
+        if (thisMatch.isNull || thisMatch.get == Match.none)
+            return false;
+    }
+    const firstParameter = function_.hasThis ? 1 : 0;
+    if (parameters.length <= firstParameter)
+        return false;
+    const param = parameters[firstParameter];
+    if (param.type.unqualified != plain)
+        return false;
+    if (param.isRef && !argument.hasAddress)
+        return false;
+    // In `hasIdentityOpAssign`, dmd tests a unique rvalue (`NullExp`), which
+    // implicitly converts to non-shared `immutable` by value.
+    const isUniqueByValue = !param.isRef && !argument.hasAddress
+        && !(param.type.qualifiers & Qualifiers.shared_);
+    if (!isUniqueByValue) {
+        const paramMatch = matchOf(elaboration, plain, param.type, param.isRef);
+        if (paramMatch.isNull || paramMatch.get == Match.none)
+            return false;
+    }
+    const functionScope = elaboration.scopeOf(function_.instance);
+    foreach (extra; parameters[firstParameter + 1 .. $])
+        if (functionScope.isAbsent(extra.default_))
+            return false;
+    return true;
+}
+
+
+// Whether `type` declares an identity `opAssign`.
+package bool hasIdentityOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    return !identityOpAssign(elaboration, type).isNone;
+}
+
+
+// Whether `type` has a `@disable` identity `opAssign`, directly or through a
+// field (`buildOpAssign` in `clone.d` of dmd).
+package bool hasDisabledOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.searching: any;
+
+    const plain = type.unqualified;
+    const kind = elaboration.kindOf(plain);
+    if (!kind.isAggregate)
+        return false;
+    const own = identityOpAssign(elaboration, plain);
+    if (!own.isNone) {
+        const instance = elaboration.functionAt(own).instance;
+        return elaboration.templateOf(instance).attributes.isDisabled;
+    }
+    if (kind == TypeTable.Kind.union_)
+        return false;
+    return demandFields(elaboration, plain).declared.any!((in FieldIndex i) {
+        const inner = elementOf(elaboration, elaboration.field(i).type);
+        return elaboration.kindOf(inner) == TypeTable.Kind.struct_
+            && hasDisabledOpAssign(elaboration, inner);
+    });
+}
+
+
+// Whether D generates `opAssign` for `type` because of a field that has an
+// identity `opAssign` (not a union, and not when `type` defines its own).
+package bool hasFieldOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import std.algorithm.searching: any;
+
+    const plain = type.unqualified;
+    if (elaboration.kindOf(plain) != TypeTable.Kind.struct_
+            || hasIdentityOpAssign(elaboration, plain))
+        return false;
+    return demandFields(elaboration, plain).declared.any!((in FieldIndex i) {
+        const inner = elementOf(elaboration, elaboration.field(i).type);
+        return elaboration.kindOf(inner) == TypeTable.Kind.struct_
+            && (hasIdentityOpAssign(elaboration, inner)
+                || hasFieldOpAssign(elaboration, inner));
+    });
+}
+
+
 // Stops when `name` is one that D can give a member of the aggregate `type`
 // that the source does not declare, such as `opAssign`. The expression at
 // `node` uses it.
@@ -765,7 +975,9 @@ package void checkGenerated(Lookup)(
 ) {
     const canBeGenerated =
         Identifiers.isOperator(name) || elaboration.isReserved(name);
-    if (canBeGenerated && !isPlain(elaboration, type))
+    if (canBeGenerated
+            && (!isPlain(elaboration, type)
+                || hasFieldOpAssign(elaboration, type)))
         scope_.notImplemented(node, "a member that D makes for a struct");
 }
 
@@ -779,7 +991,7 @@ package void holdNames(Lookup, NameMeaning)(
     in Type type,
     scope NameMeaning nameMeaning,
 ) {
-    if (!isPlain(elaboration, type))
+    if (!isPlain(elaboration, type) || hasFieldOpAssign(elaboration, type))
         scope_.notImplemented(node, "the members that D makes for a struct");
     if (elaboration.aggregateOf(type).members.isNone) {
         foreach (index; elaboration.aggregateOf(type).declared)

@@ -863,6 +863,7 @@ private void setSlot(
         return;
     const identifier = parser.identifierOf(name);
     if (parser.isInMembers && Identifiers.isOperator(identifier)
+            && identifier != Identifiers.WellKnown.opAssign_
             && identifier != Identifiers.WellKnown.opDollar_)
         parser.missing("an operator of a type");
     const slot = declaredSlot(parser, identifier, kindInFunction);

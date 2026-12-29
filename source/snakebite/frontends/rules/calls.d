@@ -121,6 +121,25 @@ package Value callValue(Reading)(
 private enum callOfTemplate = "a call of this template";
 
 
+// The value of a member call at `node` with one already-evaluated argument.
+package Value callMemberWithArgument(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning member,
+    in Value receiver,
+    in Value argument,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const firstCalled = elaboration.callArguments.length;
+    const truncated = elaboration.startCallArguments;
+    elaboration.addCallArgument(CallArgument(receiver, node));
+    elaboration.addCallArgument(CallArgument(argument, node));
+    const callee = Callee(member, HasReceiver.yes);
+    return callOf(reading, node, callee, elaboration.numHeld, firstCalled);
+}
+
+
 // The value of the member call that an operator at `node` makes. The code of
 // `receiver` starts at `start`. The operator supplies the template arguments
 // and the source nodes of the call arguments.

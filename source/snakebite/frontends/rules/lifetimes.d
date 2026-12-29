@@ -114,6 +114,17 @@ package bool hasLifetime(Reading)(ref Reading reading, in Type type) {
 }
 
 
+// Whether D generates an `opAssign` function for `type`: because of a
+// destructor, a postblit, or a struct field with an identity `opAssign`.
+package bool hasGeneratedAssign(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.aggregates: hasFieldOpAssign;
+
+    return hasLifetime(reading, type)
+        || (reading.elaboration.kindOf(type) == TypeTable.Kind.struct_
+            && hasFieldOpAssign(*reading.elaboration, type));
+}
+
+
 // Whether a copy of a value of `type` runs code.
 package bool isCopied(Reading)(ref Reading reading, in Type type) {
     return lifetimeOf(reading, type).isCopied;
@@ -298,10 +309,22 @@ package void replace(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates:
+        hasDisabledOpAssign, hasFieldOpAssign;
     import snakebite.frontends.rules.returns: isReturnedInMemory;
 
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(target.type) == TypeTable.Kind.struct_
+            && hasDisabledOpAssign(*elaboration, target.type)) {
+        reading.invalid;
+        return;
+    }
     const lifetime = lifetimeOf(reading, target.type);
     if (lifetime.isPlain) {
+        if (elaboration.kindOf(target.type) == TypeTable.Kind.struct_
+                && hasFieldOpAssign(*elaboration, target.type))
+            return replaceFields(reading, target, value, node);
         // The function that makes the value can read the old one while it
         // writes the place of its result.
         const isInMemory =
@@ -310,7 +333,7 @@ package void replace(Reading)(
             ? reading.store(reading.settled(value), target.place)
             : reading.store(value, target.place);
     }
-    if (reading.elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
+    if (elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
         reading.notImplemented(
             node,
             "an assignment of an array whose elements have a destructor",
@@ -325,6 +348,75 @@ package void replace(Reading)(
     reading.copyValue(target.place, next, width);
     if (lifetime.isDestroyed)
         destroy(reading, StoredValue(target.type, old, node));
+}
+
+
+// Memberwise assignment for a struct with no destructor or postblit whose
+// field has an identity `opAssign` (`buildOpAssign` in `clone.d` of dmd).
+private void replaceFields(Reading)(
+    ref Reading reading,
+    in Value target,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates:
+        hasFieldOpAssign, hasIdentityOpAssign, memberOf;
+    import snakebite.frontends.rules.calls: callMemberWithArgument;
+    import snakebite.frontends.rules.meanings: Meaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    // Copy the source first so self-assignment matches a by-value parameter.
+    const rhsPlace = reading.temporary(target.type);
+    reading.store(reading.settled(value), rhsPlace);
+    const targetStored = StoredValue(target.type, target.place, node);
+    const rhsStored = StoredValue(target.type, rhsPlace, node);
+    foreach (index; elaboration.aggregateOf(target.type).indices) {
+        const field = elaboration.field(index);
+        const dest = targetStored.ofField(field);
+        const source = rhsStored.ofField(field);
+        const kind = elaboration.kindOf(field.type);
+        if (kind.isAggregate && hasIdentityOpAssign(*elaboration, field.type)) {
+            const own = elaboration.scopeOfMembers(field.type);
+            const member = memberOf(
+                *elaboration,
+                field.type,
+                Identifiers.WellKnown.opAssign_,
+                own,
+                node,
+            );
+            if (member == Meaning.unset) {
+                reading.invalid;
+                return;
+            }
+            const result = callMemberWithArgument(
+                reading,
+                node,
+                member,
+                Value.ofStorage(dest.place, field.type),
+                Value.ofStorage(source.place, field.type),
+            );
+            reading.drop(kept(reading, result, node));
+            if (reading.isInvalid)
+                return;
+        } else if (kind == TypeTable.Kind.struct_
+                && hasFieldOpAssign(*elaboration, field.type)) {
+            replaceFields(
+                reading,
+                Value.ofStorage(dest.place, field.type),
+                Value.ofStorage(source.place, field.type),
+                node,
+            );
+            if (reading.isInvalid)
+                return;
+        } else {
+            reading.copyValue(
+                dest.place,
+                source.place,
+                reading.factsOf(field.type).size,
+            );
+        }
+    }
 }
 
 

@@ -14091,6 +14091,570 @@ def test_aggregate_template_mixin_declarations(
     assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize("runner", ["native", "dmd", "fused", "fused-no-jit"])
+def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Destroyed {
+            int tag;
+            static int dtors;
+            ~this() { ++dtors; }
+        }
+
+        struct Tag {
+            int n;
+        }
+
+        struct Box {
+            int value;
+            int calls;
+
+            ref Box opAssign(Box rhs) {
+                value = rhs.value + 1;
+                ++calls;
+                return this;
+            }
+
+            int opAssign(int rhs) {
+                value = rhs * 2;
+                ++calls;
+                return value + 100;
+            }
+
+            void opAssign(string text) {
+                value = cast(int) text.length;
+                ++calls;
+            }
+
+            Destroyed opAssign(double rhs) {
+                value = cast(int) rhs;
+                ++calls;
+                return Destroyed(value);
+            }
+        }
+
+        struct TemplateBox {
+            int value;
+
+            int opAssign(int rhs) {
+                value = rhs;
+                return value;
+            }
+
+            ref TemplateBox opAssign(T)(T rhs) if (is(T == Tag)) {
+                value = rhs.n + 3;
+                return this;
+            }
+        }
+
+        struct ConstField {
+            const int id;
+            int value;
+
+            void opAssign(int rhs) {
+                value = rhs + id;
+            }
+
+            void opAssign(ConstField rhs) {
+                value = rhs.value + id;
+            }
+        }
+
+        struct ConstTarget {
+            static int sink;
+
+            int opAssign(int rhs) const {
+                sink = rhs;
+                return rhs + 1;
+            }
+        }
+
+        struct NonIdentity {
+            int value;
+
+            void opAssign(int rhs) {
+                value = rhs + 5;
+            }
+        }
+
+        struct LifetimeNonIdentity {
+            int value;
+            static int postblits;
+            static int dtors;
+
+            this(this) @safe { ++postblits; }
+            ~this() @safe { ++dtors; }
+
+            void opAssign(int rhs) {
+                value = rhs + 7;
+            }
+        }
+
+        struct RefOnly {
+            int value;
+
+            void opAssign(ref RefOnly rhs) {
+                value = rhs.value + 2;
+            }
+        }
+
+        struct DisabledAssign {
+            int value;
+            @disable void opAssign(DisabledAssign);
+        }
+
+        struct OuterDisabled {
+            DisabledAssign inner;
+        }
+
+        struct OuterDisabledArr {
+            DisabledAssign[2] arr;
+        }
+
+        struct OuterDisabledWithDtor {
+            DisabledAssign inner;
+            ~this() {}
+        }
+
+        struct HandleLike {
+            int id;
+            static int postblits;
+            static int dtors;
+            static int assigns;
+
+            this(this) @safe { ++postblits; }
+            ~this() @safe { ++dtors; }
+
+            ref HandleLike opAssign(HandleLike rhs) @safe return {
+                ++assigns;
+                const old = id;
+                id = rhs.id;
+                rhs.id = old;
+                return this;
+            }
+        }
+
+        struct InnerAssign {
+            int value;
+
+            void opAssign(InnerAssign rhs) {
+                value = rhs.value + 100;
+            }
+        }
+
+        struct OuterAssign {
+            InnerAssign inner;
+            int extra;
+        }
+
+        struct HolderCtor {
+            Box box;
+            int seen;
+
+            this(Box initial, Box next) {
+                this.box = initial;
+                seen = this.box.calls;
+                this.box = next;
+            }
+        }
+
+        union TaggedUnion {
+            int i;
+            long l;
+
+            void opAssign(int rhs) {
+                i = rhs + 11;
+            }
+        }
+
+        struct AliasedAssign {
+            int value;
+
+            void assignImpl(int rhs) {
+                value = rhs + 20;
+            }
+            alias opAssign = assignImpl;
+        }
+
+        struct CondResult {
+            int value;
+            bool opAssign(int rhs) {
+                value = rhs;
+                return rhs != 0;
+            }
+        }
+
+        struct EnumBase {
+            int value;
+            void opAssign(int rhs) { value = rhs; }
+        }
+        enum EnumOfStruct : EnumBase { a = EnumBase.init }
+
+        struct TwoParamAssign {
+            int value;
+            void opAssign(TwoParamAssign rhs, int extra) {
+                value = rhs.value + extra;
+            }
+        }
+
+        struct DefaultSecondAssign {
+            int value;
+            void opAssign(DefaultSecondAssign rhs, int extra = 5) {
+                value = rhs.value + extra;
+            }
+        }
+
+        struct PtrImmAssign {
+            int* p;
+            int value;
+            void opAssign(immutable PtrImmAssign rhs) {
+                value = rhs.value + 99;
+            }
+        }
+
+        struct PtrRefImmAssign {
+            int* p;
+            int value;
+            void opAssign(ref immutable PtrRefImmAssign rhs) {
+                value = rhs.value + 99;
+            }
+        }
+
+        struct ImmMethodAssign {
+            int value;
+            void opAssign(ImmMethodAssign rhs) immutable {}
+        }
+
+        struct AutoReturnAssign {
+            int value;
+            auto opAssign(AutoReturnAssign rhs) {
+                value = rhs.value + 30;
+                return this;
+            }
+            auto opAssign(int rhs) {
+                value = rhs + 40;
+                return value;
+            }
+        }
+
+        class DisabledClassAssign {
+            int value;
+            this(int v) { value = v; }
+            @disable void opAssign(DisabledClassAssign rhs) {}
+        }
+
+        class TwoParamClassAssign {
+            int value;
+            this(int v) { value = v; }
+            void opAssign(TwoParamClassAssign rhs, int extra) {
+                value = rhs.value + extra;
+            }
+        }
+
+        class Base {
+            int value;
+
+            this(int v) { value = v; }
+
+            int opAssign(int rhs) {
+                value = rhs;
+                return value;
+            }
+
+            int opAssign(T)(T rhs) if (is(T == double)) {
+                value = cast(int) rhs + 1;
+                return value;
+            }
+        }
+
+        class Derived : Base {
+            this(int v) { super(v); }
+
+            override int opAssign(int rhs) {
+                value = rhs * 2;
+                return value;
+            }
+
+            int opAssign(Base rhs) {
+                value = rhs.value + 100;
+                return value;
+            }
+        }
+
+        Box makeBox(int v) { return Box(v, 0); }
+
+        Base makeDerived(int v) { return new Derived(v); }
+
+        ref Box receiver(ref Box target, ref int order) {
+            order = order * 10 + 1;
+            return target;
+        }
+
+        int argument(ref int order) {
+            order = order * 10 + 2;
+            return 9;
+        }
+
+        int ctfeOpAssign() {
+            Box a;
+            Box b = Box(4, 0);
+            a = b;
+            const r = (a = 6);
+            a = "hi";
+            OuterAssign o1;
+            OuterAssign o2 = OuterAssign(InnerAssign(7), 3);
+            o1 = o2;
+            return a.value + r + o1.inner.value + o1.extra;
+        }
+        enum ctfeValue = ctfeOpAssign();
+        static assert(ctfeValue == 2 + 112 + 107 + 3);
+
+        void main() {
+            // Value, ref, void, template, and destructor-bearing returns.
+            Box a, b, c;
+            c.value = 10;
+            a = b = c;
+            assert(b.value == 11 && b.calls == 1);
+            assert(a.value == 12 && a.calls == 1);
+            assert((a = 7) == 114 && a.value == 14 && a.calls == 2);
+            a = "abcd";
+            assert(a.value == 4 && a.calls == 3);
+            assert(a.opAssign(3) == 106 && a.value == 6 && a.calls == 4);
+            TemplateBox tb;
+            tb = 2;
+            assert(tb.value == 2);
+            tb = Tag(5);
+            assert(tb.value == 8);
+            const dtorsBefore = Destroyed.dtors;
+            a = 2.0;
+            assert(a.value == 2 && Destroyed.dtors == dtorsBefore + 1);
+
+            // Evaluation order: receiver once, before RHS.
+            int order;
+            const ordered = (receiver(a, order) = argument(order));
+            assert(order == 12 && ordered == 118 && a.value == 18);
+
+            // Rvalue receivers.
+            assert((makeBox(1) = 4) == 108);
+            assert((Box(1, 0) = 5) == 110);
+            assert((Box.init = 6) == 112);
+            assert((makeBox(1) = Box(8, 0)).value == 9);
+
+            // Const field with user opAssign and const opAssign on const value.
+            ConstField cf = ConstField(3, 0);
+            cf = 10;
+            assert(cf.value == 13);
+            ConstField cf2 = ConstField(5, 20);
+            cf = cf2;
+            assert(cf.value == 23);
+
+            const ConstTarget ct;
+            assert((ct = 44) == 45 && ConstTarget.sink == 44);
+
+            // Non-identity opAssign preserves built-in identity assignment.
+            NonIdentity n1, n2;
+            n1 = 10;
+            assert(n1.value == 15);
+            n2 = n1;
+            assert(n2.value == 15);
+
+            {
+                LifetimeNonIdentity l1 = LifetimeNonIdentity(1);
+                LifetimeNonIdentity l2 = LifetimeNonIdentity(2);
+                l1 = 10;
+                assert(l1.value == 17);
+                l2 = l1;
+                assert(l2.value == 17);
+            }
+            assert(LifetimeNonIdentity.postblits >= 1);
+            assert(LifetimeNonIdentity.dtors >= 2);
+
+            // opAssign(ref S) refuses rvalue instead of falling back to blit.
+            RefOnly r1, r2;
+            r2.value = 9;
+            r1 = r2;
+            assert(r1.value == 11);
+            static assert(!__traits(compiles, { RefOnly r; r = RefOnly(1); }));
+
+            // @disable opAssign directly and inside outer structs.
+            static assert(!__traits(compiles, {
+                DisabledAssign x, y;
+                x = y;
+            }));
+            static assert(!__traits(compiles, {
+                OuterDisabled x, y;
+                x = y;
+            }));
+            static assert(!__traits(compiles, {
+                OuterDisabledArr x, y;
+                x = y;
+            }));
+            static assert(!__traits(compiles, {
+                OuterDisabledWithDtor x, y;
+                x = y;
+            }));
+
+            // Struct with ~this(), this(this), and user opAssign (like File).
+            {
+                HandleLike h1 = HandleLike(10);
+                HandleLike h2 = HandleLike(20);
+                h1 = h2;
+                assert(h1.id == 20 && h2.id == 20);
+                assert(HandleLike.assigns == 1);
+                assert(HandleLike.postblits == 1);
+                assert(HandleLike.dtors == 1);
+                h1 = HandleLike(30);
+                assert(h1.id == 30);
+                assert(HandleLike.assigns == 2);
+                assert(HandleLike.postblits == 1);
+                assert(HandleLike.dtors == 2);
+            }
+            assert(HandleLike.dtors == 4);
+
+            // Outer struct with field defining identity opAssign.
+            OuterAssign o1, o2;
+            o2.inner.value = 4;
+            o2.extra = 8;
+            o1 = o2;
+            assert(o1.inner.value == 104 && o1.extra == 8);
+            static assert(__traits(isPOD, InnerAssign));
+            static assert(__traits(isPOD, OuterAssign));
+
+            // Constructor first assignment constructs; second calls opAssign.
+            HolderCtor holder = HolderCtor(Box(5, 0), Box(9, 0));
+            assert(holder.seen == 0);
+            assert(holder.box.value == 10 && holder.box.calls == 1);
+
+            // Union, aliased, and auto-return opAssign.
+            TaggedUnion u;
+            u = 4;
+            assert(u.i == 15);
+            AliasedAssign aa;
+            aa = 7;
+            assert(aa.value == 27);
+            AutoReturnAssign ar1, ar2;
+            ar2.value = 2;
+            assert((ar1 = ar2).value == 32);
+            assert((ar1 = 5) == 45 && ar1.value == 45);
+
+            // Non-identity single overloads preserve built-in assignment;
+            // defaulted second parameter is identity opAssign.
+            TwoParamAssign tp1, tp2;
+            tp2.value = 13;
+            tp1 = tp2;
+            assert(tp1.value == 13);
+            DefaultSecondAssign ds1, ds2;
+            ds2.value = 13;
+            ds1 = ds2;
+            assert(ds1.value == 18);
+            // Unique rvalue matches by-value immutable opAssign (making it an
+            // identity opAssign), while ref immutable does not.
+            static assert(!__traits(compiles, {
+                PtrImmAssign a, b;
+                a = b;
+            }));
+            PtrRefImmAssign pri1, pri2;
+            pri2.value = 21;
+            pri1 = pri2;
+            assert(pri1.value == 21);
+            ImmMethodAssign im1, im2;
+            im2.value = 22;
+            im1 = im2;
+            assert(im1.value == 22);
+
+            // Assignment in condition is still rejected; enum does not unwrap.
+            CondResult cr;
+            static assert(!__traits(compiles, { if (cr = 3) {} }));
+            if ((cr = 3) != false)
+                assert(cr.value == 3);
+            else
+                assert(false);
+            static assert(!__traits(compiles, { EnumOfStruct e; e = 4; }));
+            static assert(__traits(compiles, {
+                EnumOfStruct e;
+                e = EnumOfStruct.a;
+            }));
+            EnumBase eb = EnumBase(9);
+            EnumOfStruct eos = EnumOfStruct.a;
+            eb = eos;
+            assert(eb.value == 0);
+
+            // Class opAssign: virtual dispatch, template, rvalue, and rebind.
+            Base b1 = new Derived(1);
+            Base b2 = new Base(2);
+            assert((b1 = 21) == 42 && b1.value == 42);
+            double bigDouble = 10.0;
+            assert((b1 = bigDouble) == 11 && b1.value == 11);
+            assert((makeDerived(1) = 7) == 14);
+            Derived d1 = new Derived(3);
+            Derived d2 = new Derived(4);
+            assert((d1 = b2) == 102 && d1.value == 102);
+            d1 = d2;
+            assert(d1 is d2 && d1.value == 4);
+            b1 = b2;
+            assert(b1 is b2 && b1.value == 2);
+            b1 = null;
+            assert(b1 is null);
+            DisabledClassAssign dc1 = new DisabledClassAssign(1);
+            DisabledClassAssign dc2 = new DisabledClassAssign(2);
+            dc1 = dc2;
+            assert(dc1 is dc2 && dc1.value == 2);
+            TwoParamClassAssign tpc1 = new TwoParamClassAssign(1);
+            TwoParamClassAssign tpc2 = new TwoParamClassAssign(2);
+            tpc1 = tpc2;
+            assert(tpc1 is tpc2 && tpc1.value == 2);
+            static assert(!__traits(compiles, {
+                static class Bad { void opAssign(Bad rhs) {} }
+            }));
+        }
+        """,
+    )
+
+    if runner == "fused":
+        result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    elif runner == "fused-no-jit":
+        result = run_sb("--frontend=fused", "--no-jit", "app", cwd=tmp_path)
+    elif runner == "dmd":
+        result = run_sb("--frontend=dmd", "app", cwd=tmp_path)
+    else:
+        result = run_app(tmp_path, runner)
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["dmd", "fused", "fused-no-jit"])
+def test_std_stdio_file_declaration_and_layout(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import std.stdio : File;
+
+        enum s = File.sizeof;
+        static assert(s > 0);
+
+        void main() {
+            File f;
+            assert(File.sizeof == s);
+        }
+        """,
+    )
+
+    if runner == "fused":
+        result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    elif runner == "fused-no-jit":
+        result = run_sb("--frontend=fused", "--no-jit", "app", cwd=tmp_path)
+    else:
+        result = run_sb("--frontend=dmd", "app", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
 # The tests can run in parallel (see build/pytest-workers.sh) because the
 # state that they share, the `.snakebite` directory and the dub package store,
 # is keyed by project path and published with an atomic rename.

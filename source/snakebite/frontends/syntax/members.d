@@ -416,7 +416,8 @@ private void functionOrFields(
     // can be kept with the other members and called by name.
     const isForEach = identifier == Identifiers.WellKnown.opApply_
         || identifier == Identifiers.WellKnown.opApplyReverse_;
-    const hasRule = identifier == Identifiers.WellKnown.opOpAssign_
+    const hasRule = identifier == Identifiers.WellKnown.opAssign_
+        || identifier == Identifiers.WellKnown.opOpAssign_
         || identifier == Identifiers.WellKnown.opIndex_
         || identifier == Identifiers.WellKnown.opSlice_
         || identifier == Identifiers.WellKnown.opDollar_;

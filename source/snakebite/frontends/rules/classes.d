@@ -762,13 +762,23 @@ private void checkFinalInBase(Lookup)(
 
 
 // Whether the class `type`, whose members are known, is valid as a class: its
-// functions replace what they can, and it can have a constructor.
+// functions replace what they can, it has no non-disabled identity `opAssign`,
+// and it can have a constructor.
 package bool isValidClass(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    return readMethods(elaboration, type) == Aggregate.State.known
-        && canBeMade(elaboration, type);
+    import snakebite.frontends.rules.aggregates: identityOpAssign;
+
+    if (readMethods(elaboration, type) != Aggregate.State.known)
+        return false;
+    const identity = identityOpAssign(elaboration, type);
+    if (!identity.isNone) {
+        const instance = elaboration.functionAt(identity).instance;
+        if (!elaboration.templateOf(instance).attributes.isDisabled)
+            return false;
+    }
+    return canBeMade(elaboration, type);
 }
 
 
