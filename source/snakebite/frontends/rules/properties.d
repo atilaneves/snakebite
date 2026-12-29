@@ -43,7 +43,7 @@ package Meaning memberNamed(Lookup)(
             if (name == WellKnown.sizeof_ || name == WellKnown.alignof_)
                 return Meaning.invalid;
             scope_.notImplemented(node, "this property of a sequence");
-        case value: {
+        case value, constantWithFoldablePlace: {
             if (!isOfType(name))
                 scope_.notImplemented(
                     node,

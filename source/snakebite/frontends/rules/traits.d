@@ -813,7 +813,7 @@ private Nullable!Type typeOfArgument(Lookup)(
     final switch (meaning.kind) with (Meaning.Kind) {
         case type:
             return meaning.type.nullable;
-        case value:
+        case value, constantWithFoldablePlace:
             return elaboration.valueOf(meaning).type.nullable;
         case local:
             return elaboration.locals[meaning.local].type.nullable;

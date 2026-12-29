@@ -62,7 +62,10 @@ package struct Called {
     private static Flags flagsOf(in Meaning meaning, in bool keepsPlace)
         @safe @nogc nothrow pure
     {
-        const state = meaning.isRuntime ? meaning.addressable : Addressable.no;
+        const ordinary = meaning.isRuntime ? meaning.addressable : Addressable.no;
+        const state = meaning.kind == Meaning.Kind.constantWithFoldablePlace
+            ? Addressable.untilFolded
+            : ordinary;
         const address = state.forCall(keepsPlace).hasKnownAddress
             ? Flags.addressable
             : Flags.none;
@@ -115,7 +118,7 @@ package struct Arguments {
         const constant = elaboration.valueOf(held);
         return Called(
             constant.type,
-            Called.Flags.none,
+            Called.flagsOf(held, keeps),
             Nullable!TypedValue(constant),
         );
     }

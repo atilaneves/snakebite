@@ -41,11 +41,16 @@ package Arm armOf(Lookup)(
 }
 
 
-// The common type of two arms and whether D gets it by joining pointer
-// qualifiers without casting the arms.
+// The common type and the pointer joins that need no cast of the arms.
 package struct CommonType {
+    package enum PointerJoin {
+        ordinary,
+        qualifiers,
+        voidReferent,
+    }
+
     package Type type;
-    package bool joinsPointerQualifiers;
+    package PointerJoin pointerJoin;
 }
 
 
@@ -63,7 +68,7 @@ package Nullable!Type commonTypeOf(Lookup)(
 }
 
 
-// The common type and the result of the pointer qualifier merge.
+// The common type and whether the arms stay as they are in a pointer join.
 package Nullable!CommonType commonTypeWithArms(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
@@ -179,7 +184,7 @@ private Nullable!CommonType merged(Lookup)(
         if (arePointers) {
             const common = ofPointers(elaboration, own, left, right);
             if (!common.isNull)
-                return common.withArms;
+                return common;
             const isLast = elaboration.nextOf(left).qualifiers
                 == elaboration.nextOf(right).qualifiers;
             if (isLast)
@@ -215,9 +220,7 @@ private Nullable!CommonType merged(Lookup)(
         // DMD's pointer qualifier retry changes the types used in the
         // search. Equal types end the search without a cast of either arm.
         if (arePointers && own == second._type)
-            return Nullable!CommonType(
-                CommonType(own, /*joinsPointerQualifiers*/ true),
-            );
+            return withoutPointerCasts(own, CommonType.PointerJoin.qualifiers);
     }
 }
 
@@ -297,7 +300,7 @@ private Nullable!Type ofNull(ref TypeTable types, in Type left, in Type right)
 
 // The common type of two pointers. It is null when there is none, or when the
 // rules for the qualifiers of what they point to can give one.
-private Nullable!Type ofPointers(Lookup)(
+private Nullable!CommonType ofPointers(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type own,
     in Type left,
@@ -306,21 +309,30 @@ private Nullable!Type ofPointers(Lookup)(
     const next = elaboration.nextOf(left);
     const other = elaboration.nextOf(right);
     if (next == other)
-        return own.found;
+        return own.found.withArms;
+    // DMD takes the type of the void pointer before it tries a conversion.
     if (next.isAny(BasicType.void_))
-        return left.found;
+        return withoutPointerCasts(left, CommonType.PointerJoin.voidReferent);
     if (other.isAny(BasicType.void_))
-        return right.found;
+        return withoutPointerCasts(right, CommonType.PointerJoin.voidReferent);
     const converted = ofConversion(elaboration, left, right);
     if (!converted.isNull || next.qualifiers != other.qualifiers)
-        return converted;
+        return converted.withArms;
     return ofConversion(
         elaboration,
         elaboration
             .pointerTo(elaboration.qualified(next, Qualifiers.const_)),
         elaboration
             .pointerTo(elaboration.qualified(other, Qualifiers.const_)),
-    );
+    ).withArms;
+}
+
+
+private Nullable!CommonType withoutPointerCasts(
+    in Type type,
+    in CommonType.PointerJoin join,
+) @safe @nogc nothrow pure {
+    return Nullable!CommonType(CommonType(type, join));
 }
 
 

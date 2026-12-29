@@ -12416,6 +12416,41 @@ void main() {{
 
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_conditional_void_pointer_selects_an_arm_address(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void check(bool flag, int* a, void* b) {
+            static assert(is(typeof(flag ? a : b) == void*));
+            static assert(is(typeof(&(flag ? a : b)) == void**));
+            static assert(is(typeof(&(flag ? b : a)) == void**));
+            static assert(is(typeof(&(true ? a : b)) == void**));
+            static assert(is(typeof(&(false ? a : b)) == void**));
+            auto first = cast(void*) &a;
+            auto second = cast(void*) &b;
+            assert(cast(void*) &(flag ? a : b) is (flag ? first : second));
+            assert(cast(void*) &(flag ? b : a) is (flag ? second : first));
+            assert(cast(void*) &(true ? a : b) is first);
+            assert(cast(void*) &(false ? a : b) is second);
+        }
+        void main() {
+            int a = 1, b = 2;
+            check(true, &a, &b);
+            check(false, &a, &b);
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 def test_conditional_qualifier_conversion_checks_a_stopped_arm(
     tmp_path: Path, runner: str,
 ) -> None:
@@ -12510,6 +12545,37 @@ def test_nested_folded_conditional_binds_a_deduced_ref_parameter(
             assert(take(flag ? (true ? c : a) : b) == (flag ? 1 : 3));
             static assert(!__traits(compiles, take(a - b)));
             assert(a == 2);
+            assert(b == (flag ? 3 : 7));
+        }
+        void main() { check(false); check(true); }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_folded_conditional_refuses_a_constant_converted_for_auto_ref(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void take(T)(auto ref T value) { value = 7; }
+        void check(bool flag) {
+            int a = 2, b = 3;
+            const int c = 1;
+            static assert(!__traits(compiles, take(true ? c : a)));
+            static assert(!__traits(compiles, take!int(true ? c : a)));
+            take(a + b);
+            assert(a == 2 && b == 3);
+            take(true ? a : c);
+            assert(a == 7);
+            take(flag ? (true ? c : a) : b);
             assert(b == (flag ? 3 : 7));
         }
         void main() { check(false); check(true); }

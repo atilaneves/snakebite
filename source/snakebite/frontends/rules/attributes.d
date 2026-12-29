@@ -863,7 +863,8 @@ private Nullable!AttributeOwner ownerOf(Lookup)(
                 scope_.notImplemented(node, "the attributes of no declaration");
             return ownerOf(elaboration, scope_, node, items[0]);
         }
-        case value, runtime, runtimeWithFoldablePlace, runtimeSlice,
+        case value, constantWithFoldablePlace, runtime, runtimeWithFoldablePlace,
+                runtimeSlice,
                 runtimeOfEnum:
             scope_.notImplemented(node, ofValue);
         case module_:

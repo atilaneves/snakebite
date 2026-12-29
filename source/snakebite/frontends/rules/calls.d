@@ -940,11 +940,7 @@ private Value writtenOperand(Reading)(
     const parameter = parameterForLiteral(reading, callee, number, argument);
     if (!parameter.isNull)
         return literalAsOneOf(reading, argument, [parameter.get]);
-    // `auto`: folding the entire argument to a constant leaves only a value.
-    auto value = foldedOperand(reading, argument, AllowsNoreturn.yes);
-    if (value.isConstant && value.losesPlaceWhenFolded)
-        value.dropAddress;
-    return value;
+    return foldedOperand(reading, argument, AllowsNoreturn.yes);
 }
 
 
@@ -1813,8 +1809,10 @@ private void foldArgumentPlaces(Lookup)(
     foreach (i, ref argument; elaboration.callArguments.items[firstCalled .. $]) {
         if (function_.hasThis && i == 0)
             continue;
+        // A direct folded cast can guide deduction before it loses its place
+        // in the call. A reference parameter can keep a runtime choice.
         const keepsPlace = infers && i < parameters.length
-            && parameters[i].isRef;
+            && parameters[i].isRef && !argument.value.isConstant;
         argument.value.addressable =
             argument.value.addressable.forCall(keepsPlace);
     }

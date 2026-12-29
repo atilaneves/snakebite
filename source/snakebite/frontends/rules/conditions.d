@@ -1000,15 +1000,22 @@ private Nullable!ArmStorage storageOfArms(Reading)(
     }
     const firstType = withNoQualifiers(*reading.elaboration, first.type);
     const secondType = withNoQualifiers(*reading.elaboration, second.type);
-    if (firstType != secondType)
+    const sameShape = firstType == secondType;
+    if (!sameShape && (!takesAddress
+            || reading.elaboration.kindOf(firstType) != TypeTable.Kind.pointer
+            || reading.elaboration.kindOf(secondType) != TypeTable.Kind.pointer))
         return Nullable!ArmStorage.init;
     const common = commonOfConditionalArms(reading, first, second, node);
     if (common.isNull)
         return Nullable!ArmStorage.init;
     const type = common.get.type;
-    if (firstType != withNoQualifiers(*reading.elaboration, type))
+    const join = common.get.pointerJoin;
+    if (takesAddress && join == CommonType.PointerJoin.voidReferent)
+        return Nullable!ArmStorage(ArmStorage(type, addressable));
+    if (!sameShape
+            || firstType != withNoQualifiers(*reading.elaboration, type))
         return Nullable!ArmStorage.init;
-    const keeps = common.get.joinsPointerQualifiers
+    const keeps = join == CommonType.PointerJoin.qualifiers
         || (keepsArmPlace(reading, first.type, type)
             && keepsArmPlace(reading, second.type, type));
     const result = keeps ? addressable : Addressable.no;

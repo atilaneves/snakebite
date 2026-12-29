@@ -53,6 +53,8 @@ package(snakebite.frontends) struct Meaning {
         none,
         type,
         value,
+        // A known argument whose source place can still guide deduction.
+        constantWithFoldablePlace,
         // Templates and functions that one name declares.
         symbol,
         sequence,
@@ -90,6 +92,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     private enum uint numIndexBits = 28;
+    static assert(Kind.max <= uint.max >> numIndexBits);
     // The kind, and then the `Absence`, the number of the type, or the place
     // of the item in `Meanings`.
     private uint _bits;
@@ -132,7 +135,7 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package bool isValue() const @safe @nogc nothrow pure {
-        return kind == Kind.value;
+        return kind == Kind.value || kind == Kind.constantWithFoldablePlace;
     }
 
     package bool isSymbol() const @safe @nogc nothrow pure {
@@ -424,6 +427,12 @@ package struct Meanings {
 
     package Meaning ofValue(in TypedValue value) {
         return Meaning(Meaning.Kind.value, _values.intern(value));
+    }
+
+    package Meaning ofConstantWithFoldablePlace(in TypedValue value) {
+        return Meaning(
+            Meaning.Kind.constantWithFoldablePlace, _values.intern(value),
+        );
     }
 
     pragma(inline, true)

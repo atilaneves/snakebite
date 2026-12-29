@@ -228,7 +228,7 @@ private Nullable!Type typeOfPart(Lookup)(
     final switch (part.kind) with (Meaning.Kind) {
         case type:
             return typeof(return)(part.type);
-        case value:
+        case value, constantWithFoldablePlace:
             return typeof(return)(elaboration.valueOf(part).type);
         case local:
             return typeof(return)(elaboration.locals[part.local].type);

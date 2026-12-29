@@ -161,13 +161,14 @@ package Meaning calledMeaning(Lookup)(
         const value = &argument.value;
         // The number of a constant decides which function takes it, but the
         // types count too for a cast of one.
+        const keepsAddress = hasRef && value.hasAddress
+            && !value.losesPlaceWhenFolded;
         const isNumber = hasOthers && value.isConstant && !value.isChoice
             && value.conversions == Conversions.init
-            && !(value.hasAddress && hasRef)
-            && isInteger(elaboration, value.type);
+            && !keepsAddress && isInteger(elaboration, value.type);
         const isEnum =
             elaboration.kindOf(value.type) == TypeTable.Kind.enum_;
-        if (value.isConstant && value.hasAddress && hasRef && isEnum)
+        if (value.isConstant && keepsAddress && isEnum)
             scope_.notImplemented(
                 argument.node,
                 "the choice of a function for a variable with a constant",
@@ -189,11 +190,13 @@ package Meaning calledMeaning(Lookup)(
         const enum_ = value.conversions.enum_;
         const isOfEnum =
             !enum_.isNone && !enum_.isFolded && value.type.isBasic;
-        if (isNumber)
-            elaboration.hold(
-                elaboration.ofValue(TypedValue(value.type, value.constant)),
-            );
-        else if (isOfEnum && value.isInteger)
+        if (isNumber) {
+            const number = TypedValue(value.type, value.constant);
+            const meaning = value.losesPlaceWhenFolded
+                ? elaboration.ofConstantWithFoldablePlace(number)
+                : elaboration.ofValue(number);
+            elaboration.hold(meaning);
+        } else if (isOfEnum && value.isInteger && !value.losesPlaceWhenFolded)
             elaboration.hold(
                 elaboration.ofRuntime(value.type, enum_),
             );

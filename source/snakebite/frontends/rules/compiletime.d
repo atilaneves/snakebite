@@ -693,7 +693,7 @@ private Meaning typeOf(Lookup)(
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type, module_:
             return Meaning.invalid;
-        case value:
+        case value, constantWithFoldablePlace:
             return Meaning(elaboration.valueOf(meaning).type);
         case symbol:
             if (isPlainFunction(elaboration, meaning))
