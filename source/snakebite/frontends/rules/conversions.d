@@ -19,7 +19,7 @@ package Targets.Answer implicitConversion(in ref Value value, in BasicType type)
     @safe @nogc nothrow pure
 {
     // Most values have the type already.
-    return value.basic == type && value.isUsable
+    return value.basic == type && value.isTypedOperand
         ? Targets.Answer.permitted
         : conversionsOf(value).asWritten.answerFor(type);
 }
@@ -27,7 +27,7 @@ package Targets.Answer implicitConversion(in ref Value value, in BasicType type)
 
 // All that D converts `value` to with no cast.
 package Conversions conversionsOf(in ref Value value) @safe @nogc nothrow pure {
-    if (!value.isUsable)
+    if (!value.isTypedOperand)
         return Conversions.init;
     // Not `auto`, which is `const` here: it gets the targets of the value
     // itself.

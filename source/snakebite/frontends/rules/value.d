@@ -586,11 +586,11 @@ package(snakebite.frontends) struct Value {
 
     // Whether the operators on integers take the value.
     package bool isInteger() const {
-        return isUsable && basic.isIntegerOrVoid;
+        return isTypedOperand && basic.isIntegerOrVoid;
     }
 
     package bool isFloating() const {
-        return isUsable && basic.isFloating;
+        return isTypedOperand && basic.isFloating;
     }
 
     // Whether the operators on numbers take the value.
@@ -750,9 +750,16 @@ package(snakebite.frontends) struct Value {
     package static Value unreachable(in Type type = Type(BasicType.noreturn_))
         @safe @nogc nothrow pure
     {
+        return unreachable(type, rangeOf(type));
+    }
+
+    package static Value unreachable(in Type type, in Range range)
+        @safe @nogc nothrow pure
+    {
         Value value;
         value._location = Location.unreachable;
         value.type = type;
+        value.range = range;
         return value;
     }
 

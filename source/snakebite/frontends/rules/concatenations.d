@@ -6,7 +6,8 @@ module snakebite.frontends.rules.concatenations;
 private:
 
 
-import snakebite.frontends.rules.expressions: implicitlyConverted, valueOperand;
+import snakebite.frontends.rules.expressions:
+    AllowsNoreturn, implicitlyConverted, valueOperand;
 import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.reading: FixedSlice;
 import snakebite.frontends.rules.typetable:
@@ -332,6 +333,8 @@ private Knowledge knowledgeOf(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
+    if (value.isUnreachable)
+        return Knowledge.none;
     if (reading.node(node).kind == Node.Kind.null_)
         return Knowledge.null_;
     // `auto`: the rules change it.
@@ -470,7 +473,9 @@ private bool isLiteral(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 private Value operandAt(Reading)(ref Reading reading, in NodeIndex node) {
-    return reading.readFolded(node, () => valueOperand(reading, node));
+    return reading.readFolded(
+        node, () => valueOperand(reading, node, AllowsNoreturn.yes),
+    );
 }
 
 
@@ -488,8 +493,6 @@ private void checkOperand(Reading)(
     }
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            if (type.isAny(BasicType.noreturn_))
-                stop;
             return;
         case dynamicArray, staticArray: {
             enum other = Qualifiers.shared_ | Qualifiers.inout_;

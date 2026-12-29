@@ -236,7 +236,11 @@ package Operands unified(Reading)(
     const areBool = operands.left.basic == BasicType.bool_
         && operands.right.basic == BasicType.bool_;
     if (!areBool || bools != BoolOperands.kept) {
-        const type = commonType(operands.left.basic, operands.right.basic);
+        const left = operands.left.basic;
+        const right = operands.right.basic;
+        const leftType = left == BasicType.noreturn_ ? right : left;
+        const rightType = right == BasicType.noreturn_ ? left : right;
+        const type = commonType(leftType, rightType);
         convert(reading, operands.left, type);
         convert(reading, operands.right, type);
     }
@@ -324,8 +328,9 @@ package Value resultOfAll(Reading)(
     if (operands.left.type != operands.right.type
             && !areComparable(reading, node, operands))
         return reading.invalid;
-    if (operands.isUnreachable)
-        return resultWithoutOperands(reading, node, operands);
+    if (operands.left.type.isAny(BasicType.noreturn_)
+            || operands.right.type.isAny(BasicType.noreturn_))
+        return resultWithNoreturn(reading, node, operands);
     if (!operands.areIntegers && !operands.areFloating)
         return resultOfOthers(reading, node, operands);
     return resultOfNumbers(reading, node, operands);
@@ -333,7 +338,7 @@ package Value resultOfAll(Reading)(
 
 
 // With a value of type `noreturn`, D uses the promoted type of a numeric peer.
-private Value resultWithoutOperands(Reading)(
+private Value resultWithNoreturn(Reading)(
     ref Reading reading,
     in NodeIndex node,
     in ref Operands operands,
@@ -343,18 +348,14 @@ private Value resultWithoutOperands(Reading)(
     const right = operands.right.type;
     const leftNeverReturns = left.isAny(BasicType.noreturn_);
     const rightNeverReturns = right.isAny(BasicType.noreturn_);
-    if (!leftNeverReturns && !rightNeverReturns) {
-        if (left.isNumber && right.isNumber)
-            return resultOfNumbers(reading, node, operands);
-        return resultOfOthers(reading, node, operands);
-    }
     if (leftNeverReturns && rightNeverReturns)
         return operator.isComparison
             ? Value.unreachable(Type(BasicType.bool_)) : reading.invalid;
     const peer = leftNeverReturns ? right : left;
     if (!peer.isNumber || operator.isShift)
         return reading.invalid;
-    const promotedOperand = Value.unreachable(Type(peer.basicOfValues.promoted));
+    const stopped = leftNeverReturns ? operands.left : operands.right;
+    const promotedOperand = castTo(reading, stopped, peer.basicOfValues.promoted);
     const typed = leftNeverReturns
         ? Operands(promotedOperand, operands.right)
         : Operands(operands.left, promotedOperand);
@@ -704,15 +705,14 @@ private Value arithmetic(Reading)(
     auto ref in Operands operands,
 ) {
     const type = operands.type;
-    if (operands.isUnreachable)
-        return Value.unreachable(Type(type));
     if (operands.areConstant)
         return foldedOperands(reading, operator, operands);
+    const range =
+        rangeOf(operator, operands.left.range, operands.right.range, type);
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(type), range);
     writeArithmetic(reading, operator, operands, unplaced);
-    return reading.lastResult(
-        type,
-        rangeOf(operator, operands.left.range, operands.right.range, type),
-    );
+    return reading.lastResult(type, range);
 }
 
 
@@ -730,7 +730,7 @@ private Value bitwise(Reading)(
     // `auto`: it gets the conversions.
     auto result = arithmetic(reading, operator, operands);
     // D converts the result to each type that it converts both operands to.
-    if (result.isConstant || result.isUnreachable || reading.isInvalid)
+    if (result.isConstant || reading.isInvalid)
         return result;
     // D converts no operand when both are of the type `bool`.
     const areBool = result.basic == BasicType.bool_;
@@ -931,22 +931,20 @@ private Value shift(Reading)(
     const type = operands.left.basic.promoted;
     if (!isCount(operands.right, type))
         return reading.unfoldable(type);
-    if (operands.isUnreachable)
-        return Value.unreachable(Type(type));
     Operands converted;
     converted.left = reading.settled(castTo(reading, operands.left, type));
     converted.right = reading.settled(countAs(reading, operands.right, type));
     if (converted.areConstant)
         return foldedOperands(reading, operator, converted);
 
-    const plan = ShiftPlan.plain(shiftOf(operator), type.factsOf);
-    writeCombination(reading, shiftHandler(plan), converted, unplaced);
     // dmd converts each count to `int`.
     const countRange = castRange(operands.right, BasicType.int_);
-    return reading.lastResult(
-        type,
-        rangeOf(operator, converted.left.range, countRange, type),
-    );
+    const range = rangeOf(operator, converted.left.range, countRange, type);
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(type), range);
+    const plan = ShiftPlan.plain(shiftOf(operator), type.factsOf);
+    writeCombination(reading, shiftHandler(plan), converted, unplaced);
+    return reading.lastResult(type, range);
 }
 
 
@@ -1072,9 +1070,9 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
         return value;
     }
 
-    if (value.isUnreachable)
-        return Value.unreachable(resultType);
     const range = rangeOf(operator, value.range, type);
+    if (value.isUnreachable)
+        return Value.unreachable(resultType, range);
     const place = reading.owned(value).place;
     const width = type.factsOf.size;
     if (operator == Operator.negate)

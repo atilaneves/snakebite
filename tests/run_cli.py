@@ -11778,6 +11778,8 @@ void main() {{
     assert "bottom" in result.stderr
 
 
+# CTFE cannot call the external puts used to show evaluation order.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
 @pytest.mark.parametrize("statement", [
     pytest.param('int value = assert(false, "bottom");', id="initializer"),
     pytest.param('int value; value += assert(false, "bottom");', id="compound"),
@@ -11808,7 +11810,7 @@ void main() {{
     ),
 ])
 def test_noreturn_assertion_in_a_typed_context(
-    tmp_path: Path, statement: str,
+    tmp_path: Path, runner: str, statement: str,
 ) -> None:
     write(
         tmp_path / "app" / "app.d",
@@ -11824,14 +11826,21 @@ void main() {{
 """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode != 0, output(result)
     assert guest_lines(result) == ["before"], output(result)
     assert "bottom" in result.stderr
     assert "unused message" not in result.stderr
 
 
-def test_noreturn_argument_keeps_evaluation_order(tmp_path: Path) -> None:
+# CTFE cannot call the external puts used to show evaluation order.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_noreturn_argument_keeps_evaluation_order(
+    tmp_path: Path, runner: str,
+) -> None:
     write(
         tmp_path / "app" / "app.d",
         """
@@ -11844,13 +11853,20 @@ def test_noreturn_argument_keeps_evaluation_order(tmp_path: Path) -> None:
         """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode != 0, output(result)
     assert guest_lines(result) == ["first argument"], output(result)
     assert "bottom" in result.stderr
 
 
-def test_noreturn_argument_unwinds_the_earlier_temporary(tmp_path: Path) -> None:
+# CTFE cannot call the external puts used to show evaluation order.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_noreturn_argument_unwinds_the_earlier_temporary(
+    tmp_path: Path, runner: str,
+) -> None:
     write(
         tmp_path / "app" / "app.d",
         """
@@ -11874,7 +11890,10 @@ def test_noreturn_argument_unwinds_the_earlier_temporary(tmp_path: Path) -> None
         """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode == 1, output(result)
     assert guest_lines(result) == ["first", "message", "drop first", "finally"]
     assert "bottom" in result.stderr
@@ -12104,6 +12123,217 @@ def test_noreturn_foreach_keeps_element_lifetime_checks(
         void main() {}
         """,
     )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize("statement", [
+    pytest.param(
+        'foreach (n; assert(false, "bottom") .. upper()) {}',
+        id="foreach-lower",
+    ),
+    pytest.param(
+        'int step; foreach_reverse (n; ++step .. assert(false, message(step))) {}',
+        id="foreach-reverse-upper",
+    ),
+    pytest.param('int n = box(assert(false, "bottom")).value;', id="field"),
+    pytest.param(
+        'int n = box(assert(false, "bottom")).get(3);', id="member-call",
+    ),
+    pytest.param(
+        'int n = obtain(assert(false, "bottom"))(later());', id="call",
+    ),
+    pytest.param(
+        'int[] a = [1]; ubyte n = a[assert(false, "bottom")] & 0xff;',
+        id="mask",
+    ),
+    pytest.param('ubyte n = cast(int) assert(false, "bottom");', id="cast"),
+    pytest.param(
+        'int* p; auto n = p - (cast(int*) assert(false, "bottom"));',
+        id="pointer-difference",
+    ),
+    pytest.param(
+        'int* p; auto n = p + (cast(int) assert(false, "bottom"));',
+        id="pointer-offset",
+    ),
+    pytest.param('int[] a; auto b = assert(false, "bottom") ~ a;',
+                 id="concat-left"),
+    pytest.param('int[] a; auto b = a ~ assert(false, "bottom");',
+                 id="concat-right"),
+])
+def test_noreturn_operand_reaches_the_guest_assertion(
+    tmp_path: Path, runner: str, statement: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+struct Box {{
+    int value;
+    int get(int addend) {{ return value + addend; }}
+}}
+Box box(int n) {{ return Box(n); }}
+int target(int n) {{ return n; }}
+alias Function = int function(int);
+Function obtain(int n) {{ return &target; }}
+int upper() {{ assert(false, "wrong bound"); }}
+int later() {{ assert(false, "wrong argument"); }}
+string message(int step) {{
+    assert(step == 1, "wrong bound");
+    return "bottom";
+}}
+void main() {{
+    {statement}
+}}
+""",
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 1, output(result)
+    assert "bottom" in result.stderr, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize("check", [
+    pytest.param(
+        'static assert(!__traits(compiles, assert(false) || Box.init));\n'
+        'static assert(!__traits(compiles, assert(false) && Box.init));\n'
+        'static assert(__traits(compiles, assert(false) || call()));\n'
+        'static assert(is(typeof((cast(bool) assert(false)) || call()) == void));',
+        id="logical-right",
+    ),
+    pytest.param(
+        'static assert(__traits(compiles, assert(false) || BoolBox.init));\n'
+        'static assert(!__traits(compiles, assert(false) || ArrayBox.init));\n'
+        'BoolBox value = BoolBox(true); if (!value) assert(false);',
+        id="logical-alias",
+    ),
+    pytest.param(
+        'static assert(__traits(compiles, [assert(false)]));\n'
+        'static assert(is(typeof([assert(false)]) == noreturn[]));',
+        id="bottom-array-type",
+    ),
+    pytest.param(
+        'static assert(__traits(compiles, [assert(false), ptr]));\n'
+        'static assert(is(typeof([assert(false), ptr]) == int*[]));',
+        id="mixed-array-type",
+    ),
+    pytest.param(
+        'static assert(__traits(compiles, (cast(int*) assert(false)) - ptr));',
+        id="pointer-difference",
+    ),
+    pytest.param(
+        'static assert(!__traits(compiles, {\n'
+        '    ubyte n = values[assert(false)] & 0x1ff;\n'
+        '}));\n'
+        'static assert(!__traits(compiles, { int n; ubyte narrow = n; }));\n'
+        'static assert(!__traits(compiles, {\n'
+        '    ubyte n = cast(int) values[assert(false)];\n'
+        '}));',
+        id="narrowing",
+    ),
+    pytest.param(
+        'static assert(!__traits(compiles, {\n'
+        '    foreach (n; assert(false) .. assert(false)) {}\n'
+        '}));',
+        id="range-type",
+    ),
+])
+def test_noreturn_operand_keeps_its_semantic_checks(
+    tmp_path: Path, runner: str, check: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+struct Box {{ int value; }}
+struct BoolBox {{ bool value; alias value this; }}
+struct ArrayBox {{ int[1] value; alias value this; }}
+void call() {{}}
+void main() {{
+    int* ptr;
+    int[] values;
+    {check}
+}}
+""",
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize("statement, select_first", [
+    pytest.param(
+        'int[] a = [1]; set(b ? a[assert(false)] : a[0]); assert(a[0] == 5);',
+        "false", id="ref-first",
+    ),
+    pytest.param(
+        'int[] a = [1]; set(b ? a[0] : a[assert(false)]); assert(a[0] == 5);',
+        "true", id="ref-last",
+    ),
+    pytest.param(
+        'int[] a = [1, 2]; set(b ? a[0] : a[1]); assert(a[1] == 5);',
+        "false", id="ref-two-places",
+    ),
+    pytest.param(
+        'int* p = b ? assert(false) : null; assert(p is null);',
+        "false", id="null-first",
+    ),
+    pytest.param(
+        'int* p = b ? null : assert(false); assert(p is null);',
+        "true", id="null-last",
+    ),
+    pytest.param(
+        'int drops; { Drop item = b ? Drop(&drops) : assert(false); }\n'
+        'assert(drops == 1);',
+        "true", id="destructor-first",
+    ),
+    pytest.param(
+        'int drops; { Drop item = b ? assert(false) : Drop(&drops); }\n'
+        'assert(drops == 1);',
+        "false", id="destructor-last",
+    ),
+    pytest.param(
+        'int n; static assert(!__traits(compiles, set(b ? n : assert(false))));',
+        "true", id="raw-ref",
+    ),
+    pytest.param(
+        'int[] a; static assert(!__traits(compiles, {\n'
+        '    ubyte n = b ? a[assert(false)] : 1;\n'
+        '}));\n'
+        'static assert(__traits(compiles, {\n'
+        '    ubyte n = b ? a[assert(false)] & 0xff : 1;\n'
+        '}));',
+        "false", id="range",
+    ),
+])
+def test_noreturn_conditional_selects_a_place_or_value(
+    tmp_path: Path, runner: str, statement: str, select_first: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+void set(ref int n) {{ n = 5; }}
+struct Drop {{
+    int* drops;
+    ~this() {{ if (drops) ++*drops; }}
+}}
+void run(bool b) {{
+    {statement}
+}}
+void main() {{ run({select_first}); }}
+""",
+    )
+
     result = (
         run_sb("--frontend=fused", "app", cwd=tmp_path)
         if runner == "fused" else run_app(tmp_path, runner)

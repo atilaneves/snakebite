@@ -96,6 +96,8 @@ package Value floatingCast(Reading)(
             reading.roundedChoice,
             "a cast of a `?:` that has a rounded constant",
         );
+    if (value.isUnreachable)
+        return Value.unreachable(Type(type));
     if (type == BasicType.bool_) {
         if (value.isConstant)
             return Value.ofConstant(value.truth == Truth.alwaysTrue, type);

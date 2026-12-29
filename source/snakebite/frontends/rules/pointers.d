@@ -13,7 +13,7 @@ import snakebite.frontends.rules.operators:
     Operands, operatorOnOther, writeArithmetic, writeCombination;
 import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.reading: unplaced;
-import snakebite.frontends.rules.typetable: Type, TypeTable;
+import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation: BasicType, Operator;
@@ -37,7 +37,7 @@ package bool isPointerOrNull(Reading)(ref Reading reading, in Value value) {
 package bool isAddress(Reading)(ref Reading reading, in Value value) {
     import snakebite.frontends.rules.typetable: isClassOrInterface;
 
-    return isPointerOrNull(reading, value) || (value.isUsable
+    return isPointerOrNull(reading, value) || (value.isTypedOperand
         && reading.elaboration.kindOf(value.type).isClassOrInterface);
 }
 
@@ -123,7 +123,7 @@ package Value moved(Reading)(
     if (isMoved)
         reading.findings.safe = Finding.broken;
     if (pointer.isUnreachable || index.isUnreachable)
-        return Value.unreachable(pointer.type);
+        return pointer.withoutStorage.reinterpreted(pointer.type);
     stopNext(reading, node, StoppedOperation.pointerArithmetic);
     const offset = byteOffset(
         reading,
@@ -219,6 +219,12 @@ private Value difference(Reading)(
     if (operands.left.type.unqualified != operands.right.type.unqualified
             || operands.areConstant)
         reading.notImplemented(node, pointerDifference);
+    const stride = strideOf(reading, node, operands.left.type);
+    const type = Type(BasicType.long_);
+    if (stride == 0)
+        reading.notImplemented(node, pointerDifference);
+    if (operands.isUnreachable)
+        return Value.unreachable(type);
     reading.addComparison(
         node,
         canPointToText(*reading.elaboration, operands.left.type),
@@ -230,12 +236,8 @@ private Value difference(Reading)(
         Operands(operands.left.asWord, operands.right.asWord),
         unplaced,
     );
-    const stride = strideOf(reading, node, operands.left.type);
-    const type = Type(BasicType.long_);
     if (stride == 1)
         return reading.lastResult(type);
-    if (stride == 0)
-        reading.notImplemented(node, pointerDifference);
     writeArithmetic(
         reading,
         Operator.divide,
@@ -279,7 +281,7 @@ private Nullable!bool canBeCondition(Reading)(
             // It stops at a member that can say what the condition is.
             demandFields(*elaboration, type);
             return false.nullable;
-        case functionLiteral, placeholder:
+        case functionLiteral, function_, parameter, placeholder:
             return Nullable!bool.init;
     }
 }
@@ -293,7 +295,8 @@ package void makeCondition(Reading)(
     ref Value value,
     in NodeIndex node,
 ) {
-    if (!reading.isInvalid && !value.isInteger && !value.isUnreachable)
+    if (!reading.isInvalid && !value.isInteger
+            && !value.type.isAny(BasicType.noreturn_))
         value = otherAsCondition(reading, value, node);
 }
 
@@ -304,13 +307,19 @@ package void makeCondition(Reading)(
 pragma(inline, false)
 private Value otherAsCondition(Reading)(
     ref Reading reading,
-    in Value value,
+    Value value,
     in NodeIndex node,
 ) {
     import snakebite.backends.bytecode.writer: Arithmetic, arithmeticHandler;
     import snakebite.frontends.rules.floating: isZeroInType;
     import snakebite.native.value: TypeFacts;
 
+    if (reading.elaboration.kindOf(value.type).isAggregate)
+        followConditionAlias(reading, value, node);
+    if (reading.isInvalid)
+        return Value.init;
+    if (value.isInteger)
+        return value;
     if (value.isFloating) {
         // dmd folds a condition in an expression with the number that it has
         // while it compiles. The one of a statement or of an `assert` has the
@@ -325,7 +334,16 @@ private Value otherAsCondition(Reading)(
     }
     if (isAddress(reading, value))
         return value.asWord;
-    stopWithoutTruth(reading, value.type, node);
+    const allowed = canBeCondition(reading, value.type);
+    if (!allowed.isNull && !allowed.get)
+        return reading.invalid;
+    if (allowed.isNull)
+        reading.notImplemented(node, "a condition of this type");
+    if (value.isUnreachable)
+        return value.asWord;
+    const values = reading.elaboration.valuesOf(value.type);
+    if (reading.elaboration.kindOf(values) != TypeTable.Kind.dynamicArray)
+        reading.notImplemented(node, "a condition of this type");
     if (value.isConstant)
         return value.asWord;
     // dmd can test the slice after it destroys the values.
@@ -358,23 +376,26 @@ private Value otherAsCondition(Reading)(
 }
 
 
-// Stops when the rules do not have a value of `type`, that of the expression at
-// `node`, as a condition.
-package void stopWithoutTruth(Reading)(
+// D checks and reads the aliased field when it takes a struct as a condition.
+private void followConditionAlias(Reading)(
     ref Reading reading,
-    in Type type,
+    ref Value value,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.syntax.representation: isNumberOrVoid;
+    import snakebite.frontends.rules.aggregates: AliasUse, eachAliasThisField;
+    import snakebite.frontends.rules.entities: fieldValue;
+    import snakebite.frontends.rules.meanings: FieldIndex;
 
-    const values = reading.elaboration.valuesOf(type);
-    const kind = reading.elaboration.kindOf(values);
-    const hasTruth = values.basicOfValues.isNumberOrVoid
-        || values.isAny(BasicType.null_) || kind == TypeTable.Kind.pointer
-        || kind == TypeTable.Kind.dynamicArray
-        || kind == TypeTable.Kind.class_;
-    if (!hasTruth)
-        reading.notImplemented(node, "a condition of this type");
+    eachAliasThisField(
+        *reading.elaboration,
+        value.type,
+        AliasUse.conversion,
+        (in Type type, in FieldIndex[] path) {
+            value = fieldValue(reading, value, path[$ - 1], node);
+            return !reading.isInvalid
+                && reading.elaboration.kindOf(type).isAggregate;
+        },
+    );
 }
 
 

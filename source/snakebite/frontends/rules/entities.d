@@ -739,7 +739,7 @@ package Receiver receiverOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (!isRuntime(reading, base, name))
         return Receiver(ofMeaning(reading, base.meaning, node, name));
     const own = valueOf(reading, base, named.base);
-    if (!own.isUsable)
+    if (!own.isTypedOperand)
         return Receiver(Meaning.invalid);
     const lookup = memberOnValue(reading, own, name, node);
     const value = lookup.receiver;
@@ -797,7 +797,7 @@ package Meaning functionOf(Reading)(ref Reading reading, in NodeIndex node) {
     if (reading.isInvalid || !isRuntime(reading, base, name))
         return Meaning.unset;
     const own = valueOf(reading, base, named.get.base);
-    if (!own.isUsable)
+    if (!own.isTypedOperand)
         return Meaning.unset;
     const member = memberOnValue(reading, own, name, node).meaning;
     return isFunctionSymbol(*reading.elaboration, member)
@@ -1361,9 +1361,7 @@ private Entity memberAt(Reading)(
     const own = named.name == Identifiers.WellKnown.length_
         ? baseValueOf(reading, base, named.base)
         : valueOf(reading, base, named.base);
-    const hasUnreachableType = own.isUnreachable
-        && (own.hasAddress || elaboration.kindOf(own.type).isArrayKind);
-    if (!own.isUsable && !hasUnreachableType) {
+    if (!own.isTypedOperand) {
         // `a` gives nothing, but D gives `void` a size.
         const hasSize = !reading.isInvalid && isOfType(name)
             && name != Identifiers.WellKnown.init_
@@ -1615,7 +1613,7 @@ private Meaning memberIn(Reading)(
 
 
 // The field `index` of `value`, which the expression at `node` names.
-private Value fieldValue(Reading)(
+package Value fieldValue(Reading)(
     ref Reading reading,
     in Value value,
     in FieldIndex index,
@@ -1632,7 +1630,7 @@ private Value fieldValue(Reading)(
         return fieldOfObject(reading, value, index, node);
     if (value.isConstant && hasLifetime(reading, value.type))
         reading.notImplemented(node, "a field of an initial value");
-    if (value.isLiteral) {
+    if (value.isLiteral && !value.isUnreachable) {
         const constant = fieldOfLiteral(reading, value, index, node);
         if (reading.isInvalid || !constant.isNull)
             return constant.get(Value.init);

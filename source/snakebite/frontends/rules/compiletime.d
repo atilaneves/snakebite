@@ -202,8 +202,8 @@ private Meaning anyMeaningOf(Lookup)(
         case namedArgument:
             scope_.notImplemented(node, "a named argument");
         case arrayLiteral:
-            // Only the type counts there, and an element can be a variable.
-            if (elaboration.isInTypeof)
+            // A type query or a test reads the elements without running them.
+            if (elaboration.isInTypeof || scope_.isInTest)
                 return readMeaning(elaboration, scope_, node);
             return arrayMeaning(elaboration, scope_, node);
         case comma:

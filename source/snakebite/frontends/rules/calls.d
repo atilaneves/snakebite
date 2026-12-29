@@ -58,8 +58,8 @@ private struct Callee {
 private struct FunctionPointer {
     // The type of the function.
     private Type type;
-    // Where the frame has the pointer.
-    private size_t place;
+    // Where the frame has the pointer, if evaluation gives the address.
+    private Nullable!size_t place;
 }
 
 
@@ -463,7 +463,9 @@ private Callee calledValue(Reading)(
     checkParts(reading, node, type);
     const function_ = functionOfType(*elaboration, reading.source, type);
     // The arguments cannot change it.
-    const place = reading.owned(value).place;
+    const place = value.isUnreachable
+        ? Nullable!size_t.init
+        : Nullable!size_t(reading.owned(value).place);
     Callee result = {
         meaning: Meaning(function_),
         pointer: FunctionPointer(type, place).nullable,
@@ -1744,7 +1746,8 @@ private Value invokedThrough(Reading)(
     if (numGiven != function_.numParameters)
         return reading.invalid;
     reading.findings.addCall(function_.findings);
-    const reachesCall = argumentsCanFinish(*elaboration, firstCalled);
+    const reachesCall =
+        !pointer.place.isNull && argumentsCanFinish(*elaboration, firstCalled);
     passArguments(
         reading, function_, Nullable!Qualifiers.init, firstCalled, reachesCall,
     );
@@ -2194,7 +2197,7 @@ private size_t writeCall(Reading)(
         if (!through.isNull) {
             // `auto`: the code that is written keeps it.
             auto site = CallSite.indirect(
-                through.get.place,
+                through.get.place.get,
                 arguments,
                 arguments,
                 facts.size,

@@ -13,7 +13,7 @@ import snakebite.frontends.rules.conditions:
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
-import snakebite.frontends.rules.pointers: stopWithoutTruth;
+import snakebite.frontends.rules.pointers: makeCondition;
 import snakebite.frontends.rules.reading: callWithNoEffect;
 import snakebite.frontends.rules.statements: qualifiersOfInferred;
 import snakebite.frontends.rules.types: commonTypeOfArms, promoted;
@@ -304,7 +304,7 @@ private Discarded discardedLogical(Reading)(
     const left = branchOnLeft(reading, node, end);
     if (!left.unreachableType.isNull)
         return Discarded(
-            unreachableLogical(reading, left, { discarded(reading, rightNode); }),
+            unreachableLogical(reading, left, rightNode),
             Use.effect,
         );
     const isRead = left.truth != truthOf(deciding);
@@ -323,8 +323,11 @@ private Discarded discardedLogical(Reading)(
         reading.resolveHere(end);
         return Discarded(Value.init, use);
     }
-    if (!right.value.isUnreachable)
-        stopWithoutTruth(reading, right.value.type, rightNode);
+    // `auto`: D checks the condition although nothing uses its truth.
+    auto conditionValue = right.value.withoutStorage;
+    makeCondition(reading, conditionValue, rightNode);
+    if (reading.isInvalid)
+        return Discarded.init;
 
     const condition = joined(
         reading,

@@ -517,17 +517,7 @@ private Value convertedToOther(Reading)(
     if (reading.isInvalid)
         return Value.init;
     if (value.type.isAny(BasicType.noreturn_))
-        return Value.unreachable(type);
-    if (value.isUnreachable) {
-        import snakebite.frontends.rules.typeconversions: conversionOf, Match;
-
-        if (conversionOf(*reading.elaboration, value.type, type) == Match.none)
-            return reading.invalid;
-        // `auto`: it keeps what D knows of the referent after the conversion.
-        auto converted = Value.unreachable(type);
-        converted.points = value.points;
-        return converted;
-    }
+        return convertedFromNoreturn(reading, type);
     const isInteger = type.isInteger;
     // D knows the value of a constant of an enum, as of any other constant.
     if (isInteger && value.isConstant && !value.type.isBasic) {
@@ -560,6 +550,25 @@ private Value convertedToOther(Reading)(
             return result;
         }
     }
+}
+
+
+// D uses the destination's initial value for conversion and range checks.
+private Value convertedFromNoreturn(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.properties: initialValue;
+    import snakebite.frontends.rules.ranges: Range;
+
+    // `auto`: the destination may give a single value for the range.
+    auto result = Value.unreachable(type);
+    const basic = type.basicOfValues;
+    if (basic.isIntegerOrVoid && basic != BasicType.void_) {
+        const initial = initialValue(*reading.elaboration, type);
+        if (initial.isValue) {
+            const bits = reading.elaboration.valueOf(initial).bits;
+            result.range = Range.ofConstant(bits, basic);
+        }
+    }
+    return result;
 }
 
 
@@ -686,6 +695,8 @@ private Value otherConverted(Reading)(
         number.addressable = Addressable.no;
         return number;
     }
+    if (value.isUnreachable)
+        return value.reinterpreted(type);
     if (value.type.isAny(BasicType.null_))
         return Value.ofInitial(type);
     if (from == TypeTable.Kind.staticArray
@@ -871,8 +882,8 @@ private Value castWithChange(Reading)(
     import snakebite.language.operators.integral: integralCast;
     import snakebite.native.value: CastKind;
 
-    if (value.isUnreachable)
-        return Value.unreachable(Type(type));
+    if (value.type.isAny(BasicType.noreturn_))
+        return convertedFromNoreturn(reading, Type(type));
     if (value.basic == type)
         return withoutType(value);
     if (value.basic.isFloating || type.isFloating)
@@ -901,6 +912,8 @@ private Value castWithChange(Reading)(
         result.rounded.isCast = true;
         return result;
     }
+    if (value.isUnreachable)
+        return ofCast(value);
     if (type == BasicType.bool_) {
         const truth = reading.owned(value);
         reading.reduceToBool(truth.place, from.size);

@@ -170,22 +170,25 @@ private Flow overNumbers(Reading)(
     in ForeachParts parts,
 ) {
     import snakebite.frontends.rules.conversions: folded;
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand;
 
     const start = reading.mark;
     beginExpression(reading);
     // `auto`: it can become a value of the type of the variable.
-    auto first = anyOperand(reading, parts.subject);
+    auto first = anyOperand(reading, parts.subject, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Flow.init;
     // The end can change what the first value is of.
     if (!first.isConstant)
         first = reading.owned(reading.settled(first));
     // `auto`: as `first`.
-    auto end = anyOperand(reading, parts.end);
+    auto end = anyOperand(reading, parts.end, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Flow.init;
-    if (!first.basic.isIntegerOrVoid || !end.basic.isIntegerOrVoid)
+    bool isBound(in Value value) {
+        return value.isInteger || value.type.isAny(BasicType.noreturn_);
+    }
+    if (!isBound(first) || !isBound(end))
         reading.notImplemented(
             node,
             "a `foreach` over a range of values that are not integers",
@@ -306,8 +309,11 @@ private Type commonNumbers(Reading)(
     import snakebite.frontends.rules.operators: BoolOperands, unified;
     import snakebite.frontends.rules.commontypes: withMerged;
 
-    if (first.type == end.type)
+    if (first.type == end.type) {
+        if (first.type.isAny(BasicType.noreturn_))
+            reading.invalid;
         return first.type;
+    }
     if (!end.type.isBasic && isKeptBeside(end.type, first.type)) {
         const isOneEnum = first.type.unqualified == end.type.unqualified;
         const type = isOneEnum
@@ -659,8 +665,7 @@ private void declareCopy(Reading)(
     import snakebite.frontends.rules.arrays: hasStructs;
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
-    import snakebite.frontends.rules.lifetimes:
-        destroy, finishCopy, isCopied, isDestroyed;
+    import snakebite.frontends.rules.lifetimes: checkEnd;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -674,18 +679,11 @@ private void declareCopy(Reading)(
         && !hasStructs(elaboration.types, type);
     if (isShared)
         stopNext(reading, node, StoppedOperation.sharedArray);
-    if (value.isUnreachable) {
-        // D checks the copy and end of the variable even in this loop.
-        reading.uncoded({
-            if (isCopied(reading, type))
-                finishCopy(reading, variable);
-            if (isDestroyed(reading, type))
-                destroy(reading, variable);
-        });
-    } else
-        construct(reading, value, place, node);
+    construct(reading, value, place, node);
     endExpression(reading, reading.firstTemporary, node);
-    if (!value.isUnreachable)
+    if (value.isUnreachable)
+        checkEnd(reading, variable);
+    else
         begin(reading, variable);
     declareAt(reading, node, type, place);
 }
