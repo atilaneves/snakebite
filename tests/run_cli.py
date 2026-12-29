@@ -3527,12 +3527,14 @@ def test_program_uses_a_rebuilt_thin_archive_member(
 # LDC uses `CC` to start the linker through the C compiler. This keeps LDC
 # at its installed path, where a module build finds its configuration.
 def use_bfd_linker(
-    directory: Path, monkeypatch: pytest.MonkeyPatch, *flags: str,
+    directory: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *flags: str,
 ) -> None:
     driver = directory / "bfd-cc"
     command = shlex.join(["cc", "-fuse-ld=bfd", *flags])
     write(driver, f'#!/bin/sh\nexec {command} "$@"\n')
-    driver.chmod(0o755)
+    driver.chmod(driver.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("CC", str(driver))
 
 
