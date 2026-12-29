@@ -822,6 +822,22 @@ package Findings certainFindings(Lookup)(
 }
 
 
+// The attributes that the text of `function_` declares, plus enclosing purity,
+// with no inferred or overridden ones.
+package Findings declaredFindings(
+    in DeclaredFunction function_,
+    in FunctionAttributes attributes,
+) @safe @nogc nothrow pure {
+    Findings result;
+    result.pure_ =
+        declaredFinding(attributes.isPure || function_.isPureFromOutside);
+    result.nothrow_ = declaredFinding(attributes.isNothrow);
+    result.nogc = declaredFinding(attributes.isNogc);
+    result.safe = declaredFinding(attributes.safety == Safety.safe);
+    return result;
+}
+
+
 // Whether D infers that the function, which the code calls, is `nothrow`. The
 // rules read its body now if nothing did before.
 package Finding nothrowOf(Lookup)(

@@ -247,9 +247,8 @@ private imported!"snakebite.native.address".Address enumInfo(Lookup)(
 ) {
     import snakebite.frontends.rules.initials: writeInitial;
     import snakebite.frontends.rules.layouts: factsOf;
-    import snakebite.frontends.rules.typenames: prettyNameOf;
+    import snakebite.frontends.rules.typenames: HasFullArguments, prettyNameOf;
 
-    const declared = elaboration.declaredType(type);
     const base = typeInfoOf(
         elaboration,
         scope_,
@@ -257,7 +256,8 @@ private imported!"snakebite.native.address".Address enumInfo(Lookup)(
         elaboration.nextOf(type),
     );
     const facts = factsOf(elaboration, scope_, type);
-    const name = prettyNameOf(elaboration, type);
+    const name = prettyNameOf(elaboration, type, HasFullArguments.no);
+    const declared = elaboration.declaredType(type);
     // Only the object of its module has the type information of an enum of the
     // program that is in no declaration.
     const isOwn = elaboration.isRoot(declared.module_)

@@ -14091,20 +14091,50 @@ def test_aggregate_template_mixin_declarations(
     assert result.returncode == 0, output(result)
 
 
-def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
-    write(
-        tmp_path / "app" / "app.d",
-        r"""
+_LOCAL_TYPE_SHOW_D = r"""
         module app;
         import core.stdc.stdio: printf;
-
-        struct Box(T) { T value; }
 
         void show(string label, string text) {
             printf("%.*s: %.*s\n",
                 cast(int) label.length, label.ptr,
                 cast(int) text.length, text.ptr);
         }
+
+        void showInfo(string label, Object info) {
+            show(label, info.toString());
+        }
+"""
+
+
+def _assert_fused_matches_dmd(
+    tmp_path: Path,
+    source: str,
+    *,
+    compare_dmd_frontend: bool = True,
+) -> None:
+    write(tmp_path / "app" / "app.d", _LOCAL_TYPE_SHOW_D + source)
+
+    native = run_native_app(tmp_path)
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    fused_no_jit = run_sb("--frontend=fused", "--no-jit", "app", cwd=tmp_path)
+
+    assert native.returncode == 0, output(native)
+    assert fused.returncode == 0, output(fused)
+    assert fused_no_jit.returncode == 0, output(fused_no_jit)
+    assert guest_lines(fused) == guest_lines(native)
+    assert guest_lines(fused_no_jit) == guest_lines(native)
+    if compare_dmd_frontend:
+        dmd = run_sb("--frontend=dmd", "app", cwd=tmp_path)
+        assert dmd.returncode == 0, output(dmd)
+        assert guest_lines(fused) == guest_lines(dmd)
+
+
+def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
+    _assert_fused_matches_dmd(
+        tmp_path,
+        r"""
+        struct Box(T) { T value; }
 
         void plain() {
             struct Local {
@@ -14213,6 +14243,55 @@ def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
                 m = S.mangleof;
                 return 1;
             }
+            int mScope(out string m) scope {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
+            int mRetScope(out string m) return scope {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
+            int mScopeRet(out string m) scope return {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
+        }
+
+        struct NoPtr {
+            int x;
+            int mScope(out string m) scope {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
+            int mRet(out string m) return {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
+            int mRetScope(out string m) return scope {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
+            ref int mRetScopeRef(out string m) return scope {
+                struct S { int y; }
+                m = S.mangleof;
+                return x;
+            }
+            int* mRetScopePtr(out string m) return scope {
+                struct S { int y; }
+                m = S.mangleof;
+                return null;
+            }
+            int mScopeRet(out string m) scope return {
+                struct S { int y; }
+                m = S.mangleof;
+                return 1;
+            }
         }
 
         int nonAutoReturnParam(return int* p, out string m) {
@@ -14233,9 +14312,23 @@ def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
             return m;
         }
 
+        auto autoReturnParamWithPtr(return int* p, out string inside) {
+            struct S { int* q; }
+            inside = S.mangleof;
+            return S(p);
+        }
+
         extern(C) string cFunction() {
             struct S { int x; }
             return S.mangleof;
+        }
+
+        void conditionalSiblings(bool cond)() {
+            static if (cond) {
+                { int S = 1; }
+            }
+            struct S { int x; }
+            show(cond ? "cond.true.S" : "cond.false.S", S.mangleof);
         }
 
         void siblings() {
@@ -14269,6 +14362,35 @@ def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
 
             { struct SVar { static int x = 1; } SVar.x += 10; assert(SVar.x == 11); }
             { struct SVar { static int x = 2; } SVar.x += 20; assert(SVar.x == 22); }
+
+            static if (false) {
+                { int InactiveVar = 1; }
+            }
+            struct InactiveVar { int x; }
+            show("sib.static_if_false_var", InactiveVar.mangleof);
+
+            static if (false) {
+                { struct InactiveStruct { int a; } }
+            }
+            struct InactiveStruct { int x; }
+            show("sib.static_if_false_struct", InactiveStruct.mangleof);
+
+            static if (false) {
+                { int ElseTaken = 1; }
+            } else {
+                { int ElseTaken = 2; }
+            }
+            struct ElseTaken { int x; }
+            show("sib.static_if_else", ElseTaken.mangleof);
+
+            version (none) {
+                { int VersionNone = 1; }
+            }
+            struct VersionNone { int x; }
+            show("sib.version_none", VersionNone.mangleof);
+
+            conditionalSiblings!false();
+            conditionalSiblings!true();
         }
 
         void backrefs() {
@@ -14323,10 +14445,41 @@ def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
             w.retInt(m);
             show("WithReturnThis.retInt.S", m);
             show("WithReturnThis.retInt.own", WithReturnThis.retInt.mangleof);
+            w.mScope(m);
+            show("WithReturnThis.mScope.S", m);
+            w.mRetScope(m);
+            show("WithReturnThis.mRetScope.S", m);
+            show("WithReturnThis.mRetScope.own", WithReturnThis.mRetScope.mangleof);
+            w.mScopeRet(m);
+            show("WithReturnThis.mScopeRet.S", m);
+            show("WithReturnThis.mScopeRet.own", WithReturnThis.mScopeRet.mangleof);
+            NoPtr np;
+            np.mScope(m);
+            show("NoPtr.mScope.S", m);
+            show("NoPtr.mScope.own", NoPtr.mScope.mangleof);
+            np.mRet(m);
+            show("NoPtr.mRet.S", m);
+            show("NoPtr.mRet.own", NoPtr.mRet.mangleof);
+            np.mRetScope(m);
+            show("NoPtr.mRetScope.S", m);
+            show("NoPtr.mRetScope.own", NoPtr.mRetScope.mangleof);
+            np.mRetScopeRef(m);
+            show("NoPtr.mRetScopeRef.S", m);
+            show("NoPtr.mRetScopeRef.own", NoPtr.mRetScopeRef.mangleof);
+            np.mRetScopePtr(m);
+            show("NoPtr.mRetScopePtr.S", m);
+            show("NoPtr.mRetScopePtr.own", NoPtr.mRetScopePtr.mangleof);
+            np.mScopeRet(m);
+            show("NoPtr.mScopeRet.S", m);
+            show("NoPtr.mScopeRet.own", NoPtr.mScopeRet.mangleof);
             int v;
             nonAutoReturnParam(&v, m);
             show("nonAutoReturnParam.S", m);
             show("autoReturnParam.S", autoReturnParam());
+            auto wp = autoReturnParamWithPtr(&v, m);
+            show("autoReturnParamWithPtr.in", m);
+            show("autoReturnParamWithPtr.out", typeof(wp).mangleof);
+            show("autoReturnParamWithPtr.own", autoReturnParamWithPtr.mangleof);
             show("cFunction.S", cFunction());
             siblings();
             backrefs();
@@ -14335,42 +14488,48 @@ def test_local_type_mangling_in_functions_matches_dmd(tmp_path: Path) -> None:
         """,
     )
 
-    native = run_native_app(tmp_path)
-    dmd = run_sb("--frontend=dmd", "app", cwd=tmp_path)
-    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
-    fused_no_jit = run_sb("--frontend=fused", "--no-jit", "app", cwd=tmp_path)
 
-    assert native.returncode == 0, output(native)
-    assert dmd.returncode == 0, output(dmd)
-    assert fused.returncode == 0, output(fused)
-    assert fused_no_jit.returncode == 0, output(fused_no_jit)
-    assert guest_lines(fused) == guest_lines(native)
-    assert guest_lines(fused_no_jit) == guest_lines(native)
-    assert guest_lines(fused) == guest_lines(dmd)
-
-
-def test_local_type_runtime_typeinfo_and_allocations_match_dmd(
+def test_local_type_in_auto_return_param_stops_when_mangled_outside(
     tmp_path: Path,
 ) -> None:
     write(
         tmp_path / "app" / "app.d",
         r"""
         module app;
-        import core.stdc.stdio: printf;
 
-        void show(string label, string text) {
-            printf("%.*s: %.*s\n",
-                cast(int) label.length, label.ptr,
-                cast(int) text.length, text.ptr);
+        auto makeLocal(return int* p) {
+            static struct S { int x; }
+            return S(1);
         }
 
-        void showInfo(string label, Object info) {
-            show(label, info.toString());
+        void main() {
+            int x;
+            auto s = makeLocal(&x);
+            enum m = typeof(s).mangleof;
+            assert(m.length > 0);
         }
+        """,
+    )
 
+    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert fused.returncode != 0, output(fused)
+    assert "not implemented" in output(fused)
+    assert "`auto` function with a `return` parameter" in output(fused)
+
+
+def test_local_type_runtime_typeinfo_and_allocations_match_dmd(
+    tmp_path: Path,
+) -> None:
+    _assert_fused_matches_dmd(
+        tmp_path,
+        r"""
         struct OuterHolder {
+            struct Arg { int x; }
             enum E { a = 3, b = 4 }
         }
+
+        struct Box(T) { T v; }
 
         struct TemplateHolder(T) {
             enum E { a = 5, b = 6 }
@@ -14401,6 +14560,65 @@ def test_local_type_runtime_typeinfo_and_allocations_match_dmd(
 
             auto tags = new Tag[](3);
             assert(tags.length == 3 && tags[0] == Tag.first);
+        }
+
+        void enumInTemplate(T)() {
+            enum E { a = 1 }
+            showInfo("enumInTemplate.E", typeid(E));
+        }
+
+        static this() {
+            static class C { int a; }
+            enum E { a }
+            showInfo("static_ctor.C", typeid(C));
+            showInfo("static_ctor.E", typeid(E));
+        }
+
+        static ~this() {
+            static class C { int a; }
+            enum E { a }
+            showInfo("static_dtor.C", typeid(C));
+            showInfo("static_dtor.E", typeid(E));
+        }
+
+        struct Special {
+            int x;
+            this(int v) {
+                x = v;
+                struct S { int a; }
+                static class C { int a; }
+                enum E { a }
+                showInfo("ctor.S", typeid(S));
+                showInfo("ctor.C", typeid(C));
+                showInfo("ctor.E", typeid(E));
+            }
+            this(this) {
+                struct S { int a; }
+                static class C { int a; }
+                enum E { a }
+                showInfo("postblit.S", typeid(S));
+                showInfo("postblit.C", typeid(C));
+                showInfo("postblit.E", typeid(E));
+            }
+            ~this() {
+                struct S { int a; }
+                static class C { int a; }
+                enum E { a }
+                showInfo("dtor.S", typeid(S));
+                showInfo("dtor.C", typeid(C));
+                showInfo("dtor.E", typeid(E));
+            }
+        }
+
+        struct TemplatedSpecial {
+            this(T)(T v) {
+                struct S { int a; }
+                static class C { int a; }
+                enum E { a }
+                showInfo("tctor.S", typeid(S));
+                showInfo("tctor.C", typeid(C));
+                showInfo("tctor.E", typeid(E));
+            }
         }
 
         @("local.alloc") unittest {
@@ -14462,23 +14680,79 @@ def test_local_type_runtime_typeinfo_and_allocations_match_dmd(
             nested();
             showInfo("OuterHolder.E", typeid(OuterHolder.E));
             showInfo("TemplateHolder!int.E", typeid(TemplateHolder!int.E));
+            showInfo("TemplateHolder!Arg.E", typeid(TemplateHolder!(OuterHolder.Arg).E));
+            showInfo("TemplateHolder!BoxArg.E", typeid(TemplateHolder!(Box!(OuterHolder.Arg)).E));
+            enumInTemplate!(OuterHolder.Arg)();
+            enumInTemplate!(Box!(OuterHolder.Arg))();
             runTemplate(10);
+            auto s1 = Special(1);
+            auto s2 = TemplatedSpecial(1.5);
+            auto s3 = s1;
         }
         """,
     )
 
-    native = run_native_app(tmp_path)
-    dmd = run_sb("--frontend=dmd", "app", cwd=tmp_path)
-    fused = run_sb("--frontend=fused", "app", cwd=tmp_path)
-    fused_no_jit = run_sb("--frontend=fused", "--no-jit", "app", cwd=tmp_path)
 
-    assert native.returncode == 0, output(native)
-    assert dmd.returncode == 0, output(dmd)
-    assert fused.returncode == 0, output(fused)
-    assert fused_no_jit.returncode == 0, output(fused_no_jit)
-    assert guest_lines(fused) == guest_lines(native)
-    assert guest_lines(fused_no_jit) == guest_lines(native)
-    assert guest_lines(fused) == guest_lines(dmd)
+# Compare against native dmd: the dmd frontend backend's `TypeInfo_Class` uses
+# unqualified `toPrettyChars()` on template arguments, whereas native dmd uses
+# `toPrettyChars(true)`.
+def test_local_type_as_class_template_argument_matches_native_dmd(
+    tmp_path: Path,
+) -> None:
+    _assert_fused_matches_dmd(
+        tmp_path,
+        r"""
+        class Holder(T) {}
+
+        struct TStruct(U) {
+            struct Inner { int x; }
+            static class C { int x; }
+        }
+
+        template EponFn(U) {
+            void EponFn() {
+                struct bar { int x; }
+                static class C { int x; }
+                showInfo("EponFn.C", typeid(C));
+                showInfo("Holder!(EponFn.bar)", typeid(Holder!bar));
+                showInfo("Holder!(EponFn.C)", typeid(Holder!C));
+            }
+        }
+
+        void foo(U)() {
+            struct bar { int x; }
+            static class C { int x; }
+            showInfo("foo.C", typeid(C));
+            showInfo("Holder!bar", typeid(Holder!bar));
+            showInfo("Holder!C", typeid(Holder!C));
+            showInfo("Holder!(Holder!bar)", typeid(Holder!(Holder!bar)));
+        }
+
+        void sameName(U)() {
+            struct sameName { int x; }
+            showInfo("Holder!sameName", typeid(Holder!sameName));
+            showInfo("Holder!(Holder!sameName)", typeid(Holder!(Holder!sameName)));
+        }
+
+        struct Special {
+            this(T)(T v) {
+                struct S { int x; }
+                showInfo("tctor.Holder!S", typeid(Holder!S));
+            }
+        }
+
+        void main() {
+            foo!int();
+            sameName!int();
+            EponFn!int();
+            showInfo("TStruct!int.C", typeid(TStruct!int.C));
+            showInfo("Holder!(TStruct!int.Inner)", typeid(Holder!(TStruct!int.Inner)));
+            showInfo("Holder!(TStruct!int.C)", typeid(Holder!(TStruct!int.C)));
+            auto s = Special(1.5);
+        }
+        """,
+        compare_dmd_frontend=False,
+    )
 
 
 # The tests can run in parallel (see build/pytest-workers.sh) because the
