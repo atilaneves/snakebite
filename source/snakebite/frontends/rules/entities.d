@@ -1262,6 +1262,7 @@ private Entity memberAt(Reading)(
     import snakebite.frontends.rules.calls: callWithoutParentheses;
     import snakebite.frontends.rules.objects: infoOfClass;
     import snakebite.frontends.rules.properties: ofType;
+    import snakebite.frontends.rules.typetable: isArrayKind = isArray;
     import snakebite.frontends.rules.variables: variableValue;
 
     // `auto`: the rules change it.
@@ -1321,7 +1322,9 @@ private Entity memberAt(Reading)(
     const own = named.name == Identifiers.WellKnown.length_
         ? baseValueOf(reading, base, named.base)
         : valueOf(reading, base, named.base);
-    if (!own.isUsable) {
+    const isUnreachableArray = own.isUnreachable
+        && elaboration.kindOf(own.type).isArrayKind;
+    if (!own.isUsable && !isUnreachableArray) {
         // `a` gives nothing, but D gives `void` a size.
         const hasSize = !reading.isInvalid && isOfType(name)
             && name != Identifiers.WellKnown.init_
@@ -1389,6 +1392,7 @@ private Entity memberAt(Reading)(
     // effects of its elements.
     if (name == Identifiers.WellKnown.length_
             && reading.node(baseNode).kind == Node.Kind.arrayLiteral
+            && !value.isUnreachable
             && hasEffects(reading, baseNode))
         reading.notImplemented(
             node,
@@ -1980,6 +1984,8 @@ package Value pointerToElements(Reading)(
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
     const type = elaboration.pointerTo(elaboration.nextOf(array.type));
+    if (array.isUnreachable)
+        return Value.unreachable(type);
     if (elaboration.kindOf(array.type) == TypeTable.Kind.dynamicArray) {
         // `auto`: it gets the owner.
         auto pointer = partOfSlice(reading, array, arrayPointerOffset, type);
@@ -2003,6 +2009,8 @@ private Value partOfSlice(Reading)(
     in size_t offset,
     in Type type,
 ) {
+    if (slice.isUnreachable)
+        return Value.unreachable(type);
     const place = CodeWriter.placeAfter(reading.placeOf(slice), offset);
     // `auto`: it gets the owner.
     auto part = Value.ofPlace(place, type).withStorageOf(slice);
@@ -2103,7 +2111,6 @@ private Value elementOf(Reading)(
     in bool isSeen,
     in Reading.Mark start,
 ) {
-    import snakebite.frontends.rules.expressions: lastOperand;
     import snakebite.frontends.rules.order:
         canBeSeen, Division, hasDollar, hold;
     import snakebite.frontends.rules.pointers: isPointer, moved;
@@ -2146,7 +2153,7 @@ private Value elementOf(Reading)(
     // Not `auto`, which is `const` here: it gets a place that stays.
     Value pointer = base;
     hold(reading, pointer, indexNode, Division.first);
-    const index = lastOperand(reading, indexNode);
+    const index = boundAt(reading, reading.dollar, indexNode);
     if (reading.isInvalid)
         return Value.init;
     // dmd folds the index of a constant text. It does not count the zero after
@@ -2165,6 +2172,8 @@ private Value elementOf(Reading)(
             return Value.init;
     }
     const target = moved(reading, node, Operator.add, pointer, index);
+    if (target.isUnreachable)
+        return Value.unreachable(reading.elaboration.nextOf(pointer.type));
     // `auto`: it gets the owner.
     auto result = behind(reading, reading.settled(target), node);
     // dmd does not look through the index of a pointer (`visitIndex` in
@@ -2393,7 +2402,7 @@ private bool isArray(Reading)(
     in Value array,
     in NodeIndex node,
 ) {
-    if (reading.isInvalid || !array.isUsable)
+    if (reading.isInvalid || (!array.isUsable && !array.isUnreachable))
         return false;
     final switch (reading.elaboration.kindOf(array.type))
             with (TypeTable.Kind) {
@@ -2442,6 +2451,10 @@ private ElementOperands elementOperands(Reading)(
         operands.repeated = reading.codeSince(start);
     const turn = reading.turn;
     operands.index = indexOf(reading, operands.array, node);
+    if (operands.index.isUnreachable && !hasDollar(reading, parts.index))
+        reading.exchange(reading.codeSince(start).first, turn.place);
+    if (operands.array.isUnreachable || operands.index.isUnreachable)
+        return operands;
     operands.array =
         arrayInTurn(reading, operands.array, turn, reading.position);
     return operands;
@@ -2474,7 +2487,7 @@ private Value arrayInTurn(Reading)(
     import snakebite.frontends.rules.order: Taken, takenInTurn;
     import snakebite.frontends.rules.pointers: isPointer;
 
-    if (!reading.canChangeSince(later))
+    if (array.isUnreachable || !reading.canChangeSince(later))
         return array;
     return isPointer(reading, array) || isSliceValue(reading, array)
         ? takenInTurn!(Taken.value)(reading, array, later, start)
@@ -2525,6 +2538,14 @@ private ElementOperands elementOperandsInOrder(Reading)(
         );
         return operands;
     }
+
+    // The index is checked before the array is read unless `$` needs it.
+    if (operands.index.isUnreachable) {
+        reading.exchange(arrayCode.first, arrayCode.end);
+        return operands;
+    }
+    if (elements.isUnreachable)
+        return operands;
 
     // `auto`: the code can move.
     auto indexCode = reading.codeSince(indexStart);
@@ -2602,6 +2623,9 @@ private Value element(Reading)(
 
     const array = operands.array;
     const index = operands.index;
+    const type = reading.elaboration.nextOf(array.type);
+    if (array.isUnreachable || index.isUnreachable)
+        return Value.unreachable(type);
     const isSlice = isSliceValue(reading, array);
     const isKnown = isSlice ? array.isText : array.isConstant;
     if (isKnown && !array.hasAddress && index.isConstant)
@@ -2612,7 +2636,6 @@ private Value element(Reading)(
             "an element of a static array that is not a variable",
         );
     checkConstant(reading, array, node);
-    const type = reading.elaboration.nextOf(array.type);
     const place = elementPlace(reading, operands, node);
     // `auto`: it gets the owner. It is a variable only when the array is one.
     auto result = Value.ofStorage(place, type);
@@ -2702,11 +2725,7 @@ package Value lengthOf(Reading)(ref Reading reading, in Value array) {
         );
     if (array.isText)
         return Value.ofConstant(reading.lengthOfText(array), BasicType.ulong_);
-    const length = Value.ofPlace(
-        CodeWriter.placeAfter(reading.placeOf(array), arrayLengthOffset),
-        BasicType.ulong_,
-    );
-    return length.withStorageOf(array);
+    return partOfSlice(reading, array, arrayLengthOffset, Type(BasicType.ulong_));
 }
 
 
@@ -3026,6 +3045,8 @@ package struct AssignedSlice {
     package Value forCopy(Reading)(ref Reading reading) {
         import snakebite.frontends.rules.order: Taken, takenInTurn;
 
+        if (_operands.slice.isUnreachable)
+            return _operands.slice;
         const valueStart = _valueTurn.place;
         if (!_isOnce) {
             const start = reading.exchange(_start, valueStart);
@@ -3043,6 +3064,8 @@ package struct AssignedSlice {
     package Value forFill(Reading)(ref Reading reading) {
         import snakebite.frontends.rules.order: canAssign;
 
+        if (_operands.slice.isUnreachable)
+            return _operands.slice;
         const hasBounds = hasBounds(reading, _node);
         const valueEnd = reading.position;
         // The check of the bounds also runs the first bound again.
@@ -3161,7 +3184,8 @@ package AssignedSlice assignedSlice(Reading)(
         );
         if (reading.isInvalid)
             return AssignedSlice.init;
-        result._isOnce = hasCheck(reading, result._operands, node);
+        result._isOnce = !result._operands.slice.isUnreachable
+            && hasCheck(reading, result._operands, node);
     } else {
         // dmd drops the `[]` and assigns to the left operand.
         if (reading.node(base).kind == Node.Kind.assign
@@ -3301,6 +3325,15 @@ private SliceOperands sliceOperands(Reading)(
     operands.end = boundAt(reading, dollar, parts.end);
     if (reading.isInvalid)
         return operands;
+    if (elements.isUnreachable || first.isUnreachable
+            || operands.end.isUnreachable) {
+        const element = reading.elaboration.nextOf(array.type);
+        const type = reading.elaboration.arrayOf(element);
+        operands.slice = Value.unreachable(type);
+        if ((isLast && !isAssigned) || (isLate && !needsLength))
+            reading.exchange(arrayCode.first, arrayCode.end);
+        return operands;
+    }
     if (isLast && isAssigned) {
         const isOrderSeen =
             canChange(reading, node) || canFail(reading, operands, node);
@@ -3422,6 +3455,8 @@ private Value part(Reading)(
     import snakebite.frontends.rules.pointers: isPointer;
 
     const slice = operands.slice;
+    if (slice.isUnreachable)
+        return slice;
     const first = operands.first;
     const end = operands.end;
     const isOfPointer = isPointer(reading, slice);
@@ -3545,12 +3580,14 @@ package Value sliceOfArray(Reading)(
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const type = elaboration.arrayOf(elaboration.nextOf(array.type));
+    if (array.isUnreachable)
+        return Value.unreachable(type);
     if (!array.hasAddress && Reading.hasCode)
         reading.notImplemented(
             node,
             "a slice of a static array that is not a variable",
         );
-    const type = elaboration.arrayOf(elaboration.nextOf(array.type));
     const place = reading.temporary(type);
     reading.loadWord(
         place + arrayLengthOffset,

@@ -1346,14 +1346,16 @@ package(snakebite) struct CodeWriter {
         loadWord(sourceLength, cast(long) fileLength);
         const location = fileAndLine(fileName, line);
         enum calleeOffset = 0;
+        enum fileArgument = 0;
+        enum lineArgument = 1;
         callNative(
             plan,
             [
                 Arg(message + arrayLengthOffset, calleeOffset, size_t.sizeof),
                 Arg(message + arrayPointerOffset, calleeOffset, size_t.sizeof),
                 Arg(sourceLength, calleeOffset, size_t.sizeof),
-                location[0],
-                location[1],
+                location[fileArgument],
+                location[lineArgument],
             ],
             /*returnWidth*/ 0,
             discardResult,

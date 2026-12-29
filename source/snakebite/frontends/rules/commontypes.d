@@ -52,10 +52,14 @@ package Nullable!Type commonTypeOf(Lookup)(
 ) {
     const left = first._type;
     const right = second._type;
-    if (left == right || right.isAny(BasicType.noreturn_))
+    if (left == right)
         return left.found;
-    if (left.isAny(BasicType.noreturn_))
-        return right.found;
+    const leftNeverReturns = left.isAny(BasicType.noreturn_);
+    if (leftNeverReturns || right.isAny(BasicType.noreturn_)) {
+        const other = leftNeverReturns ? right : left;
+        // DMD needs an initial value of the other type for this conversion.
+        return other.isAny(BasicType.void_) ? Nullable!Type.init : other.found;
+    }
     if (left.isAny(BasicType.void_) || right.isAny(BasicType.void_))
         return Type(BasicType.void_).found;
     if (first._isLiteral || second._isLiteral)

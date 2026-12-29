@@ -386,6 +386,8 @@ package Value floatingArithmetic(Reading)(
     import snakebite.language.operators.floating: keepsExcess;
 
     const type = operands.type;
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(type));
     if (operands.areConstant) {
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
@@ -535,6 +537,8 @@ package Value floatingComparison(Reading)(
     import snakebite.frontends.rules.operators:
         comparisonOf, isIdentity, writeCombination;
 
+    if (operands.isUnreachable)
+        return Value.unreachable(Type(BasicType.bool_));
     if (operands.areConstant)
         return Value.ofConstant(
             foldedComparison(reading, operator, operands),

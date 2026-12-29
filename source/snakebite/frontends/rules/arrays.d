@@ -163,6 +163,10 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
+        if (target.slice.isUnreachable || from.isUnreachable) {
+            target.slice = Value.unreachable(target.slice.type);
+            return;
+        }
         // dmd accepts some strings with another length than their target.
         if (from.isText && !target.slice.canHaveLengthOf(from))
             reading.notImplemented(node, "a string with another length");
@@ -230,7 +234,7 @@ private void assignElements(Reading)(
         target.finish(reading, isFill);
         if (reading.isInvalid)
             return;
-        if (loaded.isUnreachable) {
+        if (target.slice.isUnreachable || loaded.isUnreachable) {
             target.slice = Value.unreachable(target.slice.type);
             return;
         }

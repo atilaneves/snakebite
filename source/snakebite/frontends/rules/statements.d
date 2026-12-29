@@ -1327,7 +1327,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.arrays:
         ArrayTarget, IsInitial, storeArray, valueFor;
     import snakebite.frontends.rules.contexts: giveContexts;
-    import snakebite.frontends.rules.expressions: anyOperand;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand;
     import snakebite.frontends.rules.functions: checkInout, checkType;
     import snakebite.frontends.rules.layouts: hasPointers, innermost;
     import snakebite.frontends.rules.typeconversions: conversionOf, Match;
@@ -1365,7 +1365,7 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
         }
         if (isBraced)
             reading.notImplemented(node, "`{ a: b }` with no type");
-        value = anyOperand(reading, parts.initializer);
+        value = anyOperand(reading, parts.initializer, AllowsNoreturn.yes);
         type = reading.elaboration.qualified(value.type, qualifiers.get);
         checkQualified(reading, value, type, parts.initializer);
         value = value.isUsable ? value.reinterpreted(type) : value;
@@ -1650,6 +1650,10 @@ private Flow expressionStatement(Reading)(
     if (!result.value.type.isAny(BasicType.noreturn_))
         return flowSince(reading, start);
     reading.fieldsSet.addHalt;
+    // DMD's block exit rule stops at a direct failing assertion. The message
+    // still counts inside the full expression, where it can end a temporary.
+    if (reading.node(unmixed(reading, expression)).kind == Node.Kind.assert_)
+        reading.excludeThrowsSince(start);
     // `auto`: the call can throw.
     auto flow = Flow.of(ending);
     if (reading.hasThrowSince(start))

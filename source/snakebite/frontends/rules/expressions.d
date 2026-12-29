@@ -837,7 +837,7 @@ package Value castTo(Reading)(
 private bool needsCast(in ref Value value, in BasicType type)
     @safe @nogc nothrow pure
 {
-    return value.isUsable && !value.type.isAny(type);
+    return (value.isUsable || value.isUnreachable) && !value.type.isAny(type);
 }
 
 
@@ -862,6 +862,8 @@ private Value castWithChange(Reading)(
     import snakebite.language.operators.integral: integralCast;
     import snakebite.native.value: CastKind;
 
+    if (value.isUnreachable)
+        return Value.unreachable(Type(type));
     if (value.basic == type)
         return withoutType(value);
     if (value.basic.isFloating || type.isFloating)

@@ -22,7 +22,7 @@ import snakebite.frontends.rules.floating:
     hasExcessAs, roundedArms, unifiedNumbers;
 import snakebite.frontends.rules.operators:
     BoolOperands, comparisonOf, foldedOperands, isComparison, isIdentity,
-    Operands, operandsOf, unified, wordsOf;
+    Operands, operandsOf, resultOfAll, unified, wordsOf;
 import snakebite.frontends.rules.pointers: makeCondition;
 import snakebite.frontends.rules.ranges: unionOf;
 import snakebite.frontends.rules.reading: Wanted;
@@ -55,14 +55,19 @@ package struct Condition {
             : Nullable!Type.init;
         return Condition(value.truth, value.isConstant, type);
     }
+}
 
-    // D preserves the left operand's `noreturn` type through `&&` and `||`.
-    package Value asUnreachableLogical() const @safe @nogc nothrow pure {
-        const type = unreachableType.get;
-        return type.isAny(BasicType.noreturn_)
-            ? Value.unreachable
-            : Value.unreachable(Type(BasicType.bool_));
-    }
+
+// D checks the right operand but preserves a left operand of type `noreturn`.
+package Value unreachableLogical(Reading, Read)(
+    ref Reading reading,
+    in Condition left,
+    scope Read readRight,
+) {
+    reading.readDropped(readRight);
+    return left.unreachableType.get.isAny(BasicType.noreturn_)
+        ? Value.unreachable
+        : Value.unreachable(Type(BasicType.bool_));
 }
 
 
@@ -403,10 +408,10 @@ private Condition branchOnRight(Reading)(
 
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
-    if (!left.unreachableType.isNull) {
-        reading.readDropped({ expression(reading, rightNode); });
-        return Condition.of(left.asUnreachableLogical);
-    }
+    if (!left.unreachableType.isNull)
+        return Condition.of(unreachableLogical(
+            reading, left, { expression(reading, rightNode); },
+        ));
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Condition right;
@@ -485,6 +490,8 @@ private Condition branchOnComparison(Reading)(
     auto operands = operandsOf(reading, node);
     if (reading.isInvalid)
         return Condition.init;
+    if (operands.isUnreachable)
+        return Condition.of(resultOfAll(reading, node, operands));
     const words = wordsOf(reading, node, operands);
     const areFloating = operands.areFloating;
     if (!words.isNull)
@@ -592,10 +599,10 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
 
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
-    if (!left.unreachableType.isNull) {
-        reading.readDropped({ expression(reading, rightNode); });
-        return left.asUnreachableLogical;
-    }
+    if (!left.unreachableType.isNull)
+        return unreachableLogical(
+            reading, left, { expression(reading, rightNode); },
+        );
     // Reads the right operand, and converts it.
     Value rightValue() {
         // `auto`: it becomes a condition.
@@ -1077,13 +1084,7 @@ private Value withUnreachableArm(Reading)(
     in Value other,
     in NodeIndex node,
 ) {
-    const type = commonTypeOf(
-        *reading.elaboration,
-        reading.source,
-        node,
-        armOf(*reading.elaboration, selected),
-        armOf(*reading.elaboration, other),
-    );
+    const type = typeOfConditionalArms(reading, selected, other, node);
     if (type.isNull)
         return reading.invalid;
     if (selected.isUnreachable)
@@ -1096,6 +1097,23 @@ private Value withUnreachableArm(Reading)(
     auto value = implicitlyConverted(reading, selected, type.get, node);
     value.addressable = Addressable.no;
     return value.withoutName;
+}
+
+
+// The common type of two arms, with or without a result in a frame.
+package Nullable!Type typeOfConditionalArms(Reading)(
+    ref Reading reading,
+    auto ref in Value first,
+    auto ref in Value second,
+    in NodeIndex node,
+) {
+    return commonTypeOf(
+        *reading.elaboration,
+        reading.source,
+        node,
+        armOf(*reading.elaboration, first),
+        armOf(*reading.elaboration, second),
+    );
 }
 
 
@@ -1192,13 +1210,7 @@ private Value choiceOfTwoTypes(Reading)(
             node,
             "a `?:` with arms of two types that are not integers",
         );
-    const type = commonTypeOf(
-        *reading.elaboration,
-        reading.source,
-        node,
-        armOf(*reading.elaboration, first),
-        armOf(*reading.elaboration, second),
-    );
+    const type = typeOfConditionalArms(reading, first, second, node);
     if (type.isNull)
         return reading.invalid;
     if (type.get.isAny(BasicType.void_))

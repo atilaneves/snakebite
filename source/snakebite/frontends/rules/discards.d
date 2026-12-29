@@ -9,7 +9,7 @@ import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
     Condition, decidingValueOf, joined, logicalStart,
-    stopAtAssignmentOfTwoTypes;
+    stopAtAssignmentOfTwoTypes, typeOfConditionalArms, unreachableLogical;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -302,10 +302,11 @@ private Discarded discardedLogical(Reading)(
     const start = logicalStart(reading);
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
-    if (!left.unreachableType.isNull) {
-        reading.readDropped({ discarded(reading, rightNode); });
-        return Discarded(left.asUnreachableLogical, Use.effect);
-    }
+    if (!left.unreachableType.isNull)
+        return Discarded(
+            unreachableLogical(reading, left, { discarded(reading, rightNode); }),
+            Use.effect,
+        );
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Discarded right;
@@ -386,6 +387,19 @@ private Discarded discardedConditional(Reading)(
     joinPaths(reading, setInFirst);
     reading.resolveHere(end);
 
+    if (first.value.isUnreachable || second.value.isUnreachable) {
+        const type = typeOfConditionalArms(reading, first.value, second.value, node);
+        if (type.isNull) {
+            reading.invalid;
+            return Discarded.init;
+        }
+        const canFinish = (truth != Truth.alwaysFalse && !first.value.isUnreachable)
+            || (truth != Truth.alwaysTrue && !second.value.isUnreachable);
+        // `auto`: the type also matters when the result is discarded.
+        auto value = canFinish ? Value.init : Value.unreachable(type.get);
+        value.type = type.get;
+        return Discarded(value, Use.accepted);
+    }
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))
         reading.notImplemented(
             node,

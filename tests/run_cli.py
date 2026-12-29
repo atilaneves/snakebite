@@ -11493,8 +11493,9 @@ void main() {{
     assert re.search(r"app\.d(?:\(8\)|:8)", result.stderr)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 def test_assertion_literal_message_requires_a_character_slice(
-    tmp_path: Path,
+    tmp_path: Path, runner: str,
 ) -> None:
     write(
         tmp_path / "app" / "app.d",
@@ -11505,11 +11506,17 @@ def test_assertion_literal_message_requires_a_character_slice(
         """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode == 0, output(result)
 
 
-def test_noreturn_assertion_in_a_conditional_arm(tmp_path: Path) -> None:
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_noreturn_assertion_in_a_conditional_arm(
+    tmp_path: Path, runner: str,
+) -> None:
     write(
         tmp_path / "app" / "app.d",
         """
@@ -11527,11 +11534,17 @@ def test_noreturn_assertion_in_a_conditional_arm(tmp_path: Path) -> None:
         """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode == 0, output(result)
 
 
-def test_noreturn_assertion_in_a_folded_conditional_arm(tmp_path: Path) -> None:
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_noreturn_assertion_in_a_folded_conditional_arm(
+    tmp_path: Path, runner: str,
+) -> None:
     write(
         tmp_path / "app" / "app.d",
         """
@@ -11545,12 +11558,16 @@ def test_noreturn_assertion_in_a_folded_conditional_arm(tmp_path: Path) -> None:
         """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 def test_noreturn_assertion_in_a_compile_time_conditional_arm(
-    tmp_path: Path,
+    tmp_path: Path, runner: str,
 ) -> None:
     write(
         tmp_path / "app" / "app.d",
@@ -11562,16 +11579,203 @@ def test_noreturn_assertion_in_a_compile_time_conditional_arm(
                     assert(0, "non-null pointer at compile time"))
                 : value is null ? 0 : 27;
         }
+        enum nullDigest = digest(null);
+        static assert(nullDigest == 0);
         void main() {
+            assert(digest(null) == 0);
             int value;
             assert(digest(&value) == 27);
-            assert(digest(null) == 0);
         }
         """,
     )
 
-    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    if runner == "ctfe":
+        assert result.returncode == 1, output(result)
+        assert "non-null pointer at compile time" in result.stderr
+    else:
+        assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_noreturn_and_void_conditional_arms_do_not_mix(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        bool choose;
+        static assert(!__traits(compiles, false ? assert(0) : assert(true)));
+        static assert(!__traits(compiles, choose ? assert(true) : assert(0)));
+        static assert(!__traits(compiles, (bool takeFirst) {
+            takeFirst ? assert(0) : assert(true);
+        }));
+        static assert(__traits(compiles, (bool takeFirst) {
+            takeFirst ? assert(0) : assert(0);
+        }));
+        void main() {}
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
     assert result.returncode == 0, output(result)
+
+
+# CTFE cannot call the external puts used to show evaluation order.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize("expression, type_name, lines", [
+    pytest.param('array[assert(false, "bottom")]', 'int', [], id="index"),
+    pytest.param('values()[$ + assert(false, "bottom")]', 'int', ['array'],
+                 id="index-with-length"),
+    pytest.param('values()[assert(false, "bottom") .. count()]', 'int[]',
+                 ['array'], id="lower-bound"),
+    pytest.param('values()[count() .. assert(false, "bottom")]', 'int[]',
+                 ['array', 'count'], id="upper-bound"),
+    pytest.param('new int[](assert(false, "bottom"))', 'int[]', [],
+                 id="array-extent"),
+    pytest.param('count() + assert(false, "bottom")', 'int', ['count'],
+                 id="arithmetic"),
+    pytest.param('count() == assert(false, "bottom")', 'bool', ['count'],
+                 id="equality"),
+    pytest.param('[count(), assert(false, "bottom"), count()]', 'int[]',
+                 ['count'], id="literal"),
+    pytest.param('[assert(false, "bottom"), count()]', 'int[]', [],
+                 id="literal-first"),
+])
+def test_noreturn_operand_preserves_type_and_evaluation_order(
+    tmp_path: Path, runner: str, expression: str, type_name: str, lines: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+import core.stdc.stdio: puts;
+int[] values() {{ puts("array"); return null; }}
+int count() {{ puts("count"); return 1; }}
+{type_name} run(int[] array) {{
+    static assert(is(typeof({expression}) == {type_name}));
+    return {expression};
+}}
+void main() {{
+    puts("before");
+    run(null);
+    puts("after");
+}}
+""",
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 1, output(result)
+    assert guest_lines(result) == ["before", *lines], output(result)
+    assert "bottom" in result.stderr
+
+
+# CTFE cannot call the external puts used to show whether the operand runs.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize("expression, status, lines", [
+    pytest.param('(new int[](assert(false, "bottom"))).length', 1, [],
+                 id="dynamic-length"),
+    pytest.param('[count(), assert(false, "bottom")].length', 0, ['after'],
+                 id="literal-length"),
+])
+def test_noreturn_array_operand_under_length(
+    tmp_path: Path, runner: str, expression: str, status: int, lines: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+import core.stdc.stdio: puts;
+int count() {{ puts("count"); return 1; }}
+void main() {{
+    puts("before");
+    const length = {expression};
+    assert(length == 2);
+    puts("after");
+}}
+""",
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == status, output(result)
+    assert guest_lines(result) == ["before", *lines], output(result)
+    if status != 0:
+        assert "bottom" in result.stderr
+
+
+# CTFE cannot call the external puts used to show which code runs.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_failing_assertion_statement_in_nested_function(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+        string message() { puts("message"); return "bottom"; }
+        void main() {
+            auto run() { assert(false, message()); }
+            try { run(); } finally { puts("finally"); }
+        }
+        """,
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 1, output(result)
+    assert guest_lines(result) == ["message"], output(result)
+    assert "bottom" in result.stderr
+
+
+# CTFE cannot call the external puts used to show the copies and cleanup.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize("message, lines", [
+    pytest.param('"bottom"', ["copy", "drop"], id="assertion"),
+    pytest.param('raise()', ["copy", "message", "drop", "drop"],
+                 id="message-exception"),
+])
+def test_noreturn_argument_preserves_copy_lifetime(
+    tmp_path: Path, runner: str, message: str, lines: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+import core.stdc.stdio: puts;
+struct Token {{
+    int number;
+    this(this) {{ puts("copy"); }}
+    ~this() {{ puts("drop"); }}
+}}
+string raise() {{ puts("message"); throw new Exception("bottom"); }}
+void consume(Token token, int number) {{ puts("consumed"); }}
+void main() {{
+    Token token;
+    consume(token, assert(false, {message}));
+}}
+""",
+    )
+
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 1, output(result)
+    assert guest_lines(result) == lines, output(result)
+    assert "bottom" in result.stderr
 
 
 @pytest.mark.parametrize("statement", [

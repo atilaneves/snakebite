@@ -205,6 +205,8 @@ private Value newArray(Reading)(
         reading.notImplemented(node, "a new array of `void`");
     reading.findings.nogc = Finding.broken;
     reading.addEffect;
+    if (length.isUnreachable)
+        return Value.unreachable(type);
     const place = reading.temporary(type);
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg;

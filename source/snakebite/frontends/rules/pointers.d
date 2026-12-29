@@ -122,6 +122,8 @@ package Value moved(Reading)(
     const isMoved = !index.isConstant || index.constant != 0;
     if (isMoved)
         reading.findings.safe = Finding.broken;
+    if (pointer.isUnreachable || index.isUnreachable)
+        return Value.unreachable(pointer.type);
     stopNext(reading, node, StoppedOperation.pointerArithmetic);
     const offset = byteOffset(
         reading,

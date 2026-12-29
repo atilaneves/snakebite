@@ -740,7 +740,9 @@ package(snakebite.frontends) struct Value {
     }
 
     // The expression has `type`, but execution never reaches its result.
-    package static Value unreachable(in Type type = Type(BasicType.noreturn_)) {
+    package static Value unreachable(in Type type = Type(BasicType.noreturn_))
+        @safe @nogc nothrow pure
+    {
         Value value;
         value._location = Location.unreachable;
         value.type = type;
@@ -843,7 +845,7 @@ package(snakebite.frontends) struct Value {
         return _location != Location.nowhere && !isUnreachable;
     }
 
-    package bool isUnreachable() const {
+    package bool isUnreachable() const @safe @nogc nothrow pure {
         return _location == Location.unreachable;
     }
 

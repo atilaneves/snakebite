@@ -2036,14 +2036,20 @@ private PassedOwners passArguments(Reading)(
         return passedArguments(
             reading, function_, actual, firstCalled, reachesCall,
         );
-    // These calls can have effects before a later argument ends evaluation.
-    // Their temporaries belong to the full expression until it ends.
+    // The arguments that were made still have their ordinary owners. A later
+    // throw protects an argument that the callee would destroy, as recorded
+    // while reading the arguments.
+    const parameters = reading.elaboration.parametersOf(function_);
     const end = reading.elaboration.callArguments.length;
     foreach (i; firstCalled .. end) {
         // `auto`: settling the argument changes it.
         auto argument = &reading.elaboration.callArguments[i];
         reading.settle(argument.value);
-        kept(reading, argument.value, argument.node);
+        const index = i - firstCalled;
+        if (index < parameters.length && !parameters[index].isRef)
+            argumentOf(reading, argument.value, argument.node);
+        else
+            kept(reading, argument.value, argument.node);
     }
     reading.uncoded({
         passedArguments(reading, function_, actual, firstCalled, reachesCall);
