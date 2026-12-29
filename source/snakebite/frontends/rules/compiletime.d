@@ -4,7 +4,8 @@ module snakebite.frontends.rules.compiletime;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, Reads, Scope, SelectionRead;
 import snakebite.frontends.rules.enums: successorAt;
 import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
@@ -31,6 +32,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
     in bool isSelection = false,
 ) {
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Meaning.pendingSelection;
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.basicType)
         return Meaning(Type(scope_.node(node).type));
@@ -42,7 +45,10 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         if (known.isValid)
             return known;
     }
-    return anyMeaningOf(elaboration, scope_, node, target, isSelection);
+    const selects = isSelection
+        || elaboration.selectionRead == SelectionRead.looking;
+    const meaning = anyMeaningOf(elaboration, scope_, node, target, selects);
+    return elaboration.selectionResult(meaning);
 }
 
 
@@ -503,16 +509,8 @@ package Nullable!bool truthOf(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = valueMeaningOf(elaboration, scope_, node);
-    return truthOfValue(elaboration, scope_, node, meaning);
-}
-
-
-private Nullable!bool truthOfValue(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Meaning meaning,
-) {
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Nullable!bool.init;
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -585,54 +583,34 @@ package Nullable!bool staticCondition(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
-    bool* pendingSelection = null,
 ) {
     import snakebite.frontends.rules.mixins: ofPart;
 
-    Nullable!bool readOperand(
-        ref Elaboration!Lookup elaboration,
-        in Scope scope_,
-        in NodeIndex node,
-    ) {
-        return staticCondition(elaboration, scope_, node, pendingSelection);
-    }
     const inside = scope_.reading(Reads.whatDecides);
     final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
         case not: {
             const operand = scope_.firstChild(node);
-            const truth = readOperand(elaboration, inside, operand);
+            const truth = staticCondition(elaboration, inside, operand);
             return truth.isNull ? truth : nullable(!truth.get);
         }
         case logical:
-            return logicalTruth!readOperand(elaboration, inside, node);
+            return logicalTruth!staticCondition(elaboration, inside, node);
         case conditional: {
             const parts = scope_.parts!ConditionalParts(node);
-            const truth = readOperand(elaboration, inside, parts.condition);
+            const truth = staticCondition(elaboration, inside, parts.condition);
             if (truth.isNull)
                 return truth;
             const chosen = truth.get ? parts.first : parts.second;
-            return readOperand(elaboration, inside, chosen);
+            return staticCondition(elaboration, inside, chosen);
         }
         case mixedPart:
-            return ofPart!readOperand(
+            return ofPart!staticCondition(
                 elaboration,
                 scope_,
                 node,
                 Nullable!bool.init,
             );
-        case is_:
-            if (pendingSelection !is null) {
-                const result = meaningOf(
-                    elaboration, inside, node, null, /*isSelection*/ true,
-                );
-                if (result == Meaning.pendingSelection) {
-                    *pendingSelection = true;
-                    return Nullable!bool.init;
-                }
-                return truthOfValue(elaboration, inside, node, result);
-            }
-            goto case boolean;
-        case boolean, other:
+        case boolean, is_, other:
             return truthOf(elaboration, inside, node);
     }
 }

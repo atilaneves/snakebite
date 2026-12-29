@@ -9,7 +9,7 @@ import snakebite.frontends.rules.analysisorder:
     checkIsAnalysed, checkIsReached, DeclarationPhase, declarationPhase,
     DeclarationSite, NameUse, progressAtUse, stopAtHidden;
 import snakebite.frontends.rules.elaboration:
-    Elaboration, orderOfAnalysis, Scope;
+    Elaboration, orderOfAnalysis, Scope, SelectionRead;
 import snakebite.frontends.rules.importedmodules: OnlyPublic;
 import snakebite.frontends.rules.meanings: InstanceIndex, Meaning;
 import snakebite.frontends.rules.modulepaths: ModulePath;
@@ -744,6 +744,8 @@ package Meaning moduleMeaning(Lookup)(
     in NodeIndex node,
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
 ) {
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Meaning.pendingSelection;
     const known = elaboration.meaningOfName(scope_.module_, name);
     if (target is null && known.isValid && canUseCachedName(elaboration, scope_, name)) {
         clearExportedSearch(elaboration, scope_.module_);
@@ -773,6 +775,8 @@ package Meaning moduleMeaningAt(Lookup)(
     in NameRead read = NameRead.lookup,
     DeclarationSite* target = null,
 ) {
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Meaning.pendingSelection;
     const isLookup = read == NameRead.lookup || read == NameRead.selection;
     // The replay can read this name in an earlier declaration.
     if (isLookup
@@ -798,8 +802,11 @@ package Meaning moduleMeaningAt(Lookup)(
     if (read != NameRead.checkAlias)
         elaboration.bindName(scope_.module_, name, Meaning.inProgress);
     const numOrderedUses = elaboration.numOrderedUses;
-    const use = NameUse(scope_.module_, position, read == NameRead.selection);
-    const meaning = found(elaboration, scope_, name, use, target);
+    const isSelection = read == NameRead.selection
+        || (isLookup && elaboration.selectionRead == SelectionRead.looking);
+    const use = NameUse(scope_.module_, position, isSelection);
+    const result = found(elaboration, scope_, name, use, target);
+    const meaning = elaboration.selectionResult(result);
     const isOrdered = elaboration.numOrderedUses != numOrderedUses;
     // A declaration keeps its meaning when a use analysed it before its
     // turn. The place of a lookup alone gives no such guarantee.
@@ -1055,7 +1062,8 @@ package Meaning memberOfModule(Lookup)(
     const path = base.modulePath;
     const part = elaboration.pathIn(path, identifier);
     const user = elaboration.scopeOf(scope_.module_);
-    const isSelection = read == QualifiedRead.selection;
+    const isSelection = read == QualifiedRead.selection
+        || elaboration.selectionRead == SelectionRead.looking;
     const use = NameUse(scope_.module_, scope_.positionOf(node), isSelection);
     if (sees(elaboration, user, part, IsWhole.no, use))
         return moduleAs(elaboration, user, part, use);
@@ -1095,7 +1103,7 @@ package Meaning memberOfModule(Lookup)(
     if (from.isNone)
         return Meaning.invalid;
     const access = isSelection ? NameAccess.selection : NameAccess.qualified;
-    if (read != QualifiedRead.expression) {
+    if (isSelection || read != QualifiedRead.expression) {
         // DMD first searches a type path without analysing the module.
         // Only a miss makes it try the path as an expression.
         const direct = searchModule(
@@ -1288,8 +1296,11 @@ private imported!"snakebite.frontends.rules.meanings".Meaning resolvedDeclaratio
     // `auto`: running the code consumes its writer.
     auto prepared = progress.takeInitializer(site);
     if (prepared is null) {
-        const meaning = moduleDeclaration(elaboration, scope_, site.declaration);
-        progress.noteResolvedTarget(site, Found(meaning, site));
+        const declared =
+            moduleDeclaration(elaboration, scope_, site.declaration);
+        const meaning = elaboration.selectionResult(declared);
+        if (meaning != Meaning.pendingSelection)
+            progress.noteResolvedTarget(site, Found(meaning, site));
         return meaning;
     }
     progress.noteResolvedTarget(site, Found(Meaning.inProgress, site));
@@ -1459,7 +1470,10 @@ private Presence conditionPresence(Lookup)(
     in ConditionRead read = ConditionRead.lookup,
 ) {
     import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
 
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Presence.uncertain;
     if (condition.isNone)
         return Presence.present;
     const state = scope_.condition(condition).state;
@@ -1490,11 +1504,11 @@ private Presence conditionPresence(Lookup)(
     );
     const item = scope_.condition(condition);
     const atCondition = elaboration.analyseAt(scope_, item.start);
-    bool pendingSelection;
-    const truth = isSelection
-        ? staticCondition(elaboration, scope_, item.node, &pendingSelection)
-        : staticCondition(elaboration, scope_, item.node);
-    if (pendingSelection) {
+    const readSelection =
+        isSelection ? SelectionRead.looking : SelectionRead.ordinary;
+    const savedRead = elaboration.selectionRead.setUntilEnd(readSelection);
+    const truth = staticCondition(elaboration, scope_, item.node);
+    if (elaboration.selectionRead == SelectionRead.pending) {
         elaboration.setState(scope_.module_, condition, state);
         return Presence.uncertain;
     }
@@ -2031,6 +2045,8 @@ private Found searchModule(Lookup)(
     in NameUse use,
     in OnlyPublic onlyPublic = OnlyPublic.yes,
 ) {
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Found(Meaning.pendingSelection);
     if (elaboration.setSearched(from, /*isSearched*/ true))
         return Found.init;
     scope(exit) elaboration.setSearched(from, /*isSearched*/ false);
@@ -2055,6 +2071,8 @@ private Found searchModule(Lookup)(
     const found = own.isNull
         ? importedMeaning(elaboration, scope_, identifier, onlyPublic, use)
         : own.get;
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Found(Meaning.pendingSelection);
     if (progress !is null && !found._hasError
             && found._meaning != Meaning.pendingSelection)
         progress.cacheSearch(from, identifier, onlyPublic, found);

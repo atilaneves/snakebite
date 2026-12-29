@@ -644,9 +644,11 @@ private Value baseValueOf(Reading)(
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.expressions: checkRunnable;
 
+    const meaning = reading.elaboration.selectionResult(entity.meaning);
+    if (meaning == Meaning.pendingSelection)
+        return reading.invalid;
     if (entity.isValue)
         return readValue(reading, entity.value, node);
-    const meaning = entity.meaning;
     if (meaning.isField) {
         const canBeValid = !Reading.hasCode || isInContext(reading, node)
             || isAmongMembers(reading);

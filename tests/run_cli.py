@@ -12723,14 +12723,6 @@ def test_name_uses_dmd_declaration_order(
             "alias Handle = Word*;\n", False,
             id="unused_pointer_type_after_field_type_lookup",
         ),
-        pytest.param(
-            "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n",
-            "static if (is(Marker)) alias LocalWord = ulong;\n"
-            "else alias LocalWord = ubyte;\n"
-            "alias Handle = LocalWord;\n",
-            False,
-            id="unused_selection_with_an_untraced_condition",
-        ),
     ],
 )
 def test_selective_import_resolves_an_alias_after_its_provider(
@@ -12752,11 +12744,41 @@ def test_selective_import_resolves_an_alias_after_its_provider(
         {
             "app/ma.d": app,
             "lib/handles.d": earlier + "import sizes;\n" + alias_declarations,
-            "lib/sizes.d": "static if (true) { alias Word = ulong;"
-            " alias Marker = int; }\nenum probe = 1;\n",
+            "lib/sizes.d": (
+                "static if (true) alias Word = ulong;\nenum probe = 1;\n"
+            ),
         },
         expression,
         expected,
+    )
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "condition", ["is(Marker)", "present", "present == true"],
+)
+def test_unused_selective_import_can_depend_on_an_untraced_condition(
+    tmp_path: Path, runner: str, condition: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": "import handles : Handle;\n",
+            "lib/handles.d": (
+                "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n"
+                "import sizes;\n"
+                f"static if ({condition}) alias LocalWord = ulong;\n"
+                "else alias LocalWord = ubyte;\n"
+                "alias Handle = LocalWord;\n"
+            ),
+            "lib/sizes.d": (
+                "static if (true) { alias Marker = int; enum present = true; }\n"
+                "enum probe = 1;\n"
+            ),
+        },
+        "0",
+        0,
     )
 
 
