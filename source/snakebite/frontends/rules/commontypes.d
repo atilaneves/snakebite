@@ -224,10 +224,14 @@ private void demandAliases(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.aggregates: demandFields;
+    import snakebite.frontends.rules.aggregates: aliasThisField, demandFields;
 
     if (elaboration.kindOf(type).isAggregate)
         demandFields(elaboration, type);
+    if (!aliasThisField(elaboration, type).isNone)
+        elaboration.notImplementedAt(
+            type, "a common type through `alias this`",
+        );
 }
 
 

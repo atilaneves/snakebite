@@ -106,8 +106,10 @@ private Meaning declared(Lookup)(
                 ),
             );
         case alias_: {
-            const value = scope_.parts!AliasParts(node).value;
-            return aliasedMeaning(elaboration, scope_, value);
+            const parts = scope_.parts!AliasParts(node);
+            return isAliasThis(scope_, node)
+                ? aliasThisTarget(elaboration, scope_, parts.value)
+                : aliasedMeaning(elaboration, scope_, parts.value);
         }
         case enumType:
             return declaredEnum(elaboration, scope_, node);
@@ -145,6 +147,40 @@ private Meaning declared(Lookup)(
                 text(kind, " declares no alias, constant or template"),
             );
     }
+}
+
+private bool isAliasThis(in Scope scope_, in NodeIndex node)
+    @safe @nogc nothrow pure
+{
+    import snakebite.frontends.syntax.declarations: aliasThisIdentifier;
+
+    return scope_.node(node).kind == Node.Kind.alias_
+        && scope_.identifierAt(scope_.parts!AliasParts(node).name)
+            == aliasThisIdentifier;
+}
+
+
+private Meaning aliasThisTarget(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates: aggregateOfMembers, memberOf;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+    const owner = aggregateOfMembers(elaboration, scope_.instance);
+    if (owner.isNull)
+        scope_.notImplemented(node, "`alias this` without an aggregate");
+    const name = scope_.identifierAt(node);
+    const target = memberOf(elaboration, owner.get, name, scope_, node);
+    if (!target.isValid)
+        return Meaning.invalid;
+    if (!target.isField)
+        scope_.notImplemented(node, "`alias this` to something other than a field");
+    const type = elaboration.field(target.field).type;
+    if (conversionOf(elaboration, owner.get, type) != Match.none)
+        return Meaning.invalid;
+    return target;
 }
 
 
@@ -526,7 +562,8 @@ private bool declareMember(Lookup)(
     }
     const known = elaboration.meaningIn(scope_, item.memberSlot);
     // The rules read the fields before.
-    if (known.isField)
+    const isForwarding = isAliasThis(scope_, node);
+    if (known.isField && !isForwarding)
         return false;
     const isKnown = known != Meaning.unset;
     const first = isKnown || isConditional
@@ -570,6 +607,8 @@ private bool declareMember(Lookup)(
     // Two imports can give the same thing to a name.
     if (item.kind == Node.Kind.importedName)
         scope_.notImplemented(node, secondDeclaration);
+    if (isForwarding)
+        return known == declared(elaboration, scope_, node);
     return item.kind == Node.Kind.alias_
         && isSameAlias(elaboration, scope_, node, first);
 }

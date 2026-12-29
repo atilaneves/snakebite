@@ -10,7 +10,7 @@ import snakebite.frontends.rules.layouts: Layout;
 import snakebite.frontends.rules.meanings: FieldIndex, InstanceIndex, Meaning;
 import snakebite.frontends.rules.properties: namesOfNoMember;
 import snakebite.frontends.rules.typetable:
-    isAggregate, isClassOrInterface, Type, TypeTable;
+    hasMembers, isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, NodeIndex, TemplateIndex;
@@ -812,6 +812,8 @@ private bool holdMemberNames(Lookup, NameMeaning)(
     ref bool[IdentifierNumber] held,
     scope NameMeaning nameMeaning,
 ) {
+    import snakebite.frontends.syntax.declarations: aliasThisIdentifier;
+
     const template_ = elaboration.instance(scope_.instance).template_;
     return eachActiveMember(elaboration, scope_, body_, (in NodeIndex member) {
         const item = scope_.node(member);
@@ -831,7 +833,7 @@ private bool holdMemberNames(Lookup, NameMeaning)(
         if (isMember(scope_, member)) {
             const identifier =
                 scope_.nameAt(template_, item.memberSlot).identifier;
-            if (identifier !in held) {
+            if (identifier != aliasThisIdentifier && identifier !in held) {
                 held[identifier] = true;
                 elaboration.hold(nameMeaning(identifier));
             }
@@ -957,6 +959,136 @@ package Meaning memberOf(Lookup)(
     return inherited;
 }
 
+// The member slot for the anonymous `alias this` declaration, or none.
+package MemberSlot aliasThisSlot(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.syntax.declarations: aliasThisIdentifier;
+
+    if (!elaboration.kindOf(type).hasMembers
+            || elaboration.aggregateOf(type).members.isNone)
+        return MemberSlot.init;
+    const own = elaboration.scopeOfMembers(type);
+    const record = elaboration.instance(own.instance).template_;
+    return own.slotOf(record, aliasThisIdentifier);
+}
+
+// The field named by the aggregate's active alias, or none.
+package FieldIndex aliasThisField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.declarations: demandMember;
+
+    const slot = aliasThisSlot(elaboration, type);
+    if (slot.isNone)
+        return FieldIndex.init;
+    const own = elaboration.scopeOfMembers(type);
+    demandFields(elaboration, type);
+    const known = elaboration.meaningIn(own, slot);
+    const target = known == Meaning.unset
+        ? demandMember(elaboration, own, slot)
+        : known;
+    return target.isField ? target.field : FieldIndex.init;
+}
+
+
+// The fields that reach a member through `alias this`, in order. The type
+// gives the qualifiers of the member's receiver after forwarding.
+package struct ForwardedMember {
+    package Meaning meaning = Meaning.unset;
+    package const(FieldIndex)[] fields;
+    package Type receiverType;
+}
+
+// Member lookup can dereference a pointer and use an alias of a base class.
+package enum AliasUse : bool { conversion, member }
+
+
+// Calls `visit` with each aliased field's type and the fields that reach it,
+// until the visitor says to stop or the path returns to a field it visited.
+package void eachAliasThisField(Lookup, Visit)(
+    ref Elaboration!Lookup elaboration,
+    Type type,
+    in AliasUse use,
+    scope Visit visit,
+) {
+    import std.algorithm.searching: canFind;
+
+    FieldIndex[] fields;
+    type = aliasReceiverType(elaboration, type, use);
+    while (true) {
+        const field = use == AliasUse.member
+            ? memberAliasField(elaboration, type)
+            : aliasThisField(elaboration, type);
+        if (field.isNone || fields.canFind(field))
+            return;
+        fields ~= field;
+        const target = elaboration.qualified(
+            elaboration.field(field).type, type.qualifiers,
+        );
+        type = aliasReceiverType(elaboration, target, use);
+        if (!visit(type, fields))
+            return;
+    }
+}
+
+
+private Type aliasReceiverType(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in AliasUse use,
+) {
+    const isIndirect = use == AliasUse.member
+        && elaboration.kindOf(type) == TypeTable.Kind.pointer;
+    return isIndirect ? elaboration.nextOf(type) : type;
+}
+
+
+private FieldIndex memberAliasField(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    import snakebite.frontends.rules.classes: firstOfClasses;
+
+    FieldIndex field;
+    elaboration.firstOfClasses!((in Type each) {
+        field = aliasThisField(elaboration, each);
+        return !field.isNone;
+    })(type);
+    return field;
+}
+
+
+// Looks for the member `name` through field aliases after ordinary lookup
+// did not find it. A rule needs the fields as well as the meaning to pass
+// the same receiver as an explicit access to the alias target.
+package ForwardedMember forwardedMemberOf(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+    in IdentifierNumber name,
+    in Scope scope_,
+    in NodeIndex node,
+) {
+    ForwardedMember result;
+    eachAliasThisField(
+        elaboration,
+        type,
+        AliasUse.member,
+        (in Type receiver, in FieldIndex[] fields) {
+            if (!elaboration.kindOf(receiver).hasMembers)
+                return false;
+            const meaning = memberOf(elaboration, receiver, name, scope_, node);
+            if (meaning == Meaning.unset)
+                return true;
+            result = ForwardedMember(meaning, fields, receiver);
+            return false;
+        },
+    );
+    return result;
+}
+
 
 // Checks that the class `type` sees the member `name` of a base class. dmd
 // looks for it from the module of the class too, and not only from the one of
@@ -1003,9 +1135,12 @@ package Meaning ownMemberOf(Lookup)(
 ) {
     import snakebite.frontends.rules.declarations: demandMember;
     import snakebite.frontends.rules.mixins: hasWaitingMixin, memberOf;
+    import snakebite.frontends.syntax.declarations: aliasThisIdentifier;
     import std.algorithm.searching: any;
     import std.conv: text;
 
+    if (name == aliasThisIdentifier)
+        return Meaning.unset;
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
     const state = readFields(elaboration, type);
     // Only a scope knows the names of the members before the types of the
