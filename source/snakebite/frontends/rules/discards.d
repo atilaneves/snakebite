@@ -7,9 +7,9 @@ private:
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
 import snakebite.frontends.rules.conditions:
-    assignmentOf, assignmentOfChosen, branchOn, branchOnLeft, checkCondition,
-    Condition, decidingValueOf, joined, logicalStart,
-    stopAtAssignmentOfTwoTypes, typeOfConditionalArms, unreachableLogical;
+    assignmentOf, assignmentOfChoice, assignmentOfChosen, branchOn, branchOnLeft,
+    checkCondition, commonOfConditionalArms, Condition, decidingValueOf,
+    joined, logicalStart, stopAtAssignmentOfTwoTypes, unreachableLogical;
 import snakebite.frontends.rules.expressions:
     assigned, castOfOther, castTo, expression;
 import snakebite.frontends.rules.operators: operatorOnOther;
@@ -391,16 +391,34 @@ private Discarded discardedConditional(Reading)(
     reading.resolveHere(end);
 
     if (first.value.isUnreachable || second.value.isUnreachable) {
-        const type = typeOfConditionalArms(reading, first.value, second.value, node);
-        if (type.isNull) {
+        const common = commonOfConditionalArms(
+            reading,
+            first.value,
+            second.value,
+            node,
+        );
+        if (common.isNull) {
             reading.invalid;
             return Discarded.init;
         }
         const canFinish = (truth != Truth.alwaysFalse && !first.value.isUnreachable)
             || (truth != Truth.alwaysTrue && !second.value.isUnreachable);
+        const type = common.get.type;
         // `auto`: the type also matters when the result is discarded.
-        auto value = canFinish ? Value.init : Value.unreachable(type.get);
-        value.type = type.get;
+        auto value = canFinish ? Value.init : Value.unreachable(type);
+        value.type = type;
+        if (!type.isAny(BasicType.void_)) {
+            const takesSecond = truth == Truth.alwaysFalse;
+            const chosen = takesSecond ? second.value : first.value;
+            const other = takesSecond ? first.value : second.value;
+            value.assignment = assignmentOfChoice(
+                reading,
+                chosen,
+                other,
+                common.get,
+                truth,
+            );
+        }
         return Discarded(value, Use.accepted);
     }
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))

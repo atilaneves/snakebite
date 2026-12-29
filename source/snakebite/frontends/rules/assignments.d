@@ -306,9 +306,13 @@ package Value assignment(Reading)(
     if (reading.isInvalid)
         return Value.init;
     const target = timed.target;
+    // D checks the assignment as an expression even if it cannot finish.
+    // Not `auto`, which is `const` here: the expression gets facts of its own.
+    Value result = target;
+    result.assignment = Assignment.itself;
     if (target.isUnreachable || value.isUnreachable) {
         reading.settled(keepForEnd(reading, value, parts.value));
-        return target.withoutStorage;
+        return result.withoutStorage;
     }
     const isArray = Reading.hasCode && !target.type.isBasic
         && reading.elaboration.kindOf(target.type)
@@ -342,11 +346,7 @@ package Value assignment(Reading)(
     }
     reading.addAssignment;
     timed.runAgain(reading, kept);
-    // Not `auto`, which is `const` here: it gets what D knows of the
-    // assignment.
-    Value result = timed.target;
     result.range = value.range;
-    result.assignment = Assignment.itself;
     return result;
 }
 

@@ -12342,6 +12342,43 @@ void main() {{ run({select_first}); }}
 
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_conditional_assignment_checks_follow_condition_folding(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void check(bool flag, bool a, bool b, int* p, int* q) {
+            static assert(!__traits(compiles, {
+                if (true ? a : (b = true)) {}
+            }));
+            static assert(!__traits(compiles, { if (flag ? p : (q = p)) {} }));
+            static assert(!__traits(compiles, {
+                if (flag ? a : (b = assert(false))) {}
+            }));
+            static assert(!__traits(compiles, {
+                false && (flag ? a : (b = assert(false)));
+            }));
+            while (true ? a : (b = true))
+                break;
+            assert(!b);
+            assert(true ? true : (b = true));
+            assert(!b);
+            auto chosen = true ? (b = true) : a;
+            assert(chosen && b);
+        }
+        void main() { check(false, false, false, null, null); }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 @pytest.mark.parametrize("suffix, arguments", [
     pytest.param("*", "&first, &second", id="pointer"),
     pytest.param("[]", "[first], [second]", id="slice"),

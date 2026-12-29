@@ -135,7 +135,7 @@ package Value expression(Reading)(ref Reading reading, in NodeIndex node) {
 private Value assertion(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.pointers: makeCondition;
     import snakebite.frontends.rules.typetable: isClassOrInterface;
-    import snakebite.frontends.rules.value: isSeen, Truth;
+    import snakebite.frontends.rules.value: Truth;
     import snakebite.frontends.syntax.representation: AssertParts;
     import snakebite.language.call.druntimehook: defaultAssertMessage;
 
@@ -148,7 +148,10 @@ private Value assertion(Reading)(ref Reading reading, in NodeIndex node) {
     reading.settle(condition);
     if (reading.isInvalid)
         return Value.init;
-    if (condition.assignment.isSeen)
+    // DMD folds an assertion condition before checking for an assignment.
+    if (condition.assignment == Assignment.itself)
+        return reading.invalid;
+    if (condition.assignment == Assignment.belowCastAndDropped)
         reading.notImplemented(node, "an `assert` of an assignment");
     reading.addEffect;
     const noMessage = reading.isAbsent(parts.message);
@@ -999,7 +1002,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
 // Whether D still sees `value` as an assignment after a cast to `type`: it does
 // when dmd gives the expression the type and makes no cast of it (`castTo` of
 // `dcast.d`).
-private Assignment assignmentAfterCast(Reading)(
+package Assignment assignmentAfterCast(Reading)(
     ref Reading reading,
     in Value value,
     in Type type,
