@@ -944,11 +944,12 @@ private Value storageWhen(Place)(
 
 // `&a`.
 private Value address(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.constructors: addAddressed;
     import snakebite.frontends.rules.variables: storedVariable;
 
     const operandNode = unmixed(reading, reading.firstChild(node));
+    const previous = reading.addressed;
     reading.addressed = operandNode;
+    scope(exit) reading.addressed = previous;
     const operand = namedEntity(reading, operandNode);
     if (reading.isInvalid)
         return Value.init;
@@ -978,21 +979,9 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         return reading.invalid;
     }
     const value = operand.value;
-    if (value.isAddressUnknown)
-        reading.notImplemented(node, "the address of this expression");
-    if (value.type.isAny(BasicType.noreturn_))
-        reading.notImplemented(node, "the address of what `null` is for");
-    if (!value.hasAddress)
-        return reading.invalid;
-    // The rules keep the value and not the variable.
-    if (value.isConstant)
-        reading.notImplemented(node, "the address of a constant variable");
-    addAddressed(reading, operandNode);
-    // dmd permits the address of a field and of an element in `@safe` code.
-    // With `-preview=dip1000` it permits that of a variable too.
-    if (isVariable(reading, operandNode)
-            && !reading.elaboration.previews.dip1000)
-        reading.findings.safe = Finding.broken;
+    checkAddress(reading, operandNode, value, node);
+    if (reading.isInvalid)
+        return Value.init;
     const type = reading.elaboration.pointerTo(value.type);
     // `&*a` is `a`, which can be null.
     if (reading.node(operandNode).kind == Node.Kind.dereference) {
@@ -1017,6 +1006,35 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
         == TypeTable.Kind.staticArray;
     guardAddressOf(reading, value.path, node);
     return addressAs(reading, isArray ? value.withoutName : value, type);
+}
+
+
+// Checks a place that D takes the address of at `node`.
+package void checkAddress(Reading)(
+    ref Reading reading,
+    in NodeIndex operandNode,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.constructors: addAddressed;
+
+    if (value.isAddressUnknown)
+        reading.notImplemented(node, "the address of this expression");
+    if (value.type.isAny(BasicType.noreturn_))
+        reading.notImplemented(node, "the address of what `null` is for");
+    if (!value.hasAddress) {
+        reading.invalid;
+        return;
+    }
+    // The rules keep the value and not the variable.
+    if (value.isConstant)
+        reading.notImplemented(node, "the address of a constant variable");
+    addAddressed(reading, operandNode);
+    // dmd permits the address of a field and of an element in `@safe` code.
+    // With `-preview=dip1000` it permits that of a variable too.
+    if (isVariable(reading, operandNode)
+            && !reading.elaboration.previews.dip1000)
+        reading.findings.safe = Finding.broken;
 }
 
 

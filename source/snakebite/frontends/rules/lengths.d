@@ -14,7 +14,7 @@ import snakebite.frontends.rules.value: Assignment, Truth, Unused, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    AssignParts, BasicType, DotParts, Node, Operator;
+    AssignParts, BasicType, DotParts, isFloating, Node, Operator;
 
 
 // Whether the expression at `node` is `a.length`, where `a` is a dynamic array
@@ -49,7 +49,7 @@ package Value lengthAssignment(Reading)(
     // dmd takes the place of the array two times for a length of 0.
     const hasEffect = reading.hasEffectSince(start);
     const length = converted(reading, parts.value, Type(BasicType.ulong_));
-    if (hasEffect && length.truth == Truth.alwaysFalse)
+    if (!array.isUnreachable && hasEffect && length.truth == Truth.alwaysFalse)
         reading.notImplemented(
             node,
             "a length of 0 for an array whose place has an effect",
@@ -74,10 +74,8 @@ package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = lastNumber(reading, parts.value, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Value.init;
-    if (operator.isShift || operand.isFloating)
+    if (operator.isShift || operand.basic.isFloating)
         reading.notImplemented(node, "this operator on the length of an array");
-    if (operand.isUnreachable)
-        return Value.unreachable(old.type);
     return resized(
         reading,
         node,
@@ -151,6 +149,8 @@ private Value combined(Reading)(
     import snakebite.frontends.rules.operators: Operands, writeArithmetic;
 
     const right = reading.settled(castTo(reading, operand, BasicType.ulong_));
+    if (length.isUnreachable || right.isUnreachable)
+        return Value.unreachable(length.type);
     writeArithmetic(
         reading,
         operator,
@@ -175,12 +175,12 @@ private Value resized(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
-    if (length.isUnreachable)
-        return length;
     reading.addEffect;
     // dmd makes `a = a[0 .. 0], 0` here, which allocates nothing. It is no
     // assignment, and D knows its value.
     if (length.truth == Truth.alwaysFalse) {
+        if (array.isUnreachable)
+            return length.withoutStorage;
         const zero = 0;
         reading.loadWord(array.place + arrayLengthOffset, zero);
         // `auto`: it gets its range.

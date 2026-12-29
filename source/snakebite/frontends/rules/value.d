@@ -856,8 +856,14 @@ package(snakebite.frontends) struct Value {
         return _location == Location.result;
     }
 
-    // Whether the expression has a value that an operator can use.
-    package bool isUsable() const {
+    // Whether D can use the expression as an operand of its declared type.
+    package bool isTypedOperand() const @safe @nogc nothrow pure {
+        return isUsable || (isUnreachable
+            && !type.isAny(BasicType.void_) && !type.isAny(BasicType.noreturn_));
+    }
+
+    // Whether the expression produces a value that the code can use.
+    package bool isUsable() const @safe @nogc nothrow pure {
         return _location != Location.nowhere && !isUnreachable;
     }
 

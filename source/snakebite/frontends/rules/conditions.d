@@ -687,20 +687,22 @@ package Value conditionalValue(Reading)(
         return chosenArm(reading, node, condition.truth, parts, wanted);
     }
 
+    const takesAddress = node == reading.addressed;
     reading.addStackStore;
     const beforeArms = reading.fieldsSet;
     reading.wanted = wantedOfArm(wanted);
-    const first = expression(reading, parts.first);
+    const first = conditionalArm(reading, parts.first, takesAddress);
     const isNull = first.type.isAny(BasicType.null_);
     // An arm with no value has no place. Nor has `null`, whose type here
     // depends on the other arm.
     size_t place;
-    if (hasLifetime(reading, first.type))
+    if (!takesAddress && hasLifetime(reading, first.type))
         reading.notImplemented(node, conditionalOfLives);
-    const isInPlace = wantedOfArm(wanted) != Wanted.init && first.isUsable
+    const isInPlace = !takesAddress && wantedOfArm(wanted) != Wanted.init
+        && first.isUsable
         && reading.elaboration.kindOf(first.type).isAggregate;
-    const isInMemory =
-        !isInPlace && first.isUsable && isMemory(reading, first);
+    const isInMemory = !takesAddress && !isInPlace && first.isUsable
+        && isMemory(reading, first);
     if (isInPlace) {
         place = first.isNew
             ? first.place
@@ -709,7 +711,7 @@ package Value conditionalValue(Reading)(
     } else if (isInMemory) {
         place = reading.reserveTemporary(TypeFacts.pointer);
         reading.storeAddress(first, place);
-    } else if (first.isUsable && !isNull) {
+    } else if (!takesAddress && first.isUsable && !isNull) {
         place = reading.temporary(first.type);
         reading.store(first, place);
     }
@@ -723,10 +725,12 @@ package Value conditionalValue(Reading)(
         reading.wanted = Wanted(Wanted.Taker.field, place);
     else if (first.isUnreachable)
         reading.wanted = wantedOfArm(wanted);
-    const second = expression(reading, parts.second);
+    const second = conditionalArm(reading, parts.second, takesAddress);
     joinPaths(reading, setInFirst);
     if (reading.isInvalid)
         return Value.init;
+    if (takesAddress)
+        return placeOfArms(reading, node, first, second, afterFirst);
     if (first.isUnreachable || second.isUnreachable) {
         reading.resolveHere(afterFirst);
         if (first.isUnreachable)
@@ -785,7 +789,7 @@ package Value conditionalValue(Reading)(
         }
         // `auto`: it gets what the rules know of the address.
         auto value = asChoice(reading, arm, first, second, node);
-        value.addressable = addressableOfBoth(first, second);
+        value.addressable = addressableOfBoth(first, second).doubted;
         const isDowncast = first.isDowncast != IsDowncast.no
             || second.isDowncast != IsDowncast.no;
         value.isDowncast = isDowncast ? IsDowncast.inArm : IsDowncast.no;
@@ -818,7 +822,7 @@ package Value conditionalValue(Reading)(
     result.type = resultType.get;
     // Two arms of two types give a new value.
     if (first.type == second.type)
-        result.addressable = addressableOfBoth(first, second);
+        result.addressable = addressableOfBoth(first, second).doubted;
     result.rounded = roundedArms(reading, first, second, type, node);
     result.assignment = assignmentOf(first, second, type);
     result.range = unionOf(castRange(first, type), castRange(second, type));
@@ -876,6 +880,94 @@ private size_t storedArms(Reading)(
     reading.store(castTo(reading, storedFirst, type), resultPlace);
     reading.resolveHere(end);
     return resultPlace;
+}
+
+
+// Reads an arm as an operand of `&` when D takes the address of the choice.
+private Value conditionalArm(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in bool takesAddress,
+) {
+    import snakebite.frontends.rules.entities: checkAddress;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    if (!takesAddress)
+        return expression(reading, node);
+    const previous = reading.addressed;
+    const arm = unmixed(reading, node);
+    reading.addressed = arm;
+    scope(exit) reading.addressed = previous;
+    const value = expression(reading, node);
+    if (!reading.isInvalid && value.hasAddress)
+        checkAddress(reading, arm, value, previous);
+    return value;
+}
+
+
+// The place selected by an unfolded `?:`. Only paths that finish set a
+// shared address. Static checks still use both arms.
+private Value placeOfArms(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value first,
+    in Value second,
+    ref CodeWriter.PendingJumps afterFirst,
+) {
+    const type = typeOfPlace(reading, node, first, second);
+    if (type.isNull)
+        return reading.invalid;
+
+    Value result;
+    if (first.isUnreachable || second.isUnreachable)
+        result = first.isUnreachable ? second : first;
+    else {
+        const address = reading.reserveTemporary(TypeFacts.pointer);
+        reading.storeAddress(second, address);
+        CodeWriter.PendingJumps end;
+        reading.addPending(end, reading.jump);
+        reading.resolveHere(afterFirst);
+        reading.storeAddress(first, address);
+        const place = CodeWriter.placeBehind(address);
+        result = Value.ofStorage(place, type.get).withFixedAddress(place);
+        afterFirst = end;
+    }
+    reading.resolveHere(afterFirst);
+    if (first.owner == Owner.function_ || second.owner == Owner.function_)
+        result.owner = Owner.function_;
+    else
+        result.owner = first.owner == second.owner ? first.owner : Owner.unknown;
+    result.type = type.get;
+    return result.withoutName;
+}
+
+
+// The type of storage that either arm can give to `&`.
+private Nullable!Type typeOfPlace(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Value first,
+    in Value second,
+) {
+    import snakebite.frontends.rules.entities: checkAddress;
+    import snakebite.frontends.rules.typeconversions: withNoQualifiers;
+
+    const addressable = addressableOfBoth(first, second);
+    if (addressable != Addressable.yes) {
+        if (addressable == Addressable.unknown) {
+            const unknown = first.isAddressUnknown ? first : second;
+            checkAddress(reading, node, unknown, node);
+        }
+        return Nullable!Type.init;
+    }
+    const common = typeOfConditionalArms(reading, first, second, node);
+    if (common.isNull)
+        return common;
+    const type = withNoQualifiers(*reading.elaboration, common.get);
+    const firstType = withNoQualifiers(*reading.elaboration, first.type);
+    const secondType = withNoQualifiers(*reading.elaboration, second.type);
+    const sameStorage = firstType == type && secondType == type;
+    return sameStorage ? common : Nullable!Type.init;
 }
 
 
@@ -991,9 +1083,10 @@ private Value chosenArm(Reading)(
     // The arm takes the place of the expression in a `return`.
     const isReturned = wanted.taker == Wanted.Taker.caller;
     reading.wanted = isReturned ? wanted : wantedOfArm(wanted);
+    const takesAddress = node == reading.addressed;
     const chosenNode = takesFirst ? parts.first : parts.second;
     // `auto`: it can get a place that stays.
-    auto chosen = expression(reading, chosenNode);
+    auto chosen = conditionalArm(reading, chosenNode, takesAddress);
     reading.settle(chosen);
     const setInChosen = reading.fieldsSet;
     // `auto`: the expression can be the same slice.
@@ -1001,12 +1094,22 @@ private Value chosenArm(Reading)(
     reading.fieldsSet = beforeArms;
     Value other;
     const isOtherRefused = reading.readDropped({
-        other = expression(reading, takesFirst ? parts.second : parts.first);
+        const otherNode = takesFirst ? parts.second : parts.first;
+        other = conditionalArm(reading, otherNode, takesAddress);
     });
     joinPaths(reading, setInChosen);
     if (slice.node == chosenNode) {
         slice.node = node;
         reading.fixedSlice = slice;
+    }
+    if (takesAddress) {
+        const type = takesFirst
+            ? typeOfPlace(reading, node, chosen, other)
+            : typeOfPlace(reading, node, other, chosen);
+        if (type.isNull)
+            return reading.invalid;
+        chosen.type = type.get;
+        return chosen.withoutName;
     }
     if (chosen.isUnreachable || other.isUnreachable)
         return withUnreachableArm(reading, chosen, other, node);
@@ -1171,7 +1274,7 @@ private Addressable addressableOfBoth(in Value first, in Value second)
 {
     import std.algorithm.comparison: min;
 
-    return min(first.addressable, second.addressable).doubted;
+    return min(first.addressable, second.addressable);
 }
 
 

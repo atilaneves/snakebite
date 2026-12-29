@@ -59,6 +59,7 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.expressions: anyOperand, castTo;
     import snakebite.frontends.rules.lifetimes: endExpression;
     import snakebite.frontends.rules.types: promoted;
+    import snakebite.frontends.syntax.representation: isFloating, isIntegerOrVoid;
 
     const parts = reading.parts!SwitchParts(node);
     // `auto`: the rules change it.
@@ -68,11 +69,11 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const own = anyOperand(reading, parts.condition);
     if (reading.isInvalid)
         return Flow.init;
-    if (own.isFloating) {
+    if (own.basic.isFloating) {
         reading.invalid;
         return Flow.init;
     }
-    if (!own.isInteger || own.type.isAny(BasicType.void_))
+    if (!own.basic.isIntegerOrVoid || own.type.isAny(BasicType.void_))
         reading.notImplemented(
             parts.condition,
             "a `switch` on a value that is not an integer",
@@ -81,8 +82,7 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const value = type == own.basic ? own : castTo(reading, own, type);
     // The cases have this type.
     const valueType = value.foldedType;
-    const place = reading.reserveVariable(reading.factsOf(value.type));
-    reading.store(value, place);
+    const stored = storedCondition(reading, value);
     endExpression(reading, reading.firstTemporary, node);
     // `auto`: it gets the exits of the body.
     auto result = flowSince(reading, start);
@@ -90,7 +90,8 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     const isFinal = reading.node(node).kind == Node.Kind.finalSwitch;
     const target = startTarget(reading, Target.Kind.switch_);
     CodeWriter.PendingJumps toTests;
-    reading.addPending(toTests, reading.jump);
+    if (!stored.isUnreachable)
+        reading.addPending(toTests, reading.jump);
     const index = elaboration.switches.length;
     const numOuter = elaboration.targets[target].firstLive;
     elaboration.switches.put(Switch(
@@ -119,12 +120,12 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (flow.possible.falls)
         breakAtEnd(reading, target);
     reading.resolveHere(toTests);
-    // `auto`: it gets the type.
-    auto stored = Value.ofStorage(place, valueType);
-    writeTests(reading, stored, *switch_);
-    if (isFinal)
-        failSwitch(reading, node);
-    else
+    if (!stored.isUnreachable) {
+        writeTests(reading, stored.reinterpreted(valueType), *switch_);
+        if (isFinal)
+            failSwitch(reading, node);
+    }
+    if (!isFinal)
         reading.resolve(switch_.toDefault, switch_.defaultPlace.get);
     elaboration.cases.truncate(switch_.firstCase);
     elaboration.caseJumps.truncate(switch_.firstJump);
@@ -138,6 +139,16 @@ package Flow switchStatement(Reading)(ref Reading reading, in NodeIndex node) {
         flow.add(Flow.of(ending));
     result.follow(flow);
     return result;
+}
+
+
+// Keeps the selector until the comparisons at the end of the switch.
+private Value storedCondition(Reading)(ref Reading reading, in Value value) {
+    if (value.isUnreachable)
+        return value;
+    const place = reading.reserveVariable(reading.factsOf(value.type));
+    reading.store(value, place);
+    return Value.ofStorage(place, value.type);
 }
 
 

@@ -348,7 +348,7 @@ private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
 }
 
 
-// Whether an operand can end the path without producing a value.
+// Whether D accepts an operand whose type is `noreturn`.
 package enum AllowsNoreturn : bool {
     no,
     yes,
@@ -371,9 +371,8 @@ private Value checkedOperand(Reading)(
     in ref Value value,
     in AllowsNoreturn allowsNoreturn,
 ) {
-    const hasOperand = value.isUsable || (allowsNoreturn
-        && (value.type.isAny(BasicType.noreturn_)
-            || (value.isUnreachable && !value.type.isAny(BasicType.void_))));
+    const hasOperand = value.isTypedOperand
+        || (allowsNoreturn && value.type.isAny(BasicType.noreturn_));
     return hasOperand ? value : reading.invalid;
 }
 
@@ -404,7 +403,7 @@ package Value valueOperand(Reading)(
 // As `anyOperand`, for an operand of an operator on integers.
 package Value operand(Reading)(ref Reading reading, in NodeIndex node) {
     const value = anyOperand(reading, node);
-    if (!reading.isInvalid && !value.isInteger)
+    if (!reading.isInvalid && !value.basic.isIntegerOrVoid)
         reading.notImplemented(node, operatorOnOther);
     return value;
 }
@@ -522,8 +521,12 @@ private Value convertedToOther(Reading)(
     if (value.isUnreachable) {
         import snakebite.frontends.rules.typeconversions: conversionOf, Match;
 
-        return conversionOf(*reading.elaboration, value.type, type)
-            == Match.none ? reading.invalid : Value.unreachable(type);
+        if (conversionOf(*reading.elaboration, value.type, type) == Match.none)
+            return reading.invalid;
+        // `auto`: it keeps what D knows of the referent after the conversion.
+        auto converted = Value.unreachable(type);
+        converted.points = value.points;
+        return converted;
     }
     const isInteger = type.isInteger;
     // D knows the value of a constant of an enum, as of any other constant.
@@ -1071,9 +1074,9 @@ private Value castOf(Reading)(
             == TypeTable.Kind.pointer)
         return elementsAsPointer(reading, value, type, node);
     const basic = type.basicOfValues;
-    if (!value.isNumber || !basic.isNumberOrVoid)
+    if (!value.basic.isNumberOrVoid || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
-    if (value.isFloating || basic.isFloating)
+    if (value.basic.isFloating || basic.isFloating)
         reading.unrounded = node;
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);

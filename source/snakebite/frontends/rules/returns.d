@@ -290,12 +290,8 @@ package bool returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (isInferred && !infersAnother && value.type != returned.get)
         value = asReturned(reading, node, value, returned.get);
-    if (value.isUnreachable && !reading.returnsPlace) {
-        endExpression(reading, reading.firstTemporary, node);
-        return true;
-    }
     const type = value.type;
-    if (type.isAny(BasicType.void_)) {
+    if (!value.isUnreachable && type.isAny(BasicType.void_)) {
         returnNothing(reading, node);
         return true;
     }
@@ -351,6 +347,8 @@ private void returnValue(Reading)(
             reading.invalid;
             return;
     }
+    if (value.isUnreachable)
+        return endExpression(reading, reading.firstTemporary, node);
     if (isReturnedInMemory(reading, value.type))
         return returnInMemory(reading, node, value);
     const result = resultAtEnd(

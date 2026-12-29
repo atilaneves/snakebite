@@ -11898,6 +11898,26 @@ def test_noreturn_argument_unwinds_the_earlier_temporary(tmp_path: Path) -> None
                  id="field"),
     pytest.param('*pointers[assert(false, "target failed")] = rhs();', [],
                  id="dereference"),
+    pytest.param('groups[assert(false, "target failed")] ~= rhs();', ["rhs"],
+                 id="append"),
+    pytest.param('groups[assert(false, "target failed")].length += rhs();', [],
+                 id="length"),
+    pytest.param('int n = -a[assert(false, "target failed")];', [],
+                 id="negate"),
+    pytest.param('double n = cast(double) a[assert(false, "target failed")];',
+                 [], id="explicit-cast"),
+    pytest.param('auto p = a.ptr; p += a[assert(false, "target failed")];', [],
+                 id="pointer-offset"),
+    pytest.param('auto joined = a[0 .. assert(false, "target failed")] ~ rhs();',
+                 [], id="concatenate"),
+    pytest.param('foreach (n; rhs() .. a[assert(false, "target failed")]) {}',
+                 ["rhs"], id="foreach-range-end"),
+    pytest.param('foreach (n; a[assert(false, "target failed")] .. rhs()) {}',
+                 [], id="foreach-range-start"),
+    pytest.param('foreach (ref n; groups[assert(false, "target failed")]) {}',
+                 [], id="foreach-array"),
+    pytest.param('switch (a[assert(false, "target failed")]) { default: break; }',
+                 [], id="switch"),
 ])
 def test_noreturn_index_preserves_place_and_order(
     tmp_path: Path, runner: str, statement: str, lines: list[str],
@@ -11917,6 +11937,7 @@ void main() {{
     int[] a;
     Item[] objects;
     int*[] pointers;
+    int[][] groups;
     puts("before");
     {statement}
     puts("after");
@@ -11952,6 +11973,134 @@ def test_noreturn_index_keeps_place_checks(tmp_path: Path, runner: str) -> None:
         static assert(!__traits(compiles,
             values[assert(0)] += new int[](assert(0))));
         static assert(!__traits(compiles, escapes!int()));
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_noreturn_index_in_conditional_address(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        int[] values;
+        bool selectFirst;
+        immutable(int)[] fixed;
+        long[] wide;
+        int* escapes(T)(bool select) @safe {
+            int[1] local;
+            return &(select ? values[0] : local[assert(0)]);
+        }
+        int* neverReturns(T)() @safe {
+            int[1] local;
+            return &(true ? local[assert(0)] : values[0]);
+        }
+        int* pointsOutside(T)() @safe {
+            int[1] local;
+            return &(true ? values[0] : local[assert(0)]);
+        }
+        static assert(__traits(compiles,
+            &(true ? values[0] : values[assert(0)])));
+        static assert(__traits(compiles,
+            &(selectFirst ? values[assert(0)] : values[0])));
+        static assert(is(typeof(
+            &(selectFirst ? fixed[0] : fixed[assert(0)])) == immutable(int)*));
+        static assert(is(typeof(
+            &(selectFirst ? fixed[0] : values[assert(0)])) == int*));
+        static assert(!__traits(compiles,
+            &(selectFirst ? values[0] : wide[assert(0)])));
+        static assert(!__traits(compiles, &(true ? values[0] : assert(0))));
+        static assert(!__traits(compiles, escapes!int(true)));
+        static assert(!__traits(compiles, neverReturns!int()));
+        static assert(__traits(compiles, pointsOutside!int()));
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+# CTFE cannot call the external puts used to show evaluation order.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+def test_noreturn_index_in_runtime_conditional_address(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+
+        bool select(bool first) { puts("select"); return first; }
+        int index() { puts("index"); return 0; }
+
+        void main() {
+            int[] values = [1];
+            auto first = &(select(true) ? values[index()]
+                : values[assert(false, "wrong arm")]);
+            *first = 2;
+            assert(values[0] == 2);
+            auto second = &(select(false) ? values[assert(false, "wrong arm")]
+                : values[index()]);
+            *second = 3;
+            assert(values[0] == 3);
+            auto last = &(select(false) ? values[index()]
+                : values[assert(false, "target failed")]);
+            puts("after");
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 1, output(result)
+    assert guest_lines(result) == ["select", "index", "select", "index",
+                                   "select"], output(result)
+    assert "target failed" in result.stderr
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_noreturn_foreach_keeps_element_lifetime_checks(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct Copied {
+            int number;
+            this(this) { throw new Exception("copy"); }
+        }
+
+        struct Destroyed {
+            int number;
+            ~this() { throw new Exception("destruction"); }
+        }
+
+        void iterate(T)(T[][] arrays) {
+            foreach (item; arrays[assert(0)]) {}
+        }
+
+        alias WithCopy = typeof(&iterate!Copied);
+        alias WithDestruction = typeof(&iterate!Destroyed);
+        static assert(is(WithCopy : void function(Copied[][])));
+        static assert(is(WithDestruction : void function(Destroyed[][])));
+        static assert(!is(WithCopy : void function(Copied[][]) nothrow));
+        static assert(!is(WithDestruction
+            : void function(Destroyed[][]) nothrow));
         void main() {}
         """,
     )

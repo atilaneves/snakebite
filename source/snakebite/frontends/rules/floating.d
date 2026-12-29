@@ -635,6 +635,8 @@ package Value floatingUnary(Reading)(
         const value = -realOf(*elaboration, operand);
         return floatingConstant(*elaboration, value, operand.type);
     }
+    if (operand.isUnreachable)
+        return Value.unreachable(operand.type);
     const place = reading.owned(operand).place;
     reading.negateFloating(place, operand.basic.factsOf.size);
     // `auto`: it keeps the bits of the operand.

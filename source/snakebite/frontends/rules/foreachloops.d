@@ -50,7 +50,7 @@ package Flow foreachStatement(Reading)(
 // What the counter of a loop does. As dmd, the loop from the last value to the
 // first one takes one from the counter in the test.
 private struct Counter {
-    // The variable that no name of the source is of.
+    // The counter exists when evaluation of the bounds can finish.
     private Value value;
     // The variable that the counter goes to, or null when the loop goes down to
     // zero.
@@ -80,13 +80,14 @@ private Flow counted(Reading, Declare)(
     CodeWriter.PendingJumps toEnd;
     const one = Value.ofConstant(/*constant*/ 1, counter.value.basic);
     const isDown = counter.isReverse;
-    if (isDown && counter.limit.isNull) {
+    const hasBounds = !counter.value.isUnreachable;
+    if (hasBounds && isDown && counter.limit.isNull) {
         reading.addPending(toEnd, reading.branch(
             /*jumpWhen*/ false,
             counter.value.place,
             reading.factsOf(counter.value.type).size,
         ));
-    } else
+    } else if (hasBounds)
         testCounter(reading, counter, toEnd);
     void step(in Operator operator) {
         writeArithmetic(
@@ -96,7 +97,7 @@ private Flow counted(Reading, Declare)(
             CodeWriter.Destination(counter.value.place),
         );
     }
-    if (isDown)
+    if (hasBounds && isDown)
         step(Operator.subtract);
 
     const outer = reading.visible;
@@ -111,7 +112,7 @@ private Flow counted(Reading, Declare)(
     inside.endScope(reading, firstLive);
     endBlock(reading, outer);
     const isContinued = resolveContinues(reading, target);
-    if (inside.possible.falls || isContinued) {
+    if (hasBounds && (inside.possible.falls || isContinued)) {
         if (!isDown)
             step(Operator.add);
         reading.jump(start);
@@ -151,6 +152,8 @@ private void testCounter(Reading)(
 
 // A new variable of the frame with `value`, which no name of the source is of.
 private Value hidden(Reading)(ref Reading reading, in Value value) {
+    if (value.isUnreachable)
+        return value;
     const place = reading.reserveVariable(reading.factsOf(value.type));
     reading.store(value, place);
     // `auto`: it gets what it refers to.
@@ -182,7 +185,7 @@ private Flow overNumbers(Reading)(
     auto end = anyOperand(reading, parts.end);
     if (reading.isInvalid)
         return Flow.init;
-    if (!first.isInteger || !end.isInteger)
+    if (!first.basic.isIntegerOrVoid || !end.basic.isIntegerOrVoid)
         reading.notImplemented(
             node,
             "a `foreach` over a range of values that are not integers",
@@ -198,8 +201,17 @@ private Flow overNumbers(Reading)(
     Counter counter;
     counter.isReverse = isReverse;
     const range = rangeOfNumbers(first, end);
-    counter.value = hidden(reading, isReverse ? end : first);
-    counter.limit = hidden(reading, isReverse ? first : end);
+    const initial = isReverse ? end : first;
+    const limit = isReverse ? first : end;
+    if (initial.isUnreachable || limit.isUnreachable) {
+        reading.drop(initial);
+        reading.drop(limit);
+        counter.value = initial.withoutStorage;
+        counter.limit = limit.withoutStorage;
+    } else {
+        counter.value = hidden(reading, initial);
+        counter.limit = hidden(reading, limit);
+    }
     endExpression(reading, reading.firstTemporary, node);
     const before = flowSince(reading, start);
 
@@ -207,21 +219,13 @@ private Flow overNumbers(Reading)(
     return counted(reading, counter, parts.body_, before, {
         // dmd takes it as a temporary there.
         reading.addVariable(/*canCaseSkip*/ true);
-        if (isRef && type == counter.value.type)
-            // The variable is the counter.
-            declareLocal(reading, parts.variable, Local(
-                type,
-                counter.value.place,
-                Local.Reference.none,
-                /*isTemporary*/ true,
-            ));
-        else if (isRef)
+        if (isRef && type != counter.value.type)
             reading.notImplemented(
                 parts.variable,
                 "this `ref` variable of a `foreach`",
             );
         else
-            declareNumber(
+            declareCounter(
                 reading,
                 parts.variable,
                 type,
@@ -353,6 +357,24 @@ private bool isPastLast(Reading)(
 }
 
 
+// Binds the source variable to the counter for `ref` or declares a copy.
+private void declareCounter(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Type type,
+    in Value counter,
+    in Nullable!Range range,
+    in bool isTemporary,
+) {
+    if (reading.node(node).passedAs.isRef && counter.isUsable)
+        declareLocal(reading, node,
+            Local(type, counter.place, Local.Reference.none, isTemporary),
+        );
+    else
+        declareNumber(reading, node, type, counter, range, isTemporary);
+}
+
+
 // Declares the variable at `node` with the value of the counter as one of
 // `type`. `range` is what is known of that value, or null. `isTemporary` is as
 // in `Local`.
@@ -415,10 +437,9 @@ private Flow overItems(Reading)(
     in NodeIndex node,
     in ForeachParts parts,
 ) {
-    import snakebite.frontends.rules.entities: valueOf;
+    import snakebite.frontends.rules.entities: lengthOf, valueOf;
     import snakebite.frontends.rules.expressions: castTo;
     import snakebite.frontends.rules.functions: checkInout;
-    import snakebite.native.value: arrayLengthOffset;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -430,7 +451,7 @@ private Flow overItems(Reading)(
     if (!entity.isValue && entity.meaning.isSequence)
         return overSequence(reading, node, parts, entity.meaning);
     const own = valueOf(reading, entity, parts.subject);
-    if (!own.isUsable)
+    if (!own.isTypedOperand)
         reading.invalid;
     if (!reading.isInvalid)
         checkInout(reading, own.type, node);
@@ -456,10 +477,7 @@ private Flow overItems(Reading)(
         : Type(BasicType.ulong_);
     if (reading.isInvalid)
         return Flow.init;
-    const size = Value.ofStorage(
-        CodeWriter.placeAfter(slice.place, arrayLengthOffset),
-        Type(BasicType.ulong_),
-    );
+    const size = lengthOf(reading, slice);
     // As in dmd, the counter has the type of the index, and so has the length:
     // `ubyte` counts no element of an array with 256 of them.
     const length = indexType.isAny(BasicType.ulong_)
@@ -467,10 +485,10 @@ private Flow overItems(Reading)(
         : hidden(reading, castTo(reading, size, indexType.basicOfValues));
     Counter counter;
     counter.isReverse = isReverse;
-    counter.value = hidden(
-        reading,
-        isReverse ? length : Value.ofConstant(/*constant*/ 0, length.basic),
-    );
+    const initial = isReverse || length.isUnreachable
+        ? length
+        : Value.ofConstant(/*constant*/ 0, length.basic);
+    counter.value = hidden(reading, initial);
     if (!isReverse)
         counter.limit = length;
     const before = flowSince(reading, start);
@@ -582,18 +600,8 @@ private void declareElement(Reading)(
         reading.notImplemented(node, "a `foreach` that decodes characters");
 
     const isRef = reading.node(node).passedAs.isRef;
-    const address = isRef
-        ? reading.reserveVariable(TypeFacts.pointer)
-        : reading.reserveTemporary(TypeFacts.pointer);
-    const counter =
-        reading.settled(castTo(reading, index, BasicType.ulong_));
-    reading.loadElementAddress(
-        address,
-        IndexBase.slice,
-        slice.place,
-        reading.factsOf(element).size,
-        counter.place,
-    );
+    const counter = reading.settled(castTo(reading, index, BasicType.ulong_));
+    const canFind = !slice.isUnreachable && !counter.isUnreachable;
     if (isRef) {
         if (type.unqualified != element.unqualified)
             reading.notImplemented(
@@ -604,14 +612,39 @@ private void declareElement(Reading)(
             reading.invalid;
             return;
         }
+        const address = reading.reserveVariable(TypeFacts.pointer);
+        if (canFind)
+            storeElementAddress(reading, address, slice, counter, element);
         declareAt(reading, node, type, address, /*isRef*/ true);
         return;
     }
     beginExpression(reading);
     // `auto`: it gets what it refers to.
-    auto own = Value.ofStorage(CodeWriter.placeBehind(address), element);
+    auto own = Value.unreachableStorage(element);
+    if (canFind) {
+        const address = reading.reserveTemporary(TypeFacts.pointer);
+        storeElementAddress(reading, address, slice, counter, element);
+        own = Value.ofStorage(CodeWriter.placeBehind(address), element);
+    }
     own.points = slice.points;
     declareCopy(reading, node, own, type);
+}
+
+
+private void storeElementAddress(Reading)(
+    ref Reading reading,
+    in size_t address,
+    in Value slice,
+    in Value counter,
+    in Type element,
+) {
+    reading.loadElementAddress(
+        address,
+        IndexBase.slice,
+        slice.place,
+        reading.factsOf(element).size,
+        counter.place,
+    );
 }
 
 
@@ -626,6 +659,8 @@ private void declareCopy(Reading)(
     import snakebite.frontends.rules.arrays: hasStructs;
     import snakebite.frontends.rules.evaluation: stopNext, StoppedOperation;
     import snakebite.frontends.rules.expressions: implicitlyConverted;
+    import snakebite.frontends.rules.lifetimes:
+        destroy, finishCopy, isCopied, isDestroyed;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
@@ -633,14 +668,25 @@ private void declareCopy(Reading)(
     if (reading.isInvalid)
         return;
     const place = reading.reserveVariable(reading.factsOf(type));
+    const variable = StoredValue(type, place, node);
     // While dmd compiles, the variable and the element are one array.
     const isShared = elaboration.kindOf(type) == TypeTable.Kind.staticArray
         && !hasStructs(elaboration.types, type);
     if (isShared)
         stopNext(reading, node, StoppedOperation.sharedArray);
-    construct(reading, value, place, node);
+    if (value.isUnreachable) {
+        // D checks the copy and end of the variable even in this loop.
+        reading.uncoded({
+            if (isCopied(reading, type))
+                finishCopy(reading, variable);
+            if (isDestroyed(reading, type))
+                destroy(reading, variable);
+        });
+    } else
+        construct(reading, value, place, node);
     endExpression(reading, reading.firstTemporary, node);
-    begin(reading, StoredValue(type, place, node));
+    if (!value.isUnreachable)
+        begin(reading, variable);
     declareAt(reading, node, type, place);
 }
 
@@ -761,14 +807,9 @@ private void declareIndex(Reading)(
     in Type subject,
     in Value index,
 ) {
-    if (reading.node(node).passedAs.isRef) {
-        // The variable is the counter.
-        declareAt(reading, node, type, index.place);
-        return;
-    }
     const isKnown = reading.elaboration.kindOf(subject)
         == TypeTable.Kind.staticArray;
-    declareNumber(
+    declareCounter(
         reading,
         node,
         type,

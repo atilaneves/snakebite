@@ -73,21 +73,20 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
                 reading.exchange(operandCode.first, operandCode.end);
         }
     }
-    if (operand._value.isUnreachable)
-        return Value.unreachable(type);
     final switch (operand._kind) with (Operand.Kind) {
         case array:
             addArray(reading, node, target, operand._value);
-            return target;
+            break;
         case element:
             addElement(reading, node, target, operand._value);
-            return target;
+            break;
         case character:
             addCharacter(reading, target, operand._value);
-            return target;
+            break;
         case none:
             return reading.invalid;
     }
+    return operand._value.isUnreachable ? target.withoutStorage : target;
 }
 
 
@@ -234,10 +233,11 @@ private void addElement(Reading)(
     import snakebite.frontends.rules.lifetimes: construct;
 
     const element = reading.settled(operand);
-    const Value[2] arguments =
-        [target, Value.ofConstant(/*constant*/ 1, BasicType.ulong_)];
+    const one = Value.ofConstant(/*constant*/ 1, BasicType.ulong_);
+    const numElements = element.isUnreachable ? one.withoutStorage : one;
+    const Value[2] arguments = [target, numElements];
     callOfObject(reading, node, ObjectMember._d_arrayappendcTX, arguments);
-    if (!reading.isInvalid)
+    if (!reading.isInvalid && !target.isUnreachable && !element.isUnreachable)
         construct(
             reading,
             element,
@@ -294,6 +294,8 @@ private void addCharacter(Reading)(
     in Value character,
 ) {
     reading.findings.nogc = Finding.broken;
+    if (target.isUnreachable || character.isUnreachable)
+        return;
     static if (Reading.hasCode) {
         import snakebite.backends.bytecode.vm: Arg;
         import snakebite.native.value: TypeFacts;
