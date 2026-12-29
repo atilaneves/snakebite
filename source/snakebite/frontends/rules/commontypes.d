@@ -6,7 +6,7 @@ private:
 
 import snakebite.frontends.rules.elaboration: Elaboration, Scope;
 import snakebite.frontends.rules.typeconversions:
-    conversionOf, isArithmetic, Match;
+    castForm, CastForm, conversionOf, isArithmetic, Match;
 import snakebite.frontends.rules.typetable:
     hasMembers, isAggregate, isArray, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
@@ -51,6 +51,13 @@ package struct CommonType {
 
     package Type type;
     package PointerJoin pointerJoin;
+
+    // A pointer join can find a common type without casting either arm.
+    package CastForm formOfArm(ref TypeTable types, in Type arm) const {
+        return pointerJoin == PointerJoin.ordinary
+            ? castForm(types, arm, type, /*isImplicit*/ true)
+            : CastForm.unchanged;
+    }
 }
 
 

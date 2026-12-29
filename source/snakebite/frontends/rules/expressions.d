@@ -965,6 +965,7 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.compiletime: typeAt;
     import snakebite.frontends.rules.statements: qualifiersOfInferred;
+    import snakebite.frontends.rules.typeconversions: castForm;
 
     const parts = reading.parts!CastParts(node);
     const qualifiers = qualifiersOfInferred(reading.source, parts.type);
@@ -994,48 +995,43 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
         return implicitlyConverted(reading, value, type.get, parts.operand);
     // `auto`: it gets what D knows of the expression.
     auto result = castOf(reading, node, value, type.get, parts.operand);
-    result.assignment = assignmentAfterCast(reading, value, type.get);
+    if (value.assignment == Assignment.none)
+        result.assignment = Assignment.none;
+    else {
+        // `auto`: a cast can add types to the type table.
+        auto elaboration = reading.elaboration;
+        const isImplicit = false;
+        const form = castForm(*elaboration, value.type, type.get, isImplicit);
+        result.assignment = assignmentAfterCast(*elaboration, value, form);
+    }
     return result;
 }
 
 
-// Whether D still sees `value` as an assignment after a cast to `type`: it does
-// when dmd gives the expression the type and makes no cast of it (`castTo` of
-// `dcast.d`).
-package Assignment assignmentAfterCast(Reading)(
-    ref Reading reading,
-    in Value value,
-    in Type type,
-) {
-    import snakebite.frontends.rules.typeconversions: isConstForm;
-    import snakebite.frontends.rules.typetable:
-        isAggregate, isClassOrInterface;
+// D checks assignments before it folds an `if` and after it folds a loop.
+package imported!"snakebite.frontends.rules.value".Assignment
+assignmentAfterCast(
+    ref const imported!"snakebite.frontends.rules.typetable".TypeTable types,
+    in ref imported!"snakebite.frontends.rules.value".Value value,
+    in imported!"snakebite.frontends.rules.typeconversions".CastForm form,
+) @nogc {
+    import snakebite.frontends.rules.typeconversions: CastForm;
+    import snakebite.frontends.rules.typetable: isAggregate;
 
-    if (value.assignment == Assignment.none)
-        return Assignment.none;
-    // `auto`: the rules change it.
-    auto elaboration = reading.elaboration;
-    const kind = elaboration.kindOf(value.type);
     // A struct is no condition. While the program compiles, the rules must
     // know that it is the value of an assignment.
-    if (kind.isAggregate)
+    if (types.kindOf(value.type).isAggregate)
         return value.assignment;
-    const isSame =
-        elaboration.valuesOf(type) == elaboration.valuesOf(value.type);
-    const isConst = !kind.isClassOrInterface
-        && isConstForm(*elaboration, value.type, type);
-    if (isSame || isConst)
-        return value.assignment;
-    // `visitCast` of `optimize.d` takes a cast away that changes only the
-    // qualifiers, and one to a base class.
-    const areClasses = kind.isClassOrInterface
-        && elaboration.kindOf(type).isClassOrInterface;
-    const isTakenAway = areClasses
-        || elaboration.valuesOf(type).unqualified
-            == elaboration.valuesOf(value.type).unqualified;
-    return isTakenAway && value.assignment != Assignment.inDroppedArm
-        ? Assignment.belowCast
-        : Assignment.none;
+    final switch (form) with (CastForm) {
+        case unchanged:
+            return value.assignment;
+        case removedWhenFolded:
+            const becomesVisible = value.assignment != Assignment.none
+                && value.assignment != Assignment.inDroppedArm;
+            return becomesVisible ? Assignment.belowCast : Assignment.none;
+        case generatedComma, retained:
+            return Assignment.none;
+    }
 }
 
 

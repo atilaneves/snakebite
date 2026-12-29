@@ -621,10 +621,8 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
             );
         makeCondition(reading, value, rightNode);
         checkCondition(reading, value, rightNode, ConditionOf.right);
-        if (value.isUnreachable)
-            return implicitlyConverted(
-                reading, value, Type(BasicType.bool_), rightNode,
-            );
+        if (reading.isInvalid)
+            return Value.init;
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
         result.type = Type(BasicType.bool_);
@@ -793,7 +791,13 @@ package Value conditionalValue(Reading)(
         // `auto`: it gets what the rules know of the arms.
         auto value = Value.ofPlace(both, common);
         value.rounded = roundedArms(reading, first, second, common, node);
-        value.assignment = assignmentOf(first, second, common);
+        value.assignment = assignmentOfChoice(
+            reading,
+            first,
+            second,
+            CommonType(Type(common)),
+            Truth.unknown,
+        );
         value.hasExcess = hasExcessAs(first, common)
             || hasExcessAs(second, common);
         value.computed = computedIn(common);
@@ -875,7 +879,13 @@ package Value conditionalValue(Reading)(
     const placeOfResult = storedArms(reading, first, second, type, afterFirst);
     // `auto`: it gets what D knows of the arms.
     auto result = Value.ofPlace(placeOfResult, resultType.get);
-    result.assignment = assignmentOf(first, second, type);
+    result.assignment = assignmentOfChoice(
+        reading,
+        first,
+        second,
+        CommonType(resultType.get),
+        Truth.unknown,
+    );
     readNumberOfArms(reading, result, first, second, node);
     return result;
 }
@@ -1110,37 +1120,6 @@ private Wanted wantedOfArm(in Wanted wanted) @safe @nogc nothrow pure {
 }
 
 
-// Whether D sees `?:` with the arms `first` and `second` and the type `type` as
-// an assignment.
-package Assignment assignmentOf(
-    in ref Value first,
-    in ref Value second,
-    in BasicType type,
-) @safe @nogc nothrow pure {
-    return assignmentOfArm(first, type)
-        .assignmentOfBoth(assignmentOfArm(second, type));
-}
-
-
-// As above, when D always chooses the arm `chosen`.
-package Assignment assignmentOfChosen(
-    in ref Value chosen,
-    in ref Value other,
-    in BasicType type,
-) @safe @nogc nothrow pure {
-    return assignmentOfArm(chosen, type)
-        .assignmentWithDropped(assignmentOfArm(other, type));
-}
-
-
-// A cast to another type hides the assignment.
-private Assignment assignmentOfArm(in ref Value arm, in BasicType type)
-    @safe @nogc nothrow pure
-{
-    return arm.basic == type ? arm.assignment : Assignment.none;
-}
-
-
 // What D sees through the conversions to the common type. For a folded
 // choice the selected arm is first, and the other arm is only checked.
 package imported!"snakebite.frontends.rules.value".Assignment
@@ -1156,21 +1135,17 @@ assignmentOfChoice(Reading)(
     if (first.assignment == Assignment.none
             && second.assignment == Assignment.none)
         return Assignment.none;
-    const isFolded = truth != Truth.unknown;
-    if (first.isNumber && second.isNumber) {
-        const type = common.type.basicOfValues;
-        return isFolded
-            ? assignmentOfChosen(first, second, type)
-            : assignmentOf(first, second, type);
+    // `auto`: the conversion rules can add types to the type table.
+    auto elaboration = reading.elaboration;
+    Assignment ofArm(in ref Value arm) {
+        if (arm.assignment == Assignment.none)
+            return Assignment.none;
+        const form = common.formOfArm(*elaboration, arm.type);
+        return assignmentAfterCast(*elaboration, arm, form);
     }
-    const castsArms = common.pointerJoin == CommonType.PointerJoin.ordinary;
-    const left = castsArms
-        ? assignmentAfterCast(reading, first, common.type)
-        : first.assignment;
-    const right = castsArms
-        ? assignmentAfterCast(reading, second, common.type)
-        : second.assignment;
-    return isFolded
+    const left = ofArm(first);
+    const right = ofArm(second);
+    return truth != Truth.unknown
         ? left.assignmentWithDropped(right)
         : left.assignmentOfBoth(right);
 }
@@ -1283,7 +1258,9 @@ private Value chosenArm(Reading)(
             );
         // A `const double` becomes a `double` and keeps its assignment status.
         auto value = castTo(reading, chosen, common).reinterpreted(Type(common));
-        value.assignment = assignmentOfChosen(chosen, other, common);
+        const armType = CommonType(Type(common));
+        value.assignment =
+            assignmentOfChoice(reading, chosen, other, armType, truth);
         return value;
     }
     if (!chosen.isInteger || !other.isInteger) {
@@ -1321,7 +1298,9 @@ private Value chosenArm(Reading)(
     result.isChoice = true;
     result.addressable = chosen.addressable.doubted;
     result.type = type.get;
-    result.assignment = assignmentOfChosen(chosen, other, result.basic);
+    const armType = CommonType(type.get);
+    result.assignment =
+        assignmentOfChoice(reading, chosen, other, armType, truth);
     result.conversions =
         Conversions(targets, targets, chosenConversions.folded);
     result.conversions.enum_ = enumOfChosen(chosen, other, result);

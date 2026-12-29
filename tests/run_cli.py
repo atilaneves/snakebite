@@ -12411,6 +12411,99 @@ def test_discarded_conditional_with_stopped_arm_requires_effect(
 
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_discarded_cast_of_qualified_call_requires_an_effect(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        const(int) record(ref int calls) { return ++calls; }
+        void main() {
+            int calls;
+            static assert(!__traits(compiles, { cast(int) record(calls); }));
+            +record(calls);
+            assert(calls == 1);
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_discarded_conditional_runs_the_selected_nested_assignment(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void check(bool flag) {
+            bool b;
+            flag ? assert(false) : (flag ? assert(false) : (b = true));
+            assert(b);
+        }
+        void main() { check(false); }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_conditional_qualifier_cast_hides_an_unused_assignment(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void check(bool b, bool[] values) {
+            static assert(__traits(compiles, {
+                if (false ? cast(const)(b = true) : values[assert(false)]) {}
+            }));
+        }
+        void main() { check(false, null); }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_logical_value_checks_truth_of_a_stopped_conditional(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        void main() {
+            int[] values;
+            auto result = false && (true ? values[assert(false)] : true);
+            static assert(is(typeof(result) == bool));
+            assert(!result);
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 @pytest.mark.parametrize("suffix, arguments", [
     pytest.param("*", "&first, &second", id="pointer"),
     pytest.param("[]", "[first], [second]", id="slice"),
