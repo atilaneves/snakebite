@@ -666,6 +666,8 @@ package Value floatingAssignment(Reading)(
 
     if (!operator.isArithmeticOperator)
         return reading.invalid;
+    if (target.isUnreachable)
+        return target;
     const operationType = commonType(target.basic, step.basic);
     const targetSize = target.basic.factsOf.size;
     const operationSize = operationType.factsOf.size;

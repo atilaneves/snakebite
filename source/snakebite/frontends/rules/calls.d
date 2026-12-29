@@ -1623,7 +1623,9 @@ private Value invoked(Reading)(
 
     const type = withActual(*elaboration, function_.returnType, actual);
     if (!reachesCall)
-        return Value.unreachable(type);
+        return function_.returnsPlace
+            ? withReturnedPlace(Value.unreachableStorage(type), owners.isAnyOwn)
+            : Value.unreachable(type);
     const given = GivenArguments(
         firstCalled,
         max(function_.numParameters, numGiven),
@@ -1923,8 +1925,13 @@ private Value ofPlaceReturned(
     in Type type,
     in bool isOfOwn,
 ) @safe @nogc nothrow pure {
-    // `auto`: it gets the owner.
-    auto value = Value.ofStorage(place, type);
+    return withReturnedPlace(Value.ofStorage(place, type), isOfOwn);
+}
+
+
+private Value withReturnedPlace(Value value, in bool isOfOwn)
+    @safe @nogc nothrow pure
+{
     value.owner = isOfOwn ? Owner.unknown : Owner.other;
     value.path = Path(Path.Kind.referent);
     value.isOfCall = true;
@@ -2051,10 +2058,13 @@ private PassedOwners passArguments(Reading)(
         else
             kept(reading, argument.value, argument.node);
     }
+    PassedOwners owners;
     reading.uncoded({
-        passedArguments(reading, function_, actual, firstCalled, reachesCall);
+        owners = passedArguments(
+            reading, function_, actual, firstCalled, reachesCall,
+        );
     });
-    return PassedOwners.init;
+    return owners;
 }
 
 

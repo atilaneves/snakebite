@@ -157,7 +157,7 @@ package Value takenInTurn(Taken taken, Reading)(
 
 // `value` with an address that the program cannot change.
 package Value withOwnAddress(Reading)(ref Reading reading, in Value value) {
-    return value.access == Access.behindVariable
+    return !value.isUnreachable && value.access == Access.behindVariable
         ? value.withFixedAddress(reading.withOwnAddress(value.place))
         : value;
 }

@@ -423,12 +423,18 @@ package Value lastNumber(Reading)(
     in NodeIndex node,
     in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
 ) {
+    import snakebite.frontends.rules.typetable: hasMembers;
+
     const value = anyOperand(reading, node, allowsNoreturn);
-    if (!reading.isInvalid && !value.isNumber && !value.isUnreachable)
+    if (!reading.isInvalid && !value.type.isNumber
+            && !value.type.isAny(BasicType.noreturn_)) {
+        if (value.isUnreachable && !reading.elaboration.kindOf(value.type).hasMembers)
+            return reading.invalid;
         reading.notImplemented(
             node,
             "an operator on a value that is not a number",
         );
+    }
     return reading.settled(value);
 }
 

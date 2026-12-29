@@ -22,7 +22,7 @@ import std.typecons: nullable, Nullable;
 
 
 package bool isPointer(Reading)(ref Reading reading, in Value value) {
-    return value.isUsable
+    return (value.isUsable || value.isUnreachable)
         && reading.elaboration.kindOf(value.type) == TypeTable.Kind.pointer;
 }
 

@@ -290,7 +290,7 @@ package bool returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (isInferred && !infersAnother && value.type != returned.get)
         value = asReturned(reading, node, value, returned.get);
-    if (value.isUnreachable) {
+    if (value.isUnreachable && !reading.returnsPlace) {
         endExpression(reading, reading.firstTemporary, node);
         return true;
     }
@@ -503,6 +503,10 @@ private void returnPlace(Reading)(
         );
     if (value.owner == Owner.caller && !givesEachPlace(reading))
         reading.findings.safe = Finding.unknown;
+    if (value.isUnreachable) {
+        endExpression(reading, reading.firstTemporary, node);
+        return;
+    }
     const address = reading.addressOf(value.place);
     endExpression(reading, reading.firstTemporary, node);
     if (returnsThroughGuard(reading)) {

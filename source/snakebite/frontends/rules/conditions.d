@@ -1076,8 +1076,8 @@ private Value chosenArm(Reading)(
 }
 
 
-// A non-returning arm still takes part in type selection. The conditional
-// is an rvalue because that arm has no place.
+// A non-returning arm still takes part in type selection. This path gives
+// the value of the conditional.
 private Value withUnreachableArm(Reading)(
     ref Reading reading,
     in Value selected,

@@ -1543,7 +1543,7 @@ package struct Reading(Lookup, Writer) {
     package Value owned()(auto ref in Value value) {
         const isElsewhere = value.isConstant || value.isResult
             || value.isShared;
-        if (!isElsewhere)
+        if (value.isUnreachable || !isElsewhere)
             return value;
         const place = temporary(value.type);
         storeNew(value, place);

@@ -706,8 +706,15 @@ package(snakebite.frontends) struct Value {
     // As `ofPlace`, there is no call for it.
     pragma(inline, true)
     package static Value ofStorage(in size_t place, in Type type) {
-        // `auto`: it gets the storage.
-        auto value = ofPlace(place, type);
+        return asStorage(ofPlace(place, type));
+    }
+
+    // A place in D whose evaluation cannot reach its storage.
+    package static Value unreachableStorage(in Type type) {
+        return asStorage(unreachable(type));
+    }
+
+    private static Value asStorage(Value value) @safe @nogc nothrow pure {
         value.isShared = true;
         value.addressable = Addressable.yes;
         return value;
@@ -746,6 +753,15 @@ package(snakebite.frontends) struct Value {
         Value value;
         value._location = Location.unreachable;
         value.type = type;
+        return value;
+    }
+
+    // The same expression when evaluation cannot reach its result.
+    package Value withoutStorage() const @safe @nogc nothrow pure {
+        // Not `auto`, which keeps `const`: the expression loses its storage.
+        Value value = this;
+        value._payload = 0;
+        value._location = Location.unreachable;
         return value;
     }
 

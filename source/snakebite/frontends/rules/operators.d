@@ -598,6 +598,8 @@ package Nullable!Operands wordsOf(Reading)(
         reading.notImplemented(node, "a comparison of these pointers");
     if (!arePointers)
         return objectWords(reading, node, operands).nullable;
+    if (operands.isUnreachable)
+        return Operands(operands.left.asWord, operands.right.asWord).nullable;
     if (!operands.left.isConstant && !operands.right.isConstant)
         reading.addComparison(
             node,

@@ -11880,6 +11880,88 @@ def test_noreturn_argument_unwinds_the_earlier_temporary(tmp_path: Path) -> None
     assert "bottom" in result.stderr
 
 
+# CTFE cannot call the external puts used to show evaluation order.
+@pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
+@pytest.mark.parametrize("statement, lines", [
+    pytest.param('a[assert(false, "target failed")] = rhs();', [], id="assign"),
+    pytest.param('values()[$ + assert(false, "target failed")] = rhs();',
+                 ["array"], id="assign-with-length"),
+    pytest.param('a[assert(false, "target failed")] += rhs();', [],
+                 id="compound"),
+    pytest.param('++a[assert(false, "target failed")];', [], id="prefix"),
+    pytest.param('consume(first(), a[assert(false, "target failed")], rhs());',
+                 ["first"], id="ref-argument"),
+    pytest.param('refer(assert(false, "target failed")) = rhs();', [],
+                 id="ref-result"),
+    pytest.param('int* p = &a[assert(false, "target failed")];', [], id="address"),
+    pytest.param('objects[assert(false, "target failed")].number = rhs();', [],
+                 id="field"),
+    pytest.param('*pointers[assert(false, "target failed")] = rhs();', [],
+                 id="dereference"),
+])
+def test_noreturn_index_preserves_place_and_order(
+    tmp_path: Path, runner: str, statement: str, lines: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+import core.stdc.stdio: puts;
+struct Item {{ int number; }}
+int[] values() {{ puts("array"); return null; }}
+int first() {{ puts("first"); return 1; }}
+int rhs() {{ puts("rhs"); return 2; }}
+void consume(int before, ref int value, int after) {{ puts("callee"); }}
+int number;
+ref int refer(int unused) {{ puts("callee"); return number; }}
+void main() {{
+    int[] a;
+    Item[] objects;
+    int*[] pointers;
+    puts("before");
+    {statement}
+    puts("after");
+}}
+""",
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 1, output(result)
+    assert guest_lines(result) == ["before", *lines], output(result)
+    assert "target failed" in result.stderr
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_noreturn_index_keeps_place_checks(tmp_path: Path, runner: str) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        int[] values;
+        immutable(int)[] fixed;
+        void takeLong(ref long value) {}
+        ref int escapes(T)() {
+            int[1] local;
+            return local[assert(0)];
+        }
+        static assert(!__traits(compiles, fixed[assert(0)] = 2));
+        static assert(!__traits(compiles, takeLong(values[assert(0)])));
+        static assert(!__traits(compiles, &(values[assert(0)] + 1)));
+        static assert(!__traits(compiles, values[assert(0)] = 1.25));
+        static assert(!__traits(compiles,
+            values[assert(0)] += new int[](assert(0))));
+        static assert(!__traits(compiles, escapes!int()));
+        void main() {}
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
 # DMD's CTFE interpreter reports ambiguous virtual methods in this case.
 @pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
 def test_future_method_keeps_its_virtual_slot(

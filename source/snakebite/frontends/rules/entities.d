@@ -860,8 +860,8 @@ private Entity dereferenced(Reading)(ref Reading reading, in NodeIndex node) {
     if (pointer.isUsable && isOther)
         reading.notImplemented(node, "`*` before this value");
     // D gives `*a` a type also when the type of `a` is the one of `null`.
-    const isPointer = pointer.isUsable && (pointer.type.isAny(BasicType.null_)
-        || kind == TypeTable.Kind.pointer);
+    const isPointer = (pointer.isUsable || pointer.isUnreachable)
+        && (pointer.type.isAny(BasicType.null_) || kind == TypeTable.Kind.pointer);
     return Entity(isPointer ? behind(reading, pointer, node) : reading.invalid);
 }
 
@@ -911,18 +911,34 @@ private Value storageBehind(Reading)(
     in Type type,
 ) {
     // An address in other storage goes to the frame.
-    const isInFrame = !pointer.isShared || CodeWriter.isInFrame(pointer.place);
-    const slot = isInFrame
-        ? reading.placeOf(pointer)
-        : reading.owned(pointer).place;
+    const isInFrame = !pointer.isShared || pointer.isUnreachable
+        || CodeWriter.isInFrame(pointer.place);
     // `auto`: it gets the owner.
-    auto value = Value.ofStorage(CodeWriter.placeBehind(slot), type);
+    auto value = storageWhen(type, !pointer.isUnreachable, {
+        const slot = isInFrame
+            ? reading.placeOf(pointer)
+            : reading.owned(pointer).place;
+        return CodeWriter.placeBehind(slot);
+    });
     value.owner = pointer.points;
     value.access = pointer.isShared && isInFrame
         ? Access.behindVariable
         : Access.behindPointer;
     value.path = Path(Path.Kind.pointee);
     return value;
+}
+
+
+// A projection keeps its place information even when it cannot compute an
+// address.
+private Value storageWhen(Place)(
+    in Type type,
+    in bool canFinish,
+    scope Place place,
+) {
+    return canFinish
+        ? Value.ofStorage(place(), type)
+        : Value.unreachableStorage(type);
 }
 
 
@@ -981,12 +997,15 @@ private Value address(Reading)(ref Reading reading, in NodeIndex node) {
     // `&*a` is `a`, which can be null.
     if (reading.node(operandNode).kind == Node.Kind.dereference) {
         // `auto`: it gets the owner.
-        auto pointer = Value.ofPlace(reading.temporary(type), type);
-        reading.copyValue(
-            pointer.place,
-            reading.addressOf(value.place),
-            reading.factsOf(type).size,
-        );
+        auto pointer = value.isUnreachable
+            ? Value.unreachable(type)
+            : Value.ofPlace(reading.temporary(type), type);
+        if (!value.isUnreachable)
+            reading.copyValue(
+                pointer.place,
+                reading.addressOf(value.place),
+                reading.factsOf(type).size,
+            );
         pointer.points = value.owner;
         if (isOfPointer(reading, operandNode))
             pointer.addressable = Addressable.unknown;
@@ -1181,10 +1200,12 @@ package Value addressAs(Reading)(
     in Value value,
     in Type type,
 ) {
-    const place = reading.temporary(type);
-    reading.storeAddress(value, place);
     // `auto`: it gets the owner.
-    auto pointer = Value.ofPlace(place, type);
+    auto pointer = value.isUnreachable
+        ? Value.unreachable(type)
+        : Value.ofPlace(reading.temporary(type), type);
+    if (!value.isUnreachable)
+        reading.storeAddress(value, pointer.place);
     reading.refersTo(value.owner);
     pointer.points = value.owner;
     return pointer;
@@ -1322,9 +1343,9 @@ private Entity memberAt(Reading)(
     const own = named.name == Identifiers.WellKnown.length_
         ? baseValueOf(reading, base, named.base)
         : valueOf(reading, base, named.base);
-    const isUnreachableArray = own.isUnreachable
-        && elaboration.kindOf(own.type).isArrayKind;
-    if (!own.isUsable && !isUnreachableArray) {
+    const hasUnreachableType = own.isUnreachable
+        && (own.hasAddress || elaboration.kindOf(own.type).isArrayKind);
+    if (!own.isUsable && !hasUnreachableType) {
         // `a` gives nothing, but D gives `void` a size.
         const hasSize = !reading.isInvalid && isOfType(name)
             && name != Identifiers.WellKnown.init_
@@ -1622,12 +1643,13 @@ private Value fieldValue(Reading)(
     if (value.assignment != Assignment.none)
         stopNext(reading, node, StoppedOperation.assignedStruct);
     // `auto`: it gets the owner.
-    auto part = Value.ofStorage(
-        CodeWriter.placeAfter(
+    auto part = storageWhen(
+        elaboration.qualified(field.type, value.type.qualifiers),
+        !holder.isUnreachable,
+        () => CodeWriter.placeAfter(
             reading.placeOf(holder),
             cast(size_t) field.offset,
         ),
-        elaboration.qualified(field.type, value.type.qualifiers),
     );
     part.access = value.access;
     part.path = value.path.toField;
@@ -1663,9 +1685,9 @@ private Value fieldOfObject(Reading)(
         elaboration.qualified(field.type, reference.type.qualifiers);
     const object = storageBehind(reading, reference, type);
     // `auto`: it gets where the object is.
-    auto part = Value.ofStorage(
-        CodeWriter.placeAfter(object.place, cast(size_t) field.offset),
-        type,
+    auto part = storageWhen(
+        type, !object.isUnreachable,
+        () => CodeWriter.placeAfter(object.place, cast(size_t) field.offset),
     );
     part.owner = object.owner;
     part.access = object.access;
@@ -2172,8 +2194,6 @@ private Value elementOf(Reading)(
             return Value.init;
     }
     const target = moved(reading, node, Operator.add, pointer, index);
-    if (target.isUnreachable)
-        return Value.unreachable(reading.elaboration.nextOf(pointer.type));
     // `auto`: it gets the owner.
     auto result = behind(reading, reading.settled(target), node);
     // dmd does not look through the index of a pointer (`visitIndex` in
@@ -2624,8 +2644,6 @@ private Value element(Reading)(
     const array = operands.array;
     const index = operands.index;
     const type = reading.elaboration.nextOf(array.type);
-    if (array.isUnreachable || index.isUnreachable)
-        return Value.unreachable(type);
     const isSlice = isSliceValue(reading, array);
     const isKnown = isSlice ? array.isText : array.isConstant;
     if (isKnown && !array.hasAddress && index.isConstant)
@@ -2636,9 +2654,12 @@ private Value element(Reading)(
             "an element of a static array that is not a variable",
         );
     checkConstant(reading, array, node);
-    const place = elementPlace(reading, operands, node);
     // `auto`: it gets the owner. It is a variable only when the array is one.
-    auto result = Value.ofStorage(place, type);
+    auto result = storageWhen(
+        type,
+        !array.isUnreachable && !index.isUnreachable,
+        () => elementPlace(reading, operands, node),
+    );
     // An element of a `void[]` has an address, but no value.
     if (!type.isAny(BasicType.void_) || node != reading.addressed)
         checkRunnable(reading, result, node);
