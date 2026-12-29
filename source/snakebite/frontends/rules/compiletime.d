@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typetable:
     combined, isDeclaredByName, Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, IndexParts, isFloating, isIntegerOrVoid,
+    BasicType, ConditionalParts, IndexParts, isIntegerOrVoid, isRealFloating,
     IsParts, makesContainerType, Node, OperandParts, Qualifiers, SliceParts,
     Template;
 import snakebite.frontends.syntax.types: functionTypeMessage;
@@ -481,7 +481,7 @@ package Nullable!bool truthOf(Lookup)(
     if (!meaning.isValue)
         return Nullable!bool.init;
     const value = elaboration.valueOf(meaning);
-    if (value.type.basicOfValues.isFloating)
+    if (value.type.basicOfValues.isRealFloating)
         return nullable(!isZeroOfBits(value.bits));
     if (value.type.basicOfValues > BasicType.dchar_)
         scope_.notImplemented(node, conditionOfOther);

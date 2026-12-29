@@ -9,8 +9,8 @@ import snakebite.frontends.rules.meanings: Meaning, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, EnumMemberParts, EnumTypeParts, isFloating,
-    isIntegerOrVoid, Node, Qualifiers;
+    BasicType, Children, EnumMemberParts, EnumTypeParts, isIntegerOrVoid,
+    isNonRealFloating, isRealFloating, Node, Qualifiers;
 import snakebite.frontends.syntax.reals: RealBits;
 import std.algorithm.iteration: map;
 import std.algorithm.searching: all;
@@ -325,7 +325,7 @@ private void readMember(Lookup)(
         bits = givenValue(elaboration, enum_, scope_, valueNode);
         qualifiers = base.qualifiers;
     } else if (index == 0)
-        bits = startOf(elaboration, base);
+        bits = startOf(elaboration, scope_, node, base);
     else {
         const before = elaboration.enumMembersOf(enum_)[index - 1];
         qualifiers = before.qualifiers;
@@ -359,11 +359,14 @@ private Nullable!ulong givenValue(Lookup)(
         enumValue: With.Text(scope_.module_, node, scope_.after(node)).nullable,
     );
     const inBody = elaboration.startWith(inside);
+    const base = elaboration.nextOf(enum_);
+    if (base.basicOfValues.isNonRealFloating)
+        scope_.notImplemented(node, enumOfOtherType);
     const value = convertedMeaning(
         elaboration,
         scope_,
         meaningOf(elaboration, scope_, node),
-        elaboration.nextOf(enum_),
+        base,
         node,
     );
     return value.isValue
@@ -377,19 +380,28 @@ private Nullable!ulong givenValue(Lookup)(
 // member.
 private Nullable!ulong startOf(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Type base,
 ) {
     import snakebite.frontends.rules.typeconversions: isArithmetic;
 
     final switch (elaboration.kindOf(base)) with (TypeTable.Kind) {
         case basic:
-            if (base.basic.isFloating)
+            if (base.basic.isRealFloating)
                 return elaboration.bitsOf(RealBits.of(0)).nullable;
+            if (base.basic.isNonRealFloating)
+                scope_.notImplemented(node, enumOfOtherType);
             return base.basic.isArithmetic
                 ? 0UL.nullable
                 : Nullable!ulong.init;
         case enum_:
-            return startOf(elaboration, elaboration.nextOf(base));
+            return startOf(
+                elaboration,
+                scope_,
+                node,
+                elaboration.nextOf(base),
+            );
         case pointer:
             return 0UL.nullable;
         case dynamicArray, staticArray, associativeArray, struct_, union_,
@@ -436,9 +448,11 @@ package Meaning successorAt(Lookup)(
 // type `type`, when the source gives it none.
 package Meaning firstOfType(Lookup)(
     ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
     in Type type,
 ) {
-    const bits = startOf(elaboration, type);
+    const bits = startOf(elaboration, scope_, node, type);
     return bits.isNull
         ? Meaning.invalid
         : elaboration.ofValue(TypedValue(type, bits.get));
@@ -494,16 +508,21 @@ private Nullable!ulong following(Lookup)(
                 parameter, placeholder:
             return Nullable!ulong.init;
     }
-    if (type.basic.isFloating) {
+    if (type.basic.isRealFloating) {
         const value = elaboration.realOf(bits);
         // dmd: "has inexact value due to loss of precision".
         return value + 1 == value
             ? Nullable!ulong.init
             : elaboration.bitsOf(RealBits.of(value + 1)).nullable;
     }
+    if (type.basic.isNonRealFloating)
+        scope_.notImplemented(node, enumOfOtherType);
     if (!type.basic.isIntegerOrVoid)
         return Nullable!ulong.init;
     return bits == limitsOf(type.basic).greatest
         ? Nullable!ulong.init
         : Nullable!ulong(bits + 1);
 }
+
+
+private enum enumOfOtherType = "an enum with values of this type";

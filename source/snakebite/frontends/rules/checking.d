@@ -13,7 +13,7 @@ import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid, Node;
+    BasicType, isIntegerOrVoid, isRealFloating, Node;
 import std.typecons: nullable, Nullable;
 
 
@@ -515,7 +515,7 @@ package Value valueOfTyped(in TypedValue value) @safe @nogc nothrow pure {
         result.type = value.type;
         return result;
     }
-    if (basic.isFloating)
+    if (basic.isRealFloating)
         return Value.ofFloating(value.bits, value.type);
     return Value.ofBits(value.bits, value.type);
 }

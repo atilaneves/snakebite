@@ -272,7 +272,7 @@ private imported!"snakebite.frontends.rules.meanings".Meaning typedConstant(Look
     import snakebite.frontends.rules.enums: firstOfType;
 
     return scope_.isAbsent(value)
-        ? firstOfType(elaboration, type)
+        ? firstOfType(elaboration, scope_, value, type)
         : convertedMeaningAt(elaboration, scope_, value, type);
 }
 

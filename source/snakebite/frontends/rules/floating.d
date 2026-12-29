@@ -17,7 +17,7 @@ import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Conversions, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, Operator;
+    BasicType, isRealFloating, Operator;
 
 
 // The constant `value` of `type`.
@@ -37,7 +37,7 @@ package real realOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Value value,
 ) {
-    if (value.basic.isFloating)
+    if (value.basic.isRealFloating)
         return elaboration.realOf(value.constant);
     // Not one `?:`: its two arms would both be a `ulong`.
     if (value.basic.factsOf.isUnsigned)
@@ -52,7 +52,7 @@ package bool isZeroInType(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Value value,
 ) {
-    if (!value.basic.isFloating)
+    if (!value.basic.isRealFloating)
         return false;
     const number = realOf(elaboration, value);
     return withFloating!(
@@ -74,7 +74,7 @@ package bool canBeInteger(Lookup)(
     import snakebite.frontends.rules.typetable: TypeTable;
 
     return elaboration.kindOf(type) == TypeTable.Kind.enum_
-        && type.basicOfValues.isFloating && isZeroOfBits(bits);
+        && type.basicOfValues.isRealFloating && isZeroOfBits(bits);
 }
 
 
@@ -108,7 +108,7 @@ package Value floatingCast(Reading)(
         // `auto`: the rules change it.
         auto elaboration = reading.elaboration;
         const number = realOf(*elaboration, value);
-        if (!type.isFloating)
+        if (!type.isRealFloating)
             return Value.ofConstant(integerOf(number, type), type);
         // `auto`: it gets what D knows of `value`.
         auto constant =
@@ -127,7 +127,7 @@ package Value floatingCast(Reading)(
     // `auto`: it gets what the rules know of the arms.
     auto result = reading.lastResult(Type(type));
     result.rounded = value.rounded;
-    if (type.isFloating) {
+    if (type.isRealFloating) {
         result.conversions = conversionsOfOperand(value);
         result.hasExcess = hasExcessAs(value, type);
         result.computed = computedAs(value, type);
@@ -159,7 +159,8 @@ package Value.Computed computedAs(in Value value, in BasicType type)
     import std.algorithm.comparison: max;
 
     with (Value.Computed) {
-        if (value.isConstant || !value.isFloating || type == BasicType.real_)
+        if (value.isConstant || !value.isRealFloating
+                || type == BasicType.real_)
             return no;
         if (value.basic == type)
             return value.computed;
@@ -206,7 +207,7 @@ private bool isNarrower(in BasicType type, in BasicType from)
     const size = type.factsOf.size;
     const fromSize = from.factsOf.size;
     // An integer needs a type with twice its bytes.
-    return from.isFloating ? size < fromSize : size < 2 * fromSize;
+    return from.isRealFloating ? size < fromSize : size < 2 * fromSize;
 }
 
 
@@ -239,7 +240,7 @@ private bool losesArm(in Value value, in BasicType type)
     const rounded = value.rounded;
     if (value.isInteger)
         return rounded.isCast;
-    if (type.factsOf.size > value.basic.factsOf.size || !type.isFloating)
+    if (type.factsOf.size > value.basic.factsOf.size || !type.isRealFloating)
         return rounded.isInexactIn(value.basic);
     return rounded.isTwiceRounded;
 }
@@ -259,7 +260,7 @@ package Value.Rounded roundedArms(Reading)(
     Value.Rounded result;
     void add(in Value arm) {
         // See `Value.isOfCast`. dmd also casts an arm to the type of the `?:`.
-        if (!type.isFloating && (arm.basic != type || arm.isOfCast))
+        if (!type.isRealFloating && (arm.basic != type || arm.isOfCast))
             return;
         const rounded = arm.isConstant
             ? roundedConstant(*reading.elaboration, arm)
@@ -291,7 +292,7 @@ private Value.Rounded roundedConstant(Lookup)(
             result.needed = neededFor(isLossless(constant, BasicType.double_));
         return result;
     }
-    if (!constant.isFloating)
+    if (!constant.isRealFloating)
         return result;
     const value = realOf(elaboration, constant);
     const single = cast(float) value;
@@ -320,7 +321,8 @@ private ulong integerOf(in real value, in BasicType type)
             return cast(int) value;
         case uint_, dchar_:
             return cast(uint) value;
-        case void_, bool_, float_, double_, real_, null_, noreturn_:
+        case void_, bool_, float_, double_, real_, ifloat_, idouble_, ireal_,
+                cfloat_, cdouble_, creal_, null_, noreturn_:
             internalFailure("a cast of a number to a type that is no integer");
     }
 }
@@ -355,7 +357,7 @@ package bool isLossless(in Value value, in BasicType type)
 // Whether `operands` are numbers, and one of them is a floating point one.
 package bool areFloating(in Operands operands) @safe @nogc nothrow pure {
     return operands.left.isNumber && operands.right.isNumber
-        && (operands.left.isFloating || operands.right.isFloating);
+        && (operands.left.isRealFloating || operands.right.isRealFloating);
 }
 
 
@@ -478,7 +480,7 @@ package Value.Computed computedIn(in BasicType type) @safe @nogc nothrow pure {
 }
 
 
-// `run(zero)`, where `zero` has the floating point type that `type` is.
+// `run(zero)`, where `zero` has the real floating point type that `type` is.
 package auto withFloating(alias run)(in BasicType type) {
     import snakebite.failure.report: internalFailure;
 
@@ -490,8 +492,9 @@ package auto withFloating(alias run)(in BasicType type) {
         case real_:
             return run(real(0));
         case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
-                ulong_, char_, wchar_, dchar_, null_, noreturn_:
-            internalFailure("this type is no floating point type");
+                ulong_, char_, wchar_, dchar_, ifloat_, idouble_, ireal_,
+                cfloat_, cdouble_, creal_, null_, noreturn_:
+            internalFailure("this type is no real floating point type");
     }
 }
 
@@ -665,7 +668,7 @@ package Value floatingAssignment(Reading)(
     const operationType = commonType(target.basic, step.basic);
     const targetSize = target.basic.factsOf.size;
     const operationSize = operationType.factsOf.size;
-    const crossesKind = !target.isFloating;
+    const crossesKind = !target.isRealFloating;
     const isUlong = target.basic == BasicType.ulong_;
     const type = crossesKind
         ? floatingTypeOf(operationSizeFor(isUlong, operationSize))

@@ -14091,6 +14091,354 @@ def test_aggregate_template_mixin_declarations(
     assert result.returncode == 0, output(result)
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--frontend=dmd"],
+        ["--frontend=fused"],
+        ["--frontend=fused", "--no-jit"],
+    ],
+)
+def test_imaginary_and_complex_basic_types(
+    tmp_path: Path,
+    flags: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import std.meta : AliasSeq;
+        import std.traits : isFloatingPoint, isNumeric, isScalarType, isSigned;
+
+        alias Imaginary = AliasSeq!(ifloat, idouble, ireal);
+        alias Complex = AliasSeq!(cfloat, cdouble, creal);
+        alias All = AliasSeq!(Imaginary, Complex);
+
+        static assert(is(Imaginary == AliasSeq!(ifloat, idouble, ireal)));
+        static assert(is(Complex == AliasSeq!(cfloat, cdouble, creal)));
+
+        static assert(is(ifloat) && is(idouble) && is(ireal));
+        static assert(is(cfloat) && is(cdouble) && is(creal));
+        static assert(is(Imaginary[0] == ifloat));
+        static assert(is(Imaginary[1] == idouble));
+        static assert(is(Imaginary[2] == ireal));
+        static assert(is(Complex[0] == cfloat));
+        static assert(is(Complex[1] == cdouble));
+        static assert(is(Complex[2] == creal));
+
+        static assert(ifloat.sizeof == float.sizeof);
+        static assert(ifloat.alignof == float.alignof);
+        static assert(idouble.sizeof == double.sizeof);
+        static assert(idouble.alignof == double.alignof);
+        static assert(ireal.sizeof == real.sizeof);
+        static assert(ireal.alignof == real.alignof);
+        static assert(cfloat.sizeof == 2 * float.sizeof);
+        static assert(cfloat.alignof == float.alignof);
+        static assert(cdouble.sizeof == 2 * double.sizeof);
+        static assert(cdouble.alignof == double.alignof);
+        static assert(creal.sizeof == 2 * real.sizeof);
+        static assert(creal.alignof == real.alignof);
+
+        static assert(ifloat.mangleof == "o");
+        static assert(idouble.mangleof == "p");
+        static assert(ireal.mangleof == "j");
+        static assert(cfloat.mangleof == "q");
+        static assert(cdouble.mangleof == "r");
+        static assert(creal.mangleof == "c");
+
+        static assert(ifloat.stringof == "ifloat");
+        static assert(idouble.stringof == "idouble");
+        static assert(ireal.stringof == "ireal");
+        static assert(cfloat.stringof == "cfloat");
+        static assert(cdouble.stringof == "cdouble");
+        static assert(creal.stringof == "creal");
+
+        static assert(const(ifloat).mangleof == "xo");
+        static assert(immutable(cdouble).mangleof == "yr");
+        static assert(shared(ireal).mangleof == "Oj");
+        static assert(inout(creal).mangleof == "Ngc");
+        static assert((ifloat*).mangleof == "Po");
+        static assert((cfloat[]).mangleof == "Aq");
+        static assert((cdouble[3]).mangleof == "G3r");
+        static assert((cdouble[3]).sizeof == 3 * cdouble.sizeof);
+        static assert((cdouble[3]).alignof == cdouble.alignof);
+        static assert(const(ifloat).stringof == "const(ifloat)");
+        static assert(immutable(cdouble).stringof == "immutable(cdouble)");
+        static assert((ifloat*).stringof == "ifloat*");
+        static assert((cfloat[]).stringof == "cfloat[]");
+
+        static foreach (T; All) {
+            static assert(__traits(isFloating, T));
+            static assert(__traits(isArithmetic, T));
+            static assert(__traits(isScalar, T));
+            static assert(!__traits(isIntegral, T));
+            static assert(!__traits(isUnsigned, T));
+            static assert(!__traits(isZeroInit, T));
+            static assert(!is(typeof(T.min)));
+            static assert(is(typeof(T.init) == T));
+            static assert(!isFloatingPoint!T);
+            static assert(!isNumeric!T);
+            static assert(!isSigned!T);
+            static assert(!isScalarType!T);
+        }
+
+        static assert(ifloat.dig == float.dig && cfloat.dig == float.dig);
+        static assert(
+            idouble.mant_dig == double.mant_dig
+            && cdouble.mant_dig == double.mant_dig
+        );
+        static assert(
+            ireal.max_10_exp == real.max_10_exp
+            && creal.max_10_exp == real.max_10_exp
+        );
+        static assert(
+            ifloat.max_exp == float.max_exp
+            && cfloat.max_exp == float.max_exp
+        );
+        static assert(
+            idouble.min_10_exp == double.min_10_exp
+            && cdouble.min_10_exp == double.min_10_exp
+        );
+        static assert(
+            ireal.min_exp == real.min_exp
+            && creal.min_exp == real.min_exp
+        );
+
+        static assert(is(ifloat : idouble));
+        static assert(is(idouble : ifloat));
+        static assert(is(ifloat : ireal));
+        static assert(is(cfloat : cdouble));
+        static assert(is(cdouble : cfloat));
+        static assert(is(cfloat : creal));
+        static assert(!is(ifloat : float));
+        static assert(!is(float : ifloat));
+        static assert(!is(ifloat : cfloat));
+        static assert(!is(cfloat : ifloat));
+        static assert(!is(float : cfloat));
+        static assert(!is(cfloat : float));
+        static assert(!is(int : ifloat));
+        static assert(!is(int : cfloat));
+        static assert(!is(ifloat : int));
+        static assert(!is(cfloat : int));
+        static assert(is(const(ifloat) : ifloat));
+        static assert(is(immutable(cfloat) : cfloat));
+        static assert(is(shared(ifloat) : ifloat));
+
+        static assert(is(
+            typeof(true ? *cast(ifloat*) null : *cast(idouble*) null) == idouble
+        ));
+        static assert(is(
+            typeof(true ? *cast(cfloat*) null : *cast(cdouble*) null) == cdouble
+        ));
+        static assert(is(
+            typeof(true ? *cast(float*) null : *cast(ifloat*) null) == float
+        ));
+        static assert(is(
+            typeof(true ? *cast(double*) null : *cast(cfloat*) null) == cdouble
+        ));
+        static assert(is(
+            typeof(true ? *cast(ifloat*) null : *cast(cdouble*) null) == cdouble
+        ));
+        static assert(is(
+            typeof(true ? *cast(const(ifloat)*) null : *cast(ifloat*) null)
+                == ifloat
+        ));
+
+        struct Layout {
+            byte a;
+            cfloat b;
+            byte c;
+            cdouble d;
+            byte e;
+            creal f;
+        }
+        static assert(Layout.b.offsetof == 4);
+        static assert(Layout.d.offsetof == 16);
+        static assert(Layout.f.offsetof == 48);
+        static assert(Layout.sizeof == 80 && Layout.alignof == 16);
+        static assert(!__traits(isZeroInit, Layout));
+
+        void main() {
+            assert(typeid(ifloat) !is null);
+            assert(typeid(idouble) !is null);
+            assert(typeid(ireal) !is null);
+            assert(typeid(cfloat) !is null);
+            assert(typeid(cdouble) !is null);
+            assert(typeid(creal) !is null);
+            assert(typeid(ifloat[]) !is null);
+            assert(typeid(cfloat[]) !is null);
+            assert(typeid(const(ifloat)) !is null);
+        }
+        """,
+    )
+    result = run_sb(*flags, "app", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize(
+    "snippet, keyword",
+    [
+        ("void main() { ifloat x; }", "`ifloat`"),
+        ("void main() { cdouble x; }", "`cdouble`"),
+        (
+            "enum E : ifloat { a } void main() { static assert(E.a == E.a); }",
+            "`ifloat`",
+        ),
+        (
+            "enum E : ifloat { a = ifloat.init }"
+            " void main() { static assert(E.a != E.a); }",
+            "`ifloat`",
+        ),
+    ],
+)
+def test_fused_stops_cleanly_at_imaginary_and_complex_runtime_values(
+    tmp_path: Path,
+    snippet: str,
+    keyword: str,
+) -> None:
+    write(tmp_path / "app" / "app.d", f"module app;\n{snippet}\n")
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert result.returncode != 0, output(result)
+    assert "fused frontend: not implemented:" in output(result), output(result)
+    assert keyword not in output(result), output(result)
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--frontend=dmd"],
+        ["--frontend=fused"],
+        ["--frontend=fused", "--no-jit"],
+    ],
+)
+def test_imaginary_and_complex_default_initializers(
+    tmp_path: Path,
+    flags: list[str],
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+
+        struct S {
+            ifloat x;
+            cfloat y;
+        }
+
+        class C {
+            ifloat a;
+            idouble b;
+            ireal c;
+            cfloat d;
+            cdouble e;
+            creal f;
+            ifloat[2] sa;
+            cdouble[2] sb;
+            S s;
+        }
+
+        static immutable float floatNan;
+        static immutable double doubleNan;
+        static immutable real realNan;
+
+        bool hasBytes(
+            const(ubyte)* actual,
+            const(void)* expected,
+            size_t count,
+        ) {
+            auto want = cast(const(ubyte)*) expected;
+            foreach (i; 0 .. count)
+                if (actual[i] != want[i])
+                    return false;
+            return true;
+        }
+
+        void checkClassBytes(const(ubyte)* base) {
+            assert(hasBytes(base + C.a.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(base + C.b.offsetof, &doubleNan, double.sizeof));
+            assert(hasBytes(base + C.c.offsetof, &realNan, real.sizeof));
+
+            assert(hasBytes(base + C.d.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(
+                base + C.d.offsetof + float.sizeof,
+                &floatNan,
+                float.sizeof,
+            ));
+
+            assert(hasBytes(base + C.e.offsetof, &doubleNan, double.sizeof));
+            assert(hasBytes(
+                base + C.e.offsetof + double.sizeof,
+                &doubleNan,
+                double.sizeof,
+            ));
+
+            assert(hasBytes(base + C.f.offsetof, &realNan, real.sizeof));
+            assert(hasBytes(
+                base + C.f.offsetof + real.sizeof,
+                &realNan,
+                real.sizeof,
+            ));
+
+            foreach (i; 0 .. 2)
+                assert(hasBytes(
+                    base + C.sa.offsetof + i * float.sizeof,
+                    &floatNan,
+                    float.sizeof,
+                ));
+
+            foreach (i; 0 .. 2) {
+                const start = C.sb.offsetof + i * 2 * double.sizeof;
+                assert(hasBytes(base + start, &doubleNan, double.sizeof));
+                assert(hasBytes(
+                    base + start + double.sizeof,
+                    &doubleNan,
+                    double.sizeof,
+                ));
+            }
+
+            const sBase = base + C.s.offsetof;
+            assert(hasBytes(sBase + S.x.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(sBase + S.y.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(
+                sBase + S.y.offsetof + float.sizeof,
+                &floatNan,
+                float.sizeof,
+            ));
+        }
+
+        void main() {
+            auto c = new C;
+            checkClassBytes(cast(const(ubyte)*) cast(const(void)*) c);
+
+            auto classInit = typeid(C).initializer();
+            assert(classInit.length == __traits(classInstanceSize, C));
+            checkClassBytes(cast(const(ubyte)*) classInit.ptr);
+
+            auto classSym = __traits(initSymbol, C);
+            assert(classSym.length == __traits(classInstanceSize, C));
+            checkClassBytes(cast(const(ubyte)*) classSym.ptr);
+
+            auto structSym = __traits(initSymbol, S);
+            assert(structSym.length == S.sizeof);
+            auto sBase = cast(const(ubyte)*) structSym.ptr;
+            assert(hasBytes(sBase + S.x.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(sBase + S.y.offsetof, &floatNan, float.sizeof));
+            assert(hasBytes(
+                sBase + S.y.offsetof + float.sizeof,
+                &floatNan,
+                float.sizeof,
+            ));
+        }
+        """,
+    )
+    result = run_sb(*flags, "app", cwd=tmp_path)
+
+    assert result.returncode == 0, output(result)
+
+
 # The tests can run in parallel (see build/pytest-workers.sh) because the
 # state that they share, the `.snakebite` directory and the dub package store,
 # is keyed by project path and published with an atomic rename.
