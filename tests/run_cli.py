@@ -12,6 +12,7 @@ import re
 import resource
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -3493,8 +3494,7 @@ def test_program_uses_a_rebuilt_thin_archive_member(
         pytest.skip("needs the GNU BFD linker")
     if shutil.which("ar") is None:
         pytest.skip("needs ar to create a thin archive")
-    stub = stub_compiler(tmp_path, 'exec "@REAL@" --linker=bfd "$@"\n')
-    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+    use_bfd_linker(tmp_path, monkeypatch)
     app = tmp_path / "app"
     write(app / "dub.sdl", dub_project_recipe("rebuild-thin-archive")
           + 'libs "answer"\nlflags "-Llib"\n')
@@ -3522,6 +3522,18 @@ def test_program_uses_a_rebuilt_thin_archive_member(
         result = run_native_link(app, runner)
         assert result.returncode == 0, output(result)
         assert f"value {value}" in guest_lines(result), output(result)
+
+
+# LDC uses `CC` to start the linker through the C compiler. This keeps LDC
+# at its installed path, where a module build finds its configuration.
+def use_bfd_linker(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, *flags: str,
+) -> None:
+    driver = directory / "bfd-cc"
+    command = shlex.join(["cc", "-fuse-ld=bfd", *flags])
+    write(driver, f'#!/bin/sh\nexec {command} "$@"\n')
+    driver.chmod(0o755)
+    monkeypatch.setenv("CC", str(driver))
 
 
 @pytest.mark.parametrize("recipe, response", [
@@ -8039,14 +8051,7 @@ def test_library_stays_with_a_linker_that_drops_libraries(
     if shutil.which("ld.bfd") is None:
         pytest.skip("no GNU ld on PATH")
 
-    cc = tmp_path / "dropping-cc"
-    write(
-        cc,
-        "#!/bin/sh\n"
-        'exec cc -fuse-ld=bfd -Wl,--as-needed "$@"\n',
-    )
-    cc.chmod(0o755)
-    monkeypatch.setenv("CC", str(cc))
+    use_bfd_linker(tmp_path, monkeypatch, "-Wl,--as-needed")
 
     result = run_with_answer_library(
         tmp_path, backend,
