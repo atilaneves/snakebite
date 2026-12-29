@@ -13,7 +13,7 @@ import snakebite.frontends.syntax.numbers:
     IdentifierNumber, MemberSlot, ModuleIndex, NodeIndex, Number,
     TemplateIndex, TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Declaration, Extent, noEnd, Node, TemplateName;
+    BasicType, Declaration, Extent, noEnd, Node, Representation, TemplateName;
 import std.typecons: Nullable;
 
 
@@ -1135,14 +1135,55 @@ package bool declareTemplate(Lookup)(
     if (instance.isNone)
         return false;
     elaboration.addModuleMixin(instance);
-    elaboration.endWaiting(
-        scope_.module_,
-        /*isMixin*/ scope_.node(node).kind == Node.Kind.templateMixin,
-    );
+    elaboration.endWaiting(scope_.module_, waitingPartAt(scope_, node));
     const inProgress = elaboration.numModuleMixinsInProgress
         .setUntilEnd(elaboration.numModuleMixinsInProgress + 1);
     return hasOwnNames(elaboration, instance)
         && declareIn(elaboration, instance);
+}
+
+
+// What the node at `node`, which adds names to the module, is.
+package imported!"snakebite.frontends.syntax.representation".Representation.Waiting
+waitingPartAt(
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) @safe {
+    import snakebite.failure.report: internalFailure;
+    import std.conv: text;
+
+    alias Waiting = Representation.Waiting;
+    const kind = scope_.node(node).kind;
+    final switch (kind) with (Node.Kind) {
+        case staticIf:
+            return Waiting.staticIf;
+        case staticForeach:
+            return Waiting.staticForeach;
+        case expansion:
+            return blockAt(scope_, node).isNone
+                ? Waiting.mixin_
+                : Waiting.staticForeach;
+        case templateMixin:
+            return Waiting.mixin_;
+        case basicType, name, parameter, integer, boolean, absent, break_,
+                continue_, breakTo, continueTo, goto_, gotoDefault, slot,
+                plainName, null_, floating_, string_, dollar, obsoleteType,
+                typeKeyword, templateRecord, importedName, functionLiteral,
+                foreachForm, variableRecord, variable, uninitialized, compound,
+                expression, if_, while_, do_, for_, switch_, finalSwitch, case_,
+                caseRange, default_, gotoCase, label, foreach_, return_,
+                throw_, comma, assign, with_, conditional, andAnd, orOr, binary,
+                unary, not, prefixStep, postfixStep, cast_, call, addressOf,
+                dereference, moduleScope, dot, instance, index, slice,
+                arrayLiteral, qualified, pointer, functionType, parameterType,
+                namedArgument, typeof_, vector, is_, traits, enumMember, bases,
+                super_, new_, typeid_, successor, field, templateParameter,
+                aliasAssign, staticAssert, assert_, attribute, fullImport,
+                message, lateName, mixedPart, fileName, lineNumber, scopeGuard,
+                tryFinally, missing, enumConstant, enumType, alias_, template_,
+                aggregate, staticVariable:
+            internalFailure(text(kind, " does not add names"));
+    }
 }
 
 

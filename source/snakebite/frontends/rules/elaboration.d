@@ -54,6 +54,7 @@ import snakebite.language.call.druntimehook: DruntimeHook, ObjectMember;
 import snakebite.native.address: Address;
 import std.bitmanip: bitfields;
 import std.typecons: Nullable;
+import snakebite.frontends.syntax.restored: Restored;
 
 
 // What is missing for a use of a meaning that is not known yet because it needs
@@ -268,6 +269,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // What the names of each module mean at its level.
     private Column!(Names*, ModuleIndex) _names;
     private AnalysisPlace _analysisPlace;
+    private uint _numOrderedUses;
     private Column!(DeclaredType, DeclaredIndex) _declaredTypes;
     // Of the structs and the unions whose fields something read.
     private Column!(Field, FieldIndex) _fields;
@@ -1105,11 +1107,15 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     }
 
     // Until the result goes, the rules read something that D reads after the
-    // declarations around it, such as the body of a function.
-    package auto readLater() return @safe @nogc nothrow pure {
+    // declarations around it, such as the body of a function. Nothing changes
+    // when `isLater` is false.
+    package auto readLater(in bool isLater = true)
+        return @safe @nogc nothrow pure
+    {
         import snakebite.frontends.syntax.restored: setUntilEnd;
 
-        return _numBlocksOutside.setUntilEnd(_openBlocks.length);
+        return _numBlocksOutside
+            .setUntilEnd(isLater ? _openBlocks.length : _numBlocksOutside);
     }
 
     // The rules came to the declaration at `node` of the innermost open block.
@@ -1130,9 +1136,11 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     package bool readsInOrder(in ModuleIndex module_) const
         @safe @nogc nothrow pure
     {
-        // The declarations of a module are around all that they ask for.
-        return _openBlocks.length != 0 && _numBlocksOutside == 0
-            && _openBlocks.items[0].isOf(module_);
+        import std.algorithm.searching: any;
+
+        return _openBlocks.length > _numBlocksOutside
+            && _openBlocks.items[_numBlocksOutside .. $]
+                .any!(block => block.isOf(module_));
     }
 
     // Whether the innermost open block is that of `instance`.
@@ -1260,25 +1268,21 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // The parts of a module that can declare names and that the rules did not
     // come to: see `Representation.startWaiting`.
 
-    package void startWaiting(in ModuleIndex module_, in bool isMixin) {
-        _lookup.syntaxOf(module_).startWaiting(isMixin);
-    }
-
-    package void endWaiting(in ModuleIndex module_, in bool isMixin) {
-        _lookup.syntaxOf(module_).endWaiting(isMixin);
-    }
-
-    // The condition of the `static if` whose first branch has the condition
-    // `first` is `truth`.
-    package void decide(
+    package void startWaiting(
         in ModuleIndex module_,
-        in ConditionIndex first,
-        in bool truth,
+        in Representation.Waiting part,
     ) {
-        _lookup.syntaxOf(module_).setTruth(first, truth);
+        _lookup.syntaxOf(module_).startWaiting(part);
     }
 
-    // As `decide`, for one branch in a module that was skimmed.
+    package void endWaiting(
+        in ModuleIndex module_,
+        in Representation.Waiting part,
+    ) {
+        _lookup.syntaxOf(module_).endWaiting(part);
+    }
+
+    // What the first pass knows of one branch of a conditional declaration.
     package void setState(
         in ModuleIndex module_,
         in ConditionIndex condition,
@@ -1522,13 +1526,34 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _fields[index];
     }
 
-    // The place that the next field gets.
-    package FieldIndex nextField() const @safe @nogc nothrow pure {
-        return _fields.next;
+    // A field can ask for another aggregate's fields while its type is read.
+    // Reserve the indices of the enclosing aggregate before that can happen.
+    package FieldIndex reserveFields(in uint numFields) @safe nothrow pure {
+        const first = _fields.next;
+        _fields.addUnset(numFields);
+        return first;
     }
 
-    package void addField(Field field) @safe nothrow pure {
-        _fields.put(field);
+    package void setField(in FieldIndex index, in Field field)
+        @safe @nogc nothrow pure
+    {
+        _fields[index] = field;
+    }
+
+    package void setFieldInitial(in FieldIndex index, in Meaning initial)
+        @safe @nogc nothrow pure
+    {
+        _fields[index].initial = initial;
+    }
+
+    // A nested aggregate can already use the indices after this range.
+    package void releaseUnusedFields(
+        in FieldIndex first,
+        in uint capacity,
+        in uint numFields,
+    ) @safe @nogc nothrow pure {
+        if (first.value + capacity == _fields.length)
+            _fields.truncate(first.value + numFields);
     }
 
     package void setFieldOffset(in FieldIndex index, in ulong offset)
@@ -1659,14 +1684,79 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         return _lookup.syntaxOf(module_);
     }
 
-    package AnalysisPlace analysisPlace() const @safe @nogc nothrow pure {
+    package AnalysisPlace analysisPlace() @safe @nogc nothrow pure {
         return _analysisPlace;
     }
 
-    package void analysisPlace(in AnalysisPlace place)
+    package void analysisPlace(AnalysisPlace place)
         @safe @nogc nothrow pure
     {
         _analysisPlace = place;
+    }
+
+    // A declaration of a library is read on demand. Its lookup still takes
+    // place when dmd analyses the declaration, possibly at an earlier use.
+    package Restored!AnalysisPlace analyseAt(
+        in Scope scope_,
+        in uint position,
+        in bool isAtDeclaration = true,
+    ) return {
+        import snakebite.frontends.rules.analysisorder:
+            DeclarationPhase, declarationPhase;
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+        import std.algorithm.comparison: min;
+
+        if (!isAtDeclaration)
+            return _analysisPlace.setUntilEnd(_analysisPlace);
+        // `auto`: the progress of the first pass stays mutable.
+        auto outer = _analysisPlace;
+        const hasEarlierUse = !isRoot(scope_.module_) && !outer.module_.isNone
+            && outer.module_ != scope_.module_
+            && declarationPhase(this, scope_.module_, position)
+                != DeclarationPhase.earlier;
+        if (isRoot(scope_.module_) || hasEarlierUse)
+            return _analysisPlace.setUntilEnd(_analysisPlace);
+        const place = scope_.source.placeInFile(position);
+        const start = outer.module_ == scope_.module_
+            ? min(outer.position, place)
+            : place;
+        // `auto`: the next lookup can advance the same pass.
+        auto progress = outer.module_ == scope_.module_ && start == outer.position
+            ? outer.progress
+            : null;
+        return _analysisPlace.setUntilEnd(
+            AnalysisPlace(scope_.module_, start, progress),
+        );
+    }
+
+    // A module aggregate's members can be read before any later use of it.
+    // An instance of a template is analysed when the instance is needed.
+    package Restored!AnalysisPlace analyseAt(in Type type) return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        const declaration = declaredType(type);
+        if (!declaration.instance.isNone)
+            return _analysisPlace.setUntilEnd(_analysisPlace);
+        const scope_ = scopeOfDeclared(type);
+        return analyseAt(scope_, scope_.positionOf(declaration.node));
+    }
+
+    package Restored!AnalysisPlace analyseAt(in Nullable!Type aggregate) return {
+        import snakebite.frontends.syntax.restored: setUntilEnd;
+
+        return aggregate.isNull
+            ? _analysisPlace.setUntilEnd(_analysisPlace)
+            : analyseAt(aggregate.get);
+    }
+
+    // A use found a name whose meaning is not the same for each use of it: see
+    // `checkIsReached`.
+    package void noteOrderedUse() @safe @nogc nothrow pure {
+        ++_numOrderedUses;
+    }
+
+    package uint numOrderedUses() const @safe @nogc nothrow pure {
+        return _numOrderedUses;
     }
 
     // Records that the public imports of the module are being searched, or
@@ -1794,6 +1884,10 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
 
     package bool isRoot(in ModuleIndex module_) const {
         return _lookup.isRoot(module_);
+    }
+
+    package auto roots() const {
+        return _lookup.roots;
     }
 
     package IdentifierNumber numberOf(in char[] spelling) {

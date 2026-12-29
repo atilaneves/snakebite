@@ -24,9 +24,10 @@ package(snakebite.frontends) struct Restored(T) {
 // compiler refuse a result that lives longer than the variable.
 package(snakebite.frontends) Restored!T setUntilEnd(T)(
     return ref T variable,
-    in T value,
+    T value,
 ) @trusted @nogc nothrow pure {
-    const before = variable;
+    // `auto`: the result restores the original value and its mutability.
+    auto before = variable;
     variable = value;
     return Restored!T(&variable, before);
 }

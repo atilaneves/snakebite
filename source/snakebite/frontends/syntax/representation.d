@@ -2346,6 +2346,7 @@ package(snakebite.frontends) struct Extent {
     private DeclarationIndex _declaration = DeclarationIndex(0);
     private ImportIndex _import = ImportIndex(0);
     private AttributeIndex _attribute = AttributeIndex(0);
+    private ConditionIndex _condition = ConditionIndex(0);
 
     // The first node after the place.
     package NodeIndex node() const {
@@ -2370,6 +2371,10 @@ package(snakebite.frontends) struct Extent {
 
     package(snakebite.frontends) auto attributesTo(in Extent end) const {
         return indices(_attribute, end._attribute);
+    }
+
+    package(snakebite.frontends) auto conditionsTo(in Extent end) const {
+        return indices(_condition, end._condition);
     }
 
     private static auto indices(Index)(in Index first, in Index end) {
@@ -2442,9 +2447,8 @@ package(snakebite.frontends) struct Representation {
     // can declare names that nothing here has.
     package(snakebite.frontends) bool hasHiddenNames;
     // How many parts of the module can declare names and still wait: the rules
-    // did not come to them. The first number is that of the mixins.
-    private uint _numWaitingMixins;
-    private uint _numWaitingBlocks;
+    // did not come to them.
+    private uint[Waiting.max + 1] _numWaiting;
 
     // The representation of `source`, with nothing read. `versions` are the
     // version identifiers of the compile.
@@ -2455,32 +2459,53 @@ package(snakebite.frontends) struct Representation {
         _versions = versions;
     }
 
-    // A mixin of the module, or a block of it such as a `static if`, waits for
-    // the rules.
-    package(snakebite.frontends) void startWaiting(in bool isMixin)
+    // A part of the module that can declare names.
+    package(snakebite.frontends) enum Waiting : ubyte {
+        mixin_,
+        staticIf,
+        staticForeach,
+    }
+
+    // A part of the module waits for the rules.
+    package(snakebite.frontends) void startWaiting(in Waiting part)
         @safe @nogc nothrow pure
     {
-        ++(isMixin ? _numWaitingMixins : _numWaitingBlocks);
+        ++_numWaiting[part];
     }
 
     // The rules came to one.
-    package(snakebite.frontends) void endWaiting(in bool isMixin)
+    package(snakebite.frontends) void endWaiting(in Waiting part)
         @safe @nogc nothrow pure
     {
-        --(isMixin ? _numWaitingMixins : _numWaitingBlocks);
+        --_numWaiting[part];
     }
 
     // Whether a part of the module that can declare names waits.
     package(snakebite.frontends) bool isWaiting() const
         @safe @nogc nothrow pure
     {
-        return _numWaitingMixins != 0 || _numWaitingBlocks != 0;
+        return _numWaiting != _numWaiting.init;
     }
 
     package(snakebite.frontends) bool hasWaitingMixin() const
         @safe @nogc nothrow pure
     {
-        return _numWaitingMixins != 0;
+        return _numWaiting[Waiting.mixin_] != 0;
+    }
+
+    // Whether a part of the module that waits can give it names for other
+    // modules that nothing here has.
+    package(snakebite.frontends) bool canGetHiddenNames() const
+        @safe @nogc nothrow pure
+    {
+        import std.algorithm.searching: any;
+
+        return hasWaitingMixin || _numWaiting[Waiting.staticForeach] != 0
+            || (_numWaiting[Waiting.staticIf] != 0 && _imports.items
+                .any!(import_ => import_.isOpen && import_.isPublic
+                    && !import_.isLocal && !import_.condition.isNone
+                    && _conditions[import_.condition].state
+                        == Condition.State.waiting));
     }
 
     // Adds the text of the mixin at the node `place`. Returns its first byte.
@@ -2711,20 +2736,16 @@ package(snakebite.frontends) struct Representation {
         return ConditionIndex(cast(uint) before.length);
     }
 
-    // The rules know the condition of the `static if` whose first branch has
-    // the condition `index`.
-    package(snakebite.frontends) void setTruth(
-        in ConditionIndex index,
-        in bool truth,
-    ) @safe @nogc nothrow pure {
-        with (Condition.State) {
-            _conditions[index].state = truth ? taken : left;
-            const other = ConditionIndex(index.value + 1);
-            _conditions[other].state = truth ? left : taken;
-        }
+    // The statement that contains this condition of a parsed module.
+    package(snakebite.frontends) NodeIndex conditional(in ConditionIndex index) const
+        @safe @nogc nothrow pure
+    {
+        const condition = _conditions[index].node;
+        enum parentDistance = 1;
+        return NodeIndex(condition.value - parentDistance);
     }
 
-    // As `setTruth`, for one branch of a module that was skimmed.
+    // Records what the first pass knows of a branch.
     package(snakebite.frontends) void setState(
         in ConditionIndex index,
         in Condition.State state,
@@ -3475,6 +3496,7 @@ package(snakebite.frontends) struct Representation {
             _declarations.next,
             _imports.next,
             _userAttributes.next,
+            _conditions.next,
         );
     }
 

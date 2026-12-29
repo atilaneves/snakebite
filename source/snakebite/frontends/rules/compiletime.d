@@ -28,6 +28,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
 ) {
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.basicType)
@@ -40,7 +41,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         if (known.isValid)
             return known;
     }
-    return anyMeaningOf(elaboration, scope_, node);
+    return anyMeaningOf(elaboration, scope_, node, target);
 }
 
 
@@ -49,6 +50,7 @@ private Meaning anyMeaningOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
@@ -81,11 +83,11 @@ private Meaning anyMeaningOf(Lookup)(
         case lateName:
             return lateMeaning(elaboration, scope_, node);
         case name:
-            return outerMeaning(elaboration, scope_, item.name, node);
+            return outerMeaning(elaboration, scope_, item.name, node, target);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
             return property == Meaning.unset
-                ? globalMeaning(elaboration, scope_, scope_.firstChild(node))
+                ? globalMeaning(elaboration, scope_, scope_.firstChild(node), target)
                 : property;
         }
         case instance:
@@ -287,23 +289,23 @@ package Meaning oneMeaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared = null,
 ) {
+    import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.evaluation: evaluated;
-    import snakebite.frontends.rules.mixins: ofPart;
+    import snakebite.frontends.rules.mixins: unmixed;
 
-    const kind = scope_.node(node).kind;
-    if (kind == Node.Kind.call)
-        return evaluated(elaboration, scope_, node, wanted);
-    if (kind == Node.Kind.mixedPart)
-        return ofPart!oneMeaningOf(
-            elaboration,
-            scope_,
-            node,
-            Meaning.invalid,
-            wanted,
-        );
-    const meaning = meaningOf(elaboration, scope_, node);
-    return asOneMeaning(elaboration, scope_, meaning, node, wanted);
+    const part = unmixed(elaboration, scope_, node);
+    if (part.isNone)
+        return Meaning.invalid;
+    const item = scope_.node(part);
+    // For a later run, emit the operator and its operands in one read.
+    if (item.kind == Node.Kind.call || (prepared !is null && item.isOperator))
+        return evaluated(elaboration, scope_, part, wanted, prepared);
+    if (item.kind == Node.Kind.arrayLiteral && prepared !is null)
+        return arrayMeaning(elaboration, scope_, part, prepared);
+    const meaning = meaningOf(elaboration, scope_, part);
+    return asOneMeaning(elaboration, scope_, meaning, part, wanted, prepared);
 }
 
 
@@ -315,11 +317,12 @@ private Meaning asOneMeaning(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared = null,
 ) {
     // Most are one of these.
     if (meaning.isType || meaning.isValue)
         return meaning;
-    return otherMeaningOf(elaboration, scope_, meaning, node, wanted);
+    return otherMeaningOf(elaboration, scope_, meaning, node, wanted, prepared);
 }
 
 
@@ -332,6 +335,7 @@ private Meaning otherMeaningOf(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
     in Nullable!Type wanted,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared = null,
 ) {
     import snakebite.frontends.rules.checking: ofLocal;
     import snakebite.frontends.rules.evaluation: withValue;
@@ -345,7 +349,7 @@ private Meaning otherMeaningOf(Lookup)(
         return ofVariable(elaboration, scope_, meaning.variable, node);
     return meaning.isLocal
         ? ofLocal(elaboration, scope_, meaning, node)
-        : withValue(elaboration, scope_, meaning, node, wanted);
+        : withValue(elaboration, scope_, meaning, node, wanted, prepared);
 }
 
 
@@ -356,11 +360,12 @@ package Meaning valueMeaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared = null,
 ) {
-    const meaning = oneMeaningOf(elaboration, scope_, node, wanted);
+    const meaning = oneMeaningOf(elaboration, scope_, node, wanted, prepared);
     return meaning.isValue
         ? meaning
-        : calledMeaning(elaboration, scope_, meaning, node, wanted);
+        : calledMeaning(elaboration, scope_, meaning, node, wanted, prepared);
 }
 
 
@@ -373,6 +378,7 @@ private Meaning calledMeaning(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
     in Nullable!Type wanted,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared,
 ) {
     import snakebite.frontends.rules.evaluation: evaluated;
     import snakebite.frontends.rules.plainfunctions: isFunctionSymbol;
@@ -380,7 +386,7 @@ private Meaning calledMeaning(Lookup)(
     const isFunction =
         meaning.isFunction || isFunctionSymbol(elaboration, meaning);
     return isFunction
-        ? evaluated(elaboration, scope_, node, wanted)
+        ? evaluated(elaboration, scope_, node, wanted, prepared)
         : meaning;
 }
 

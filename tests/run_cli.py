@@ -12005,6 +12005,815 @@ def test_edit_after_a_saved_check_is_as_with_dmd(
         assert not did_dmd_run
 
 
+# The declarations of the modules `ma` and `mb`. The program ends with the value
+# of `v`, which says if `aa` is there where the constant asks.
+@dataclass(frozen=True)
+class OrderCase:
+    ma: str
+    mb: str = ""
+    # Whether the modules are of the program, and not imported from elsewhere.
+    is_root: bool = False
+    # The fused frontend does not stop at the case.
+    is_exact: bool = False
+
+
+ASK = "enum v = is(typeof(aa)) ? 2 : 1;\n"
+ASK_IN_STATIC_IF = (
+    "static if (is(typeof(aa))) enum v = 2; else enum v = 1;\n"
+)
+
+# dmd evaluates each declaration of a module at its place in the text, or at the
+# first use before that. It adds what a `static if`, a mixin or a `static
+# foreach` declares only when it comes to that.
+ORDER_CASES = {
+    "later_static_if": OrderCase(
+        ASK_IN_STATIC_IF + "static if (true) enum aa = 1;\n"
+    ),
+    "earlier_static_if": OrderCase(
+        "static if (true) enum aa = 1;\n" + ASK_IN_STATIC_IF
+    ),
+    "same_static_if": OrderCase(
+        "static if (true) {\n" + ASK + "enum aa = 1;\n}\n", is_exact=True
+    ),
+    "static_if_that_is_not_taken": OrderCase(
+        ASK + "static if (false) enum aa = 1;\n", is_exact=True
+    ),
+    "later_declaration": OrderCase(ASK + "enum aa = 1;\n", is_exact=True),
+    "later_version": OrderCase(
+        ASK + "version (all) enum aa = 1;\n", is_exact=True
+    ),
+    "template_that_the_module_uses_before": OrderCase(
+        "enum has(T) = is(typeof(aa));\nalias early = has!int;\n"
+        "enum w = has!int;\nstatic if (true) enum aa = 1;\n"
+        "enum v = has!int ? 2 : 1;\n"
+    ),
+    "later_import_in_a_static_if": OrderCase(
+        ASK + "static if (true) import mb;\n", "enum aa = 1;\n"
+    ),
+    "name_that_a_later_static_if_hides": OrderCase(
+        "import mb;\nenum v = aa;\nstatic if (true) enum aa = 2;\n",
+        "enum aa = 1;\n",
+    ),
+    "import_after_the_use": OrderCase(
+        ASK + "import mb;\n", "static if (true) enum aa = 1;\n"
+    ),
+    "private_name_before_its_analysis": OrderCase(
+        ASK + "import mb;\n", "private int aa;\n"
+    ),
+    "private_import_before_its_analysis": OrderCase(
+        ASK + "import mb;\n", "import mc : aa;\n"
+    ),
+    "private_name": OrderCase("import mb;\n" + ASK, "private int aa;\n"),
+    "cycle": OrderCase(
+        "import mb;\npublic import mb : v;\nstatic if (true) enum aa = 1;\n",
+        "import ma;\n" + ASK,
+    ),
+    "mixin_of_a_module_that_a_later_import_names": OrderCase(
+        ASK + "import mb;\n", 'mixin("enum aa = 1;");\n', is_root=True
+    ),
+    "static_foreach_in_a_cycle": OrderCase(
+        "static foreach (i; 0 .. 1) enum aa = 1;\npublic import mb;\n",
+        "import ma;\n" + ASK,
+        is_root=True,
+    ),
+    "import_in_a_static_if_in_a_cycle": OrderCase(
+        "static if (true) public import mc;\npublic import mb;\n",
+        "import ma;\n" + ASK,
+        is_root=True,
+    ),
+    "typed_constant_of_a_struct": OrderCase(
+        "struct S(T) {\nenum int v = is(typeof(aa)) ? 2 : 1;\n"
+        "static if (true) enum aa = 1;\n}\nenum v = S!int.v;\n",
+        is_root=True,
+    ),
+    "constant_of_a_struct_before_a_field": OrderCase(
+        "struct S {\nenum v = __traits(compiles, aa) ? 2 : 1;\n"
+        "static if (true) int aa;\n}\nenum v = S.v;\n",
+        is_root=True,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ORDER_CASES)
+def test_constant_sees_the_declarations_that_dmd_has(
+    tmp_path: Path, name: str
+) -> None:
+    case = ORDER_CASES[name]
+    directory = tmp_path / ("app" if case.is_root else "lib")
+    write(directory / "ma.d", "module ma;\n" + case.ma)
+    write(directory / "mb.d", "module mb;\n" + case.mb)
+    write(directory / "mc.d", "module mc;\nenum aa = 1;\n")
+    write(
+        tmp_path / "app" / "app.d",
+        "module app;\nimport ma;\nint main() { return v; }\n",
+    )
+
+    def run(frontend: str) -> subprocess.CompletedProcess[str]:
+        return run_sb(
+            f"--frontend={frontend}", "-I", "lib", "app", cwd=tmp_path
+        )
+
+    dmd = run("dmd")
+    fused = run("fused")
+
+    assert dmd.returncode in (1, 2), output(dmd)
+    if case.is_exact or NOT_IMPLEMENTED not in output(fused):
+        assert fused.returncode == dmd.returncode, output(fused)
+        assert guest_lines(fused) == guest_lines(dmd)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "modules, expression, expected",
+    [
+        pytest.param(
+            {
+                "lib/ma.d": ASK_IN_STATIC_IF + "import mb;\n",
+                "app/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 1, id="conditional_name_in_mixed_cycle",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK_IN_STATIC_IF + "import mb;\n",
+                "app/mb.d": "import ma;\nprivate int aa;\n",
+            },
+            "v", 2, id="private_name_in_mixed_cycle",
+        ),
+        pytest.param(
+            {"lib/ma.d": ASK + "static if (true) enum aa = 1;\n"},
+            "aa + v", 2, id="cached_name_in_later_static_if",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK + "import mb;\nimport mc;\n",
+                "lib/mb.d": "import md : aa;\n",
+                "lib/mc.d": "enum aa = 1;\n",
+                "lib/md.d": "enum aa = 2;\n",
+            },
+            "v", 1, id="hidden_selective_import_and_other_visible_name",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": (
+                    "struct S {\nstatic if (true) int aa;\n"
+                    "static if (__traits(compiles, aa)) enum v = 2; "
+                    "else enum v = 1;\n}\n"
+                    "enum v = S.v;\n"
+                ),
+            },
+            "v", 2, id="static_if_after_a_field_of_a_static_if",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum probe(T) = is(typeof(mb.aa));\n"
+                    "enum v = probe!int ? 2 : 1;\nimport mb;\n"
+                ),
+                "lib/mb.d": (
+                    "import ma;\n"
+                    "static if (true) static if (true) enum aa = 1;\n"
+                ),
+            },
+            "v", 2, id="qualified_use_adds_names_in_imported_cycle",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "static if (true) {\n"
+                    "static if (is(typeof(mb.aa)) || is(typeof(aa))) enum v = 2; "
+                    "else enum v = 1;\n}\nimport mb;\n"
+                ),
+                "app/mb.d": "import ma;\nimport mc : aa;\n",
+                "app/mc.d": "enum aa = 1;\n",
+            },
+            "v", 1, id="qualified_use_applies_selective_import_protection",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = is(typeof(mb.aa)) ? 2 : 1;\nimport mb;\n"
+                ),
+                "app/mb.d": 'import ma;\nmixin("public import mc;");\n',
+                "app/mc.d": "enum aa = 1;\n",
+            },
+            "v", 2, id="qualified_use_sees_a_public_import_from_a_mixin",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "struct S {\n" + ASK + "}\nenum v = S.v;\nimport mb;\n"
+                ),
+                "app/mb.d": "import ma;\nstatic if (true) import mc : aa;\n",
+                "app/mc.d": "enum aa = 1;\n",
+            },
+            "v", 1, id="aggregate_member_before_a_conditional_import",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+                "lib/ma.d": (
+                    "enum v = is(typeof(mb.aa)) ? 2 : 1;\nimport mb;\n"
+                ),
+            },
+            "v", 1, id="qualified_use_leaves_an_active_module_in_place",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "import mb;\nimport mc;\n" + ASK,
+                "lib/mb.d": "public import md : aa;\n",
+                "lib/mc.d": "public import md;\n",
+                "lib/md.d": "enum aa = 1;\n",
+            },
+            "v", 2, id="two_import_routes_to_the_same_declaration",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mb;\n"
+                ),
+                "lib/mb.d": "import ma;\nprivate enum aa = 1;\n",
+            },
+            "v", 81, id="name_use_applies_protection_in_an_active_module",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(mb.aa));\n" + ASK + "import mb;\n"
+                ),
+                "lib/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 2, id="later_declaration_sees_the_effect_of_an_initializer",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "alias V = typeof(is(typeof(mb.aa)));\n"
+                    "enum v = is(typeof(aa)) ? 3 "
+                    ": (is(typeof(mb.aa)) ? 2 : 1);\nimport mb;\n"
+                ),
+                "app/mb.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 2, id="unused_library_alias_does_not_force_an_import",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(mb.aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mc.bb)) ? 2 : 0);\nimport mb;\nimport mc;\n"
+                ),
+                "app/mb.d": "import ma;\nstatic if (false) enum aa = 1;\n",
+                "app/mc.d": "static if (true) enum bb = 1;\n",
+            },
+            "v", 82, id="qualified_lookups_with_independent_targets",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(bb)) ? 2 : 0);\n"
+                    "import first;\nimport second;\nimport mb;\nimport md;\n"
+                ),
+                "lib/first.d": "enum aa = 1;\n",
+                "lib/second.d": "enum aa = 2;\n",
+                "lib/mb.d": "import md : aa;\n",
+                "lib/md.d": "static if (true) { enum aa = 3; enum bb = 1; }\n",
+            },
+            "v", 80, id="ambiguous_name_does_not_read_the_next_import",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "import mb; import mc;\n" + ASK,
+                "lib/mb.d": "public import md : aa;\n",
+                "lib/mc.d": "static import md; alias target = md.aa;\n"
+                "alias aa = .target;\n",
+                "lib/md.d": "immutable int aa = 1;\n",
+            },
+            "v", 2, id="ordinary_and_selective_alias_name_one_declaration",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = is(typeof(mc.aa)) ? 2 : 1;\n"
+                    "import mc;\n"
+                ),
+                "lib/mc.d": "public import md;\n",
+                "lib/md.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 1, id="conditional_member_keeps_a_failed_reexport_search",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": "import ma;\nprivate int aa;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\n"
+                    "import mb; import mc;\n"
+                ),
+                "lib/mc.d": "private int aa;\n",
+            },
+            "v", 84, id="ambiguous_typeof_applies_first_declarations_protection",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": "import ma;\npublic import md;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 2 : 0);\n"
+                    "import mb; import mc;\n"
+                ),
+                "lib/mc.d": "import md : aa;\n",
+                "lib/md.d": "immutable int aa = 1;\n",
+            },
+            "v", 81, id="two_routes_keep_the_more_visible_binding",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "const result = 80\n"
+                    "    + ((is(typeof(mb.aa)) || is(typeof(aa))) ? 1 : 0)\n"
+                    "    + ((is(typeof(mc.aa)) && is(typeof(aa))) ? 2 : 0);\n"
+                    "enum v = result;\nimport mb; import mc;\n"
+                ),
+                "lib/mb.d": "import ma;\nprivate int aa;\n",
+                "lib/mc.d": "enum aa = 1;\n",
+                "app/a.d": "import mb;\n",
+            },
+            "v", 81, id="inferred_constant_skips_an_unused_lookup",
+        ),
+        pytest.param(
+            {
+                "app/mb.d": "import ma;\npublic import md : aa;\n",
+                "app/mc.d": "import ma;\nstatic if (true) enum aa = 1;\n",
+                "lib/md.d": "public import me : aa;\n",
+                "lib/me.d": "enum int aa = 1;\n",
+                "lib/ma.d": (
+                    "enum first = is(typeof(mb.aa));\nimport mb;\n"
+                    "enum v = 80 + (is(typeof(aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+            },
+            "v", 86, id="qualification_adds_members_to_an_unentered_root",
+        ),
+        pytest.param(
+            {
+                "app/mb.d": 'import ma;\nmixin("public import md : aa;");\n',
+                "lib/md.d": "enum aa = 1;\n",
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mb;\n"
+                ),
+            },
+            "v", 86, id="mixin_invalidates_a_failed_search_in_its_module",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mc;\n",
+                "app/mc.d": "import ma;\nstatic import md; alias aa = md.aa;\n",
+                "lib/mb.d": "public import md;\n",
+                "lib/md.d": "void marker() {}\nstatic if (true) enum aa = 1;\n",
+                "lib/ma.d": ASK + "import mc; import mb;\n",
+            },
+            "v", 2, id="early_alias_lookup_reaches_a_condition_after_a_function",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK + "import mb; import mc;\n",
+                "lib/mb.d": "public import md;\n",
+                "lib/mc.d": "static import md; alias aa = md.aa;\n",
+                "lib/md.d": "struct Empty {}\nstatic if (true) enum aa = 1;\n",
+            },
+            "v", 2, id="alias_lookup_reaches_a_condition_after_an_empty_struct",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+                "lib/mc.d": "public import md : aa;\n",
+                "lib/md.d": "private enum aa = 1;\n",
+            },
+            "v", 86, id="later_probe_can_use_an_alias_after_the_first_probe_fails",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mc;\n",
+                "app/mc.d": "import ma;\npublic import md;\n",
+                "lib/md.d": "private enum aa = 1;\n",
+                "lib/ma.d": (
+                    "static if (is(typeof(aa))) enum first = true;\n"
+                    "else enum first = false;\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+            },
+            "v", 81, id="condition_applies_protection_before_the_next_declaration",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "enum first = is(typeof(aa));\n"
+                "enum v = 80 + (first ? 1 : 0)\n"
+                "    + (is(typeof(mb.aa)) ? 2 : 0);\nimport mb;\n",
+                "lib/mb.d": "public import mc : aa = outer;\n",
+                "lib/mc.d": "static import md; alias inner = md.aa;\n"
+                "alias outer = inner;\n",
+                "lib/md.d": "enum aa = 1;\n",
+            },
+            "v", 83, id="selective_import_reaches_a_chain_of_deferred_aliases",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mc;\n",
+                "app/mc.d": (
+                    "import ma;\nstatic import md; alias aa = md.aa;\n"
+                    "enum observe(T) = is(typeof(aa));\n"
+                ),
+                "lib/md.d": "static if (true) enum aa = 1;\n",
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (mc.observe!int ? 2 : 0)\n"
+                    "    + (is(typeof(mc.aa)) ? 4 : 0);\nimport mc;\n"
+                ),
+            },
+            "v", 87, id="template_can_use_an_alias_read_before_its_declaration",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(bb)) ? 2 : 0);\nimport mc; import md;\n"
+                ),
+                "lib/mc.d": "static import md; alias aa = md.aa;\n",
+                "lib/md.d": "enum aa = 1;\nstatic if (true) enum bb = 2;\n",
+            },
+            "v", 81, id="alias_type_path_can_find_a_member_before_module_analysis",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum first = is(typeof(aa));\n"
+                    "enum v = 80 + (first ? 1 : 0)\n"
+                    "    + (is(typeof(aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(bb)) ? 4 : 0);\nimport mc;\n"
+                ),
+                "lib/mc.d": "public import md : aa, bb;\n",
+                "lib/md.d": "enum aa = 1;\nprivate enum bb = 2;\n",
+            },
+            "v", 86, id="first_probe_checks_all_names_in_a_selective_import",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": ASK + "import mb; import mc;\n",
+                "lib/mb.d": "public import md;\n",
+                "lib/mc.d": "static import md; alias aa = md.aa;\n",
+                "lib/md.d": (
+                    "static if (true) enum aa = 1;\n"
+                    "auto marker() { return 1; }\n"
+                ),
+            },
+            "v", 2, id="unproved_later_analysis_keeps_an_earlier_insertion",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(mc.aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(aa)) ? 2 : 0);\nimport mc; import mb;\n"
+                ),
+                "lib/mc.d": "import md : aa;\n",
+                "lib/mb.d": "public import md : aa;\n",
+                "lib/md.d": "private enum aa = 1;\n",
+            },
+            "v", 82, id="second_selective_import_can_use_a_target_after_a_diagnostic",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "import mc;\nenum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (mc.observe!int ? 2 : 0);\n"
+                ),
+                "lib/mc.d": (
+                    "static import md; alias aa = md.aa;\n"
+                    "enum observe(T) = is(typeof(aa));\n"
+                ),
+                "lib/md.d": "immutable int target = 1; alias aa = target;\n",
+            },
+            "v", 83, id="template_reads_an_alias_after_an_earlier_type_probe",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "enum v = 80 + (mc.observe!int ? 2 : 0);\nimport mc;\n",
+                "lib/mc.d": (
+                    "static import md; alias aa = md.aa;\n"
+                    "enum observe(T) = is(typeof(aa));\n"
+                ),
+                "lib/md.d": "enum target = 1; alias aa = target;\n",
+            },
+            "v", 82, id="early_template_reads_a_deferred_alias",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(mc.aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(aa)) ? 2 : 0);\nimport mc;\n"
+                ),
+                "lib/mc.d": "import md : aa;\n",
+                "lib/md.d": 'mixin("enum aa = 1;");\n',
+            },
+            "v", 80, id="private_import_hides_a_name_from_a_mixin",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": "enum early = aa;\nimport mb;\n"
+                "enum v = early * 10 + aa;\n",
+                "lib/mb.d": "import mc;\nalias aa = zz;\n"
+                "static if (true) enum zz = 2;\n",
+                "lib/mc.d": "enum zz = 1;\n",
+            },
+            "v", 11, id="alias_keeps_its_target_after_a_member_is_added",
+        ),
+        pytest.param(
+            {
+                "lib/ma.d": (
+                    "enum v = 80 + (is(typeof(aa)) ? 1 : 0)\n"
+                    "    + (is(typeof(mb.aa)) ? 2 : 0)\n"
+                    "    + (is(typeof(aa)) ? 4 : 0);\n"
+                    "import mb; import mc;\n"
+                ),
+                "lib/mb.d": "import ma;\nalias aa = zz;\n"
+                "private static if (true) enum zz = 1;\npublic import mc;\n",
+                "lib/mc.d": "enum aa = 1;\nalias zz = aa;\n",
+            },
+            "v", 87, id="alias_identity_survives_a_later_private_member",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "static if (true) enum value = 7;\n"
+                "import mb;\nenum v = observed;\n",
+                "app/mb.d": "import ma;\n"
+                "enum observed = __traits(compiles, ma.value) ? 81 : 80;\n",
+            },
+            "v", 81, id="root_import_runs_after_the_earlier_conditional",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "enum first = __traits(compiles, observed);\n"
+                "static if (true) enum value = 7;\n"
+                "import mb;\nenum v = observed;\n",
+                "app/mb.d": "import ma;\n"
+                "enum observed = __traits(compiles, ma.value) ? 81 : 80;\n",
+            },
+            "v", 80, id="early_root_lookup_keeps_the_inferred_constant",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": 'mixin("static if (true) { enum value = 7; '
+                'enum v = __traits(compiles, value) ? 81 : 80; }");\n',
+            },
+            "v", 81, id="conditional_declarations_are_ordered_inside_a_mixin",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = f();\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 74, id="manifest_call_runs_at_the_later_value_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = f();\nstatic if (v == 73) enum forced = true;\n"
+                "import mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 73, id="manifest_call_runs_at_the_earlier_forced_value_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f(bool early) { return 80 + (early ? 1 : 0)\n"
+                "    + (is(typeof(aa)) ? 2 : 0); }\n"
+                "enum v = f(is(typeof(aa)));\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 82, id="manifest_call_reads_arguments_before_the_later_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = f() + 1;\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 75, id="manifest_expression_runs_its_call_at_the_later_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum observed = f() == 74 && true;\n"
+                "enum skipped = false && missing;\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "observed && !skipped ? 80 : 81", 80,
+            id="manifest_logical_expression_reads_the_needed_operands",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = [f(), 2];\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v[0] + v[1]", 76, id="manifest_array_evaluates_elements_at_its_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "struct S { static if (is(typeof(aa))) "
+                "enum observed = 74; else enum observed = 73; }\n"
+                "enum v = S.observed;\nimport mb;\n",
+                "lib/mb.d": "import ma; private enum aa = 1;\n",
+            },
+            "v", 74, id="aggregate_condition_keeps_its_first_lookup_result",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "struct S { int value = is(typeof(.aa)) ? 74 : 73; }\n"
+                "enum v = S.init.value;\nimport mb;\n",
+                "lib/mb.d": "import ma; private enum aa = 1;\n",
+            },
+            "v", 74, id="field_initializer_keeps_its_first_lookup_result",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/ma.d": "enum first = __traits(compiles, mb.observed);\n"
+                "static if (true) enum value = 7;\n"
+                "import mb;\nenum v = observed;\n",
+                "lib/mb.d": "import ma;\n"
+                "enum observed = __traits(compiles, ma.value) ? 81 : 80;\n",
+            },
+            "v", 80, id="early_library_lookup_keeps_the_inferred_constant",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": 'import ma; mixin("public import md : aa;");\n',
+                "lib/ma.d": (
+                    "static if (true) static if (true)\n"
+                    "    enum warm = is(typeof(mb.aa));\n"
+                    "import mb; import mc;\n"
+                    "enum v = 80 + (warm ? 1 : 0) + (is(typeof(aa)) ? 2 : 0)"
+                    " + (is(typeof(mc.aa)) ? 4 : 0);\n"
+                ),
+                "lib/mc.d": "import ma; static if (true) public import me : aa;\n",
+                "lib/md.d": "enum int aa = 1; alias xy = aa;\n",
+                "lib/me.d": "enum int aa = 1; alias xy = aa;\n",
+            },
+            "v", 86, id="earlier_lookup_survives_a_pending_root_mixin",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "import body;\nenum v = 80 + S.observed;\n",
+                "lib/body.d": "struct S {\n"
+                "    enum observed = __traits(compiles, S.item);\n"
+                "    static if (true) int item;\n}\n",
+            },
+            "v", 80, id="imported_aggregate_checks_members_before_later_fields",
+        ),
+    ],
+)
+def test_name_uses_dmd_declaration_order(
+    tmp_path: Path, runner: str, modules: dict[str, str],
+    expression: str, expected: int,
+) -> None:
+    assert_ordered_value(tmp_path, runner, modules, expression, expected)
+
+
+def assert_ordered_value(
+    tmp_path: Path, runner: str, modules: dict[str, str],
+    expression: str, expected: int,
+) -> None:
+    for name, declarations in modules.items():
+        path = Path(name)
+        write(tmp_path / path, f"module {path.stem};\n" + declarations)
+    write(
+        tmp_path / "app" / "app.d",
+        "module app;\nimport ma;\n"
+        f"int main() {{ return {expression}; }}\n",
+    )
+    if runner == "native":
+        sources = sorted(str(path) for path in (tmp_path / "app").rglob("*.d"))
+        result = run_native(tmp_path, ["-Iapp", "-Ilib"], sources)
+    else:
+        option = (
+            "--frontend=fused" if runner == "fused" else f"--backend={runner}"
+        )
+        result = run_sb(option, "-I", "lib", "app", cwd=tmp_path)
+
+    assert result.returncode == expected, output(result)
+    assert result.stderr == "", output(result)
+
+
+# Compile-time execution cannot read a mutable static variable.
+@pytest.mark.parametrize("runner", ["native", *FILE_BACKENDS, "fused"])
+def test_mutable_initializer_runs_after_the_import(
+    tmp_path: Path, runner: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": "int v = is(typeof(value)) ? 74 : 73;\nimport mb;\n",
+            "lib/mb.d": "static if (true) enum value = 1;\n",
+        },
+        "v",
+        74,
+    )
+
+
+# An inferred manifest constant gets its type from its initializer. An explicit
+# type lets D check the initializer after it has added the conditional members.
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "declarations, expected",
+    [
+        pytest.param(
+            "enum result = __traits(compiles, S.value);\n"
+            "static if (true) int value;", 80,
+            id="inferred_type_before_field",
+        ),
+        pytest.param(
+            "enum int result = __traits(compiles, S.value);\n"
+            "static if (true) enum value = 7;", 81,
+            id="explicit_type_after_constant",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum result = __traits(compiles, S.value);\n"
+            "    enum value = 7;\n}", 81,
+            id="inferred_initializer_sees_its_branch_members",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum result = __traits(compiles, value);\n"
+            "    alias value = int;\n}", 81,
+            id="plain_lookup_sees_its_branch_alias",
+        ),
+        pytest.param(
+            "enum int result = __traits(compiles, value);\n"
+            "static if (true) static int value;", 81,
+            id="explicit_initializer_sees_a_later_branch_member",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum int result = is(typeof(value));\n"
+            "    alias value = int;\n}", 80,
+            id="typeof_on_a_type_alias_in_the_selected_branch",
+        ),
+        pytest.param(
+            "static if (true) {\n"
+            "    enum result = __traits(compiles, S.choose(1));\n"
+            "    static int choose(string value) { return 0; }\n"
+            "} else {\n"
+            "    static int choose(int value) { return 1; }\n}", 80,
+            id="forward_lookup_ignores_the_unselected_overload",
+        ),
+    ],
+)
+def test_aggregate_member_uses_declaration_order(
+    tmp_path: Path, runner: str, declarations: str, expected: int,
+) -> None:
+    source = tmp_path / "app" / "app.d"
+    write(
+        source,
+        "module app;\nstruct S {\n"
+        f"{declarations}\n"
+        "}\nint main() { return 80 + S.result; }\n",
+    )
+    if runner == "native":
+        result = run_native(tmp_path, sources=[str(source)])
+    else:
+        option = (
+            "--frontend=fused" if runner == "fused" else f"--backend={runner}"
+        )
+        result = run_sb(option, "app", cwd=tmp_path)
+
+    assert result.returncode == expected, output(result)
+    assert result.stderr == "", output(result)
+
+
 # The members of a struct are those with a name in the program: a unit test has a
 # name that only the compiler knows, and a name that an import binds is not a
 # member.

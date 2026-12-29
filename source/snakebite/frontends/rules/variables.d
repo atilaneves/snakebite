@@ -116,6 +116,7 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     ref Meaning initial,
 ) {
     import snakebite.frontends.rules.compiletime: typeAt;
+    import snakebite.frontends.rules.elaboration: Reads;
     import snakebite.frontends.rules.checking: ofValue;
     import snakebite.frontends.rules.expressions:
         anyOperand, implicitlyConverted;
@@ -130,8 +131,10 @@ private imported!"std.typecons".Nullable!Type typeOf(Lookup)(
     }
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
+    // DMD reads an inferred static initializer in a condition scope.
+    const inside = scope_.reading(Reads.whatDecides);
     // `auto`: as `outside`.
-    auto reading = outside.reading(scope_);
+    auto reading = outside.reading(inside);
     const value = anyOperand(reading, parts.initializer);
     if (reading.isInvalid || value.type.isAny(BasicType.void_))
         return Nullable!Type.init;
@@ -215,11 +218,17 @@ private bool demandInitial(Lookup)(
             .notImplemented(variable.node, orderOfAnalysis);
     if (variable.state != State.unread)
         return variable.state == State.valid;
+    const own = elaboration.scopeOf(variable);
+    const isLater = isInitialReadLater(elaboration, variable);
+    const atDeclaration = elaboration.analyseAt(
+        own,
+        own.positionOf(variable.node),
+        /*isAtDeclaration*/ variable.instance.isNone && !isLater,
+    );
     elaboration.variableAt(index).state = State.inProgress;
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
-    const isValid = readInitial(elaboration, index);
-    const own = elaboration.scopeOf(variable);
+    const isValid = readInitial(elaboration, index, isLater);
     // dmd reads the value of a variable that is not fixed after all the
     // declarations.
     if (!isValid && !variable.isFixed && variable.instance.isNone
@@ -236,6 +245,7 @@ private bool demandInitial(Lookup)(
 private bool readInitial(Lookup)(
     ref Elaboration!Lookup elaboration,
     in VariableIndex index,
+    in bool isLater,
 ) {
     import snakebite.frontends.rules.aggregates: hasDefault;
 
@@ -249,10 +259,33 @@ private bool readInitial(Lookup)(
         scope_.notImplemented(variable.node, "a variable of this type");
     if (isInParts(elaboration, scope_, parts.initializer, variable.type))
         return true;
+    const later = elaboration.readLater(isLater);
     const meaning =
         valueAt(elaboration, scope_, parts.initializer, variable.type);
     elaboration.variableAt(index).initial = meaning;
     return meaning.isValid;
+}
+
+
+// Whether dmd reads the value of `variable` after the declarations around the
+// variable, or when something asks for it. It reads the value of a constant of
+// a module, and one that gives the variable its type, at the declaration.
+package bool isInitialReadLater(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclaredVariable variable,
+) {
+    enum fixed = Qualifiers.const_ | Qualifiers.immutable_;
+
+    const scope_ = elaboration.scopeOf(variable);
+    const parts = scope_.parts!StaticVariableParts(variable.node);
+    if (scope_.isAbsent(parts.type))
+        return false;
+    if (scope_.instance.isNone)
+        return !(variable.type.qualifiers & fixed);
+    const around = &elaboration.templateOf(scope_.instance);
+    // The text of a function has no later names.
+    return around.hasMembers
+        || (!around.isFunction && !(variable.type.qualifiers & fixed));
 }
 
 
@@ -725,6 +758,8 @@ private bool writeInitialOf(Lookup)(
     // `auto`: the rules change it.
     auto outside = Outside!Lookup(elaboration);
     const node = scope_.parts!StaticVariableParts(variable.node).initializer;
+    const later =
+        elaboration.readLater(isInitialReadLater(elaboration, variable));
     return writeValue(
         elaboration,
         scope_,
