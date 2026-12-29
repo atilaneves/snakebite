@@ -24,11 +24,14 @@ package Meaning isMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in bool isSelection = false,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
 
     const parts = scope_.parts!IsParts(node);
-    const meaning = testedMeaning(elaboration, scope_, parts.type);
+    const meaning = testedMeaning(elaboration, scope_, parts.type, isSelection);
+    if (meaning == Meaning.pendingSelection)
+        return meaning;
     if (meaning.isSequence)
         return ofSequence(elaboration, scope_, node, meaning);
     if (meaning.isModule)
@@ -71,7 +74,10 @@ package Meaning isMeaning(Lookup)(
     if (isWithNames)
         return matches(elaboration, scope_, node, parts, isEqual, type);
 
-    const target = meaningOf(elaboration, scope_, parts.pattern);
+    const target =
+        meaningOf(elaboration, scope_, parts.pattern, null, isSelection);
+    if (target == Meaning.pendingSelection)
+        return target;
     if (target.isSequence && isOfTypes(elaboration, target))
         // Only a type with no values converts to a sequence of types.
         return Meaning.ofBool(!isEqual && type.isAny(BasicType.noreturn_));
@@ -147,12 +153,13 @@ private Meaning testedMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in bool isSelection,
 ) {
     import snakebite.frontends.rules.compiletime: meaningOf;
     import snakebite.frontends.syntax.restored: setUntilEnd;
 
     const outer = elaboration.numTests.setUntilEnd(elaboration.numTests + 1);
-    return meaningOf(elaboration, scope_.inTest, node);
+    return meaningOf(elaboration, scope_.inTest, node, null, isSelection);
 }
 
 

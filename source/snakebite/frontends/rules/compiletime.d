@@ -29,6 +29,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
+    in bool isSelection = false,
 ) {
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.basicType)
@@ -41,7 +42,7 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         if (known.isValid)
             return known;
     }
-    return anyMeaningOf(elaboration, scope_, node, target);
+    return anyMeaningOf(elaboration, scope_, node, target, isSelection);
 }
 
 
@@ -51,6 +52,7 @@ private Meaning anyMeaningOf(Lookup)(
     in Scope scope_,
     in NodeIndex node,
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target,
+    in bool isSelection,
 ) {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.rules.analysisorder: checkDelegateOrder;
@@ -58,12 +60,14 @@ private Meaning anyMeaningOf(Lookup)(
     import snakebite.frontends.rules.istests: isMeaning;
     import snakebite.frontends.rules.modulenames: propertyOfModule;
     import snakebite.frontends.rules.names:
-        globalMeaning, lateMeaning, outerMeaning, slotMeaning;
+        globalMeaning, lateMeaning, memberOfModule, moduleMeaningAt, NameRead,
+        outerMeaning, QualifiedRead, slotMeaning;
     import snakebite.frontends.rules.requests: instanceMeaning;
     import snakebite.frontends.rules.arrayconstants: arrayMeaning;
     import snakebite.frontends.rules.mixins: ofPart;
     import snakebite.frontends.rules.traits: traitsMeaning;
     import snakebite.frontends.rules.withs: memberOfWith;
+    import snakebite.frontends.syntax.representation: DotParts;
     import std.conv: text;
 
     const item = scope_.node(node);
@@ -83,6 +87,15 @@ private Meaning anyMeaningOf(Lookup)(
         case lateName:
             return lateMeaning(elaboration, scope_, node);
         case name:
+            if (isSelection)
+                return moduleMeaningAt(
+                    elaboration,
+                    scope_,
+                    item.name,
+                    scope_.positionOf(node),
+                    NameRead.selection,
+                    target,
+                );
             return outerMeaning(elaboration, scope_, item.name, node, target);
         case moduleScope: {
             const property = propertyOfModule(elaboration, scope_, node);
@@ -93,10 +106,27 @@ private Meaning anyMeaningOf(Lookup)(
         case instance:
             return instanceMeaning(elaboration, scope_, node);
         case is_:
-            return isMeaning(elaboration, scope_, node);
+            return isMeaning(elaboration, scope_, node, isSelection);
         case traits:
             return traitsMeaning(elaboration, scope_, node);
-        case dot, index, slice, call, assign, prefixStep, postfixStep,
+        case dot:
+            if (isSelection) {
+                const start = scope_.firstChild(node);
+                const base =
+                    meaningOf(elaboration, scope_, start, null, isSelection);
+                if (base == Meaning.pendingSelection)
+                    return base;
+                if (base.isModule) {
+                    const part = scope_.parts!DotParts(node);
+                    const identifier = scope_.identifierAt(part.name);
+                    return memberOfModule(
+                        elaboration, scope_, node, base, identifier, target,
+                        QualifiedRead.selection,
+                    );
+                }
+            }
+            goto case index;
+        case index, slice, call, assign, prefixStep, postfixStep,
                 addressOf, dereference, super_, new_, typeid_:
             return readMeaning(elaboration, scope_, node);
         case fileName, lineNumber:
@@ -119,7 +149,10 @@ private Meaning anyMeaningOf(Lookup)(
             }
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
-            const written = meaningOf(elaboration, scope_, child);
+            const written =
+                meaningOf(elaboration, scope_, child, null, isSelection);
+            if (written == Meaning.pendingSelection)
+                return written;
             // dmd drops the qualifier of a name that is no type.
             const isNamed = isName(scope_.node(child).kind)
                 && written.isValid && !written.isType && !written.isSequence;
@@ -146,7 +179,10 @@ private Meaning anyMeaningOf(Lookup)(
         }
         case pointer: {
             const child = scope_.firstChild(node);
-            const inner = meaningOf(elaboration, scope_, child);
+            const inner =
+                meaningOf(elaboration, scope_, child, null, isSelection);
+            if (inner == Meaning.pendingSelection)
+                return inner;
             // D has no pointer to a sequence, also not to one type in it.
             if (inner.isSequence)
                 return Meaning.invalid;
@@ -158,7 +194,7 @@ private Meaning anyMeaningOf(Lookup)(
         case functionType:
             return functionTypeAt(elaboration, scope_, node);
         case typeof_: {
-            const meaning = typeOf(elaboration, scope_, node);
+            const meaning = typeOf(elaboration, scope_, node, isSelection);
             // dmd looks for the name after such a `typeof` in the declaration
             // of the type, which has no qualifier (`visitTypeof` in
             // `typesem.d`).
@@ -467,6 +503,16 @@ package Nullable!bool truthOf(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = valueMeaningOf(elaboration, scope_, node);
+    return truthOfValue(elaboration, scope_, node, meaning);
+}
+
+
+private Nullable!bool truthOfValue(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning meaning,
+) {
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -539,34 +585,54 @@ package Nullable!bool staticCondition(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    bool* pendingSelection = null,
 ) {
     import snakebite.frontends.rules.mixins: ofPart;
 
+    Nullable!bool readOperand(
+        ref Elaboration!Lookup elaboration,
+        in Scope scope_,
+        in NodeIndex node,
+    ) {
+        return staticCondition(elaboration, scope_, node, pendingSelection);
+    }
     const inside = scope_.reading(Reads.whatDecides);
     final switch (scope_.node(node).conditionForm) with (Node.ConditionForm) {
         case not: {
             const operand = scope_.firstChild(node);
-            const truth = staticCondition(elaboration, inside, operand);
+            const truth = readOperand(elaboration, inside, operand);
             return truth.isNull ? truth : nullable(!truth.get);
         }
         case logical:
-            return logicalTruth!staticCondition(elaboration, inside, node);
+            return logicalTruth!readOperand(elaboration, inside, node);
         case conditional: {
             const parts = scope_.parts!ConditionalParts(node);
-            const truth = staticCondition(elaboration, inside, parts.condition);
+            const truth = readOperand(elaboration, inside, parts.condition);
             if (truth.isNull)
                 return truth;
             const chosen = truth.get ? parts.first : parts.second;
-            return staticCondition(elaboration, inside, chosen);
+            return readOperand(elaboration, inside, chosen);
         }
         case mixedPart:
-            return ofPart!staticCondition(
+            return ofPart!readOperand(
                 elaboration,
                 scope_,
                 node,
                 Nullable!bool.init,
             );
-        case boolean, is_, other:
+        case is_:
+            if (pendingSelection !is null) {
+                const result = meaningOf(
+                    elaboration, inside, node, null, /*isSelection*/ true,
+                );
+                if (result == Meaning.pendingSelection) {
+                    *pendingSelection = true;
+                    return Nullable!bool.init;
+                }
+                return truthOfValue(elaboration, inside, node, result);
+            }
+            goto case boolean;
+        case boolean, other:
             return truthOf(elaboration, inside, node);
     }
 }
@@ -662,6 +728,7 @@ private Meaning typeOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    in bool isSelection,
 ) {
     import snakebite.frontends.rules.aggregates: typeOfField;
     import snakebite.frontends.rules.checking: checkedType, uncalledMeaning;
@@ -681,8 +748,11 @@ private Meaning typeOf(Lookup)(
         return type.isNull ? Meaning.invalid : Meaning(type.get);
     }
     if (scope_.node(child).kind == Node.Kind.dereference) {
-        const operand =
-            meaningOf(elaboration, inside, scope_.firstChild(child));
+        const operand = meaningOf(
+            elaboration, inside, scope_.firstChild(child), null, isSelection,
+        );
+        if (operand == Meaning.pendingSelection)
+            return operand;
         // dmd takes the type of a pointer as a pointer here.
         const isPointer = operand.isType
             && elaboration.kindOf(operand.type) == TypeTable.Kind.pointer;
@@ -693,9 +763,17 @@ private Meaning typeOf(Lookup)(
                 : Meaning(next);
         }
     }
+    // A probe for an uncalled member can reach the module of that member.
+    const selected = isSelection
+        ? meaningOf(elaboration, inside, child, null, isSelection)
+        : Meaning.unset;
+    if (selected == Meaning.pendingSelection)
+        return selected;
     if (uncalledMeaning(elaboration, inside, child) != Meaning.unset)
         scope_.notImplemented(node, "the type of a function");
-    const meaning = meaningOf(elaboration, inside, child);
+    const meaning = isSelection
+        ? selected
+        : meaningOf(elaboration, inside, child);
     final switch (meaning.kind) with (Meaning.Kind) {
         case none, type, module_:
             return Meaning.invalid;

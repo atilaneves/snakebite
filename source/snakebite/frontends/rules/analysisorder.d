@@ -158,6 +158,10 @@ package struct AnalysisProgress {
         _early[site]._resolvedTarget = Nullable!Found(target);
     }
 
+    package void clearResolvedTarget(in DeclarationSite site) {
+        _early[site]._resolvedTarget.nullify;
+    }
+
     // DMD reports an inaccessible target only on the first import of it.
     package bool reportAccessDiagnostic(in DeclarationSite site) {
         noteAnalysis(site);
@@ -325,6 +329,8 @@ package struct NameUse {
     package ModuleIndex module_;
     // The byte of the text of the module.
     package uint position;
+    // An unresolved selection can keep its declaration for a later demand.
+    package bool isSelection;
 }
 
 
@@ -342,6 +348,7 @@ package DeclarationPhase declarationPhase(Lookup)(
     ref Elaboration!Lookup elaboration,
     in imported!"snakebite.frontends.syntax.numbers".ModuleIndex module_,
     in uint position,
+    in bool isSelection = false,
 ) {
     const place = elaboration.analysisPlace;
     const scope_ = elaboration.scopeOf(module_);
@@ -364,6 +371,13 @@ package DeclarationPhase declarationPhase(Lookup)(
         if (progress._places[place.module_]._isUncertain
                 || (reached !is null && reached._isUncertain))
             return DeclarationPhase.uncertain;
+        if (isSelection && reached is null) {
+            // An import after an untraced event may have already run.
+            foreach (importer, past; progress._places)
+                if (past._isUncertain
+                        && canImport(elaboration, importer, module_))
+                    return DeclarationPhase.uncertain;
+        }
         return DeclarationPhase.later;
     }
     if (elaboration.isRoot(place.module_)
@@ -371,6 +385,25 @@ package DeclarationPhase declarationPhase(Lookup)(
             && isImportedAt(elaboration, place, module_))
         return DeclarationPhase.earlier;
     return DeclarationPhase.uncertain;
+}
+
+
+// An expression can reach an import whose first pass this cursor did not
+// follow. A selection must keep the alias for demand if that can matter.
+package bool hasUntracedImports(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex module_,
+) {
+    const progress = elaboration.analysisPlace.progress;
+    if (progress is null)
+        return false;
+    const reached = module_ in progress._places;
+    if (reached is null || reached._isUncertain)
+        return true;
+    foreach (imported, place; progress._places)
+        if (place._isUncertain && canImport(elaboration, module_, imported))
+            return true;
+    return false;
 }
 
 
@@ -846,7 +879,7 @@ private bool canDemandModule(
 ) @safe {
     import snakebite.failure.report: internalFailure;
     import snakebite.frontends.syntax.representation:
-        AggregateParts, EnumConstantParts, Node, StaticVariableParts;
+        AggregateParts, EnumConstantParts, FieldParts, Node, StaticVariableParts;
     import std.conv: text;
 
     const kind = scope_.node(node).kind;
@@ -857,7 +890,14 @@ private bool canDemandModule(
             const parts = scope_.parts!AggregateParts(node);
             return scope_.node(parts.keyword).kind == Node.Kind.bases
                 || (!scope_.isAbsent(parts.members)
-                    && !scope_.children(parts.members).empty);
+                    && scope_.children(parts.members).any!((member) {
+                        if (scope_.node(member).kind != Node.Kind.field
+                                || !scope_.attributesOf(member).isNone)
+                            return true;
+                        const field = scope_.parts!FieldParts(member);
+                        return !isBuiltInType(scope_, field.type)
+                            || !scope_.isAbsent(field.initializer);
+                    }));
         }
         case staticVariable: {
             const parts = scope_.parts!StaticVariableParts(node);
@@ -897,7 +937,8 @@ private bool canDemandModule(
 }
 
 
-// A template can need a name while reading its header, before instantiation.
+// DMD can need a name in a signature before it reads a function body, or in
+// a template parameter before it instantiates the template.
 private bool headerCanDemandModule(
     in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
     in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
@@ -910,7 +951,8 @@ private bool headerCanDemandModule(
     const header = scope_.template_(index);
     final switch (header.form) with (Template.Form) {
         case function_:
-            if (!isBuiltInType(scope_, header.type))
+            if (!scope_.isAbsent(header.type)
+                    && !isBuiltInType(scope_, header.type))
                 return true;
             return scope_.calledWith(index).any!((parameter) {
                 const parts = scope_.parts!ParameterParts(parameter);
@@ -918,18 +960,17 @@ private bool headerCanDemandModule(
                     || !scope_.isAbsent(parts.default_)
                     || !scope_.attributesOf(parameter).isNone;
             });
-        case constant:
-            if (!scope_.isAbsent(header.type) || !scope_.isAbsent(header.constraint))
-                return true;
+        case block, functionTemplate, literal, constant, alias_, struct_,
+                union_, class_, interface_, mixinTemplate:
+            // The default, the constraint and the declaration inside the
+            // template are read when DMD needs an instance.
             return scope_.parametersOf(index).any!((parameter) {
                 const parts = scope_.parts!TemplateParameterParts(parameter);
-                return !scope_.isAbsent(parts.type)
-                    || !scope_.isAbsent(parts.specialisation)
-                    || !scope_.isAbsent(parts.default_);
+                return !scope_.isAbsent(parts.specialisation)
+                    || (!scope_.isAbsent(parts.type)
+                        && !isBuiltInType(scope_, parts.type));
             });
-        case block, functionTemplate, literal, alias_, struct_, union_, class_,
-                interface_, mixinTemplate, mixedStatements, mixedDeclarations,
-                members, classMembers:
+        case mixedStatements, mixedDeclarations, members, classMembers:
             return true;
     }
 }

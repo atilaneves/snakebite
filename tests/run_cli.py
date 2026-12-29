@@ -12702,31 +12702,62 @@ def test_name_uses_dmd_declaration_order(
 
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+@pytest.mark.parametrize(
+    "earlier, alias_declarations, uses_handle",
+    [
+        pytest.param("", "alias Handle = Word;\n", True, id="first_import"),
+        pytest.param(
+            "struct Earlier { int value; }\n"
+            "auto inferred() { return Word.sizeof; }\n"
+            "template Templated(T) { enum Templated = Word.sizeof; }\n",
+            "alias Handle = Word;\n", True,
+            id="earlier_declarations",
+        ),
+        pytest.param(
+            "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n",
+            "alias Handle = Word;\n", False,
+            id="unused_selection_after_field_type_lookup",
+        ),
+        pytest.param(
+            "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n",
+            "alias Handle = Word*;\n", False,
+            id="unused_pointer_type_after_field_type_lookup",
+        ),
+        pytest.param(
+            "struct Earlier { int[typeof(sizes.probe).sizeof] value; }\n",
+            "static if (is(Marker)) alias LocalWord = ulong;\n"
+            "else alias LocalWord = ubyte;\n"
+            "alias Handle = LocalWord;\n",
+            False,
+            id="unused_selection_with_an_untraced_condition",
+        ),
+    ],
+)
 def test_selective_import_resolves_an_alias_after_its_provider(
-    tmp_path: Path, runner: str,
+    tmp_path: Path, runner: str, earlier: str,
+    alias_declarations: str, uses_handle: bool,
 ) -> None:
-    app = tmp_path / "app" / "app.d"
-    write(app, """
-        module app;
-        import handles : Handle;
-        int main() {
-            Handle value;
-            return value == 0 ? 80 + value.sizeof : 81;
-        }
-        """)
-    write(tmp_path / "lib" / "handles.d",
-          "module handles;\nimport sizes;\nalias Handle = Word;\n")
-    write(tmp_path / "lib" / "sizes.d",
-          "module sizes;\nstatic if (true) alias Word = ulong;\n")
-    if runner == "native":
-        result = run_native(tmp_path, ["-Iapp", "-Ilib"], [str(app)])
-    else:
-        option = (
-            "--frontend=fused" if runner == "fused" else f"--backend={runner}"
+    app = "import handles : Handle;\n"
+    if uses_handle:
+        app += (
+            "int readHandle() {\n"
+            "    Handle value;\n"
+            "    return value == 0 ? 80 + value.sizeof : 81;\n"
+            "}\n"
         )
-        result = run_sb(option, "-I", "lib", "app", cwd=tmp_path)
-    assert result.returncode == 88, output(result)
-    assert result.stderr == "", output(result)
+    expression, expected = ("readHandle()", 88) if uses_handle else ("0", 0)
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": app,
+            "lib/handles.d": earlier + "import sizes;\n" + alias_declarations,
+            "lib/sizes.d": "static if (true) { alias Word = ulong;"
+            " alias Marker = int; }\nenum probe = 1;\n",
+        },
+        expression,
+        expected,
+    )
 
 
 def assert_ordered_value(
@@ -12752,6 +12783,23 @@ def assert_ordered_value(
 
     assert result.returncode == expected, output(result)
     assert result.stderr == "", output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_unused_selective_import_can_name_a_library_mixin_alias(
+    tmp_path: Path, runner: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": "import handles : Handle;\n",
+            "lib/handles.d": 'mixin("alias Word = ulong;");\n'
+            "alias Handle = Word;\n",
+        },
+        "0",
+        0,
+    )
 
 
 # Compile-time execution cannot read a mutable static variable.

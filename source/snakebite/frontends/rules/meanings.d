@@ -85,6 +85,7 @@ package(snakebite.frontends) struct Meaning {
         open,
         inProgress,
         ended,
+        pendingSelection,
     }
 
     private enum uint numIndexBits = 28;
@@ -111,6 +112,9 @@ package(snakebite.frontends) struct Meaning {
     package enum Meaning inProgress = Meaning(Kind.none, Absence.inProgress);
     // A parameter or a variable of a function that the rules read before.
     package enum Meaning ended = Meaning(Kind.none, Absence.ended);
+    // An eager selective import cannot prove which declaration an alias uses.
+    package enum Meaning pendingSelection =
+        Meaning(Kind.none, Absence.pendingSelection);
 
     pragma(inline, true)
     package this(in Type type) @safe @nogc nothrow pure {
