@@ -5,13 +5,16 @@ private:
 
 
 import snakebite.frontends.rules.elaboration: Elaboration;
+import snakebite.frontends.rules.evaluation: PreparedEvaluation;
 import snakebite.frontends.rules.importedmodules: isAdded, OnlyPublic;
+import snakebite.frontends.rules.meanings: VariableIndex;
 import snakebite.frontends.rules.names: Found;
 import snakebite.frontends.syntax.numbers:
     ConditionIndex, DeclarationIndex, IdentifierNumber, ImportIndex, ModuleIndex,
     NodeIndex;
 import std.algorithm.searching: any;
 import std.typecons: Nullable;
+import std.sumtype: SumType;
 
 
 // Where the check of the declarations of the program is. dmd analyses a module
@@ -51,10 +54,12 @@ package struct AnalysisProgress {
     private ModulePlace[ModuleIndex] _places;
     private DeclarationEffects[DeclarationSite] _early;
     private Search[ModuleIndex] _searches;
+    private SumType!(VariableIndex, DeclarationSite)[] _laterInitializers;
 
     private struct DeclarationEffects {
         private Nullable!Found _resolvedTarget;
         private bool _hasAccessDiagnostic;
+        private PreparedEvaluation* _prepared;
     }
 
     private struct ModulePlace {
@@ -105,6 +110,24 @@ package struct AnalysisProgress {
 
     package bool checksRoots() const @safe @nogc nothrow pure {
         return _checksRoots;
+    }
+
+    package void deferInitializer(in VariableIndex index) {
+        _laterInitializers ~= typeof(_laterInitializers[0])(index);
+    }
+
+    package void deferInitializer(in DeclarationSite site, PreparedEvaluation* prepared) {
+        noteAnalysis(site);
+        _early[site]._prepared = prepared;
+        _laterInitializers ~= typeof(_laterInitializers[0])(site);
+    }
+
+    package PreparedEvaluation* takeInitializer(in DeclarationSite site) {
+        import std.algorithm.mutation: move;
+
+        // `auto`: the caller is the only one that will run this initializer.
+        auto effects = site in _early;
+        return effects is null ? null : effects._prepared.move;
     }
 
     private void markUncertain(in ModuleIndex module_) {
@@ -368,6 +391,10 @@ package bool checkDeclarations(Lookup, Roots)(
     ref Elaboration!Lookup elaboration,
     Roots roots,
 ) {
+    import snakebite.frontends.rules.names: finishDeferredConstant;
+    import snakebite.frontends.rules.variables: isValidVariable;
+    import std.sumtype: match;
+
     // `auto`: each declaration can advance the pass.
     auto progress = new AnalysisProgress;
     progress._checksRoots = true;
@@ -382,6 +409,13 @@ package bool checkDeclarations(Lookup, Roots)(
         if (result == Advance.invalid || hasDiagnostic)
             return false;
     }
+    elaboration.analysisPlace = AnalysisPlace(ModuleIndex.init, 0, progress);
+    foreach (index; progress._laterInitializers)
+        if (!index.match!(
+            (in VariableIndex variable) => isValidVariable(elaboration, variable),
+            (in DeclarationSite site) => finishDeferredConstant(elaboration, site),
+        ))
+            return false;
     return true;
 }
 
@@ -641,7 +675,7 @@ private Advance advanceDeclarations(Lookup)(
             if (atInsertion && scope_.source.isMixed(item.start))
                 progress.clearSearch(module_);
             if (checksRoot) {
-                if (!checkDeclaration(elaboration, scope_, item))
+                if (!checkDeclaration(elaboration, scope_, index))
                     return Advance.invalid;
             } else if (!advanceDeclaration(elaboration, scope_, index))
                 return Advance.uncertain;

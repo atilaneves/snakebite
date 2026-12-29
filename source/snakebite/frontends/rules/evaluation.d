@@ -15,28 +15,47 @@ import snakebite.frontends.rules.meanings: FunctionIndex, Meaning;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
+import std.sumtype: match, SumType;
 import std.typecons: Nullable;
 
 
-// The value at compile time of the expression at `node`. D needs it as one of
-// the type `wanted`, if that is not null: the run converts it when the type of
-// the expression says that D can, so the value has no part in that answer.
-// Most expressions need no run, so the code that asks for one stays small.
+// An array element is either a known value or an expression to run later.
+package alias PreparedElement = SumType!(Meaning, PreparedEvaluation*);
+
+
+// An expression whose value D needs at a later use.
+package struct PreparedEvaluation {
+    private Type _type;
+    private SumType!(CodeWriter, PreparedElement[]) _body;
+
+    package Meaning array(in Type type, PreparedElement[] elements) {
+        _type = type;
+        _body = elements;
+        return Meaning.ofRuntime(type, /*hasAddress*/ false);
+    }
+}
+
+
+// The value of `node` at compile time. If `wanted` gives the type, the run
+// converts to it when the expression's type permits that. If `prepared` is
+// set, keep the code for the later value use instead of running it here.
 pragma(inline, false)
 package Meaning evaluated(Lookup)(
     ref Elaboration!Lookup elaboration,
-    in Scope scope_,
-    in NodeIndex node,
-    in Nullable!Type wanted = Nullable!Type.init,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    in imported!"std.typecons".Nullable!(imported!"snakebite.frontends.rules.typetable".Type)
+        wanted = Nullable!Type.init,
+    PreparedEvaluation* prepared = null,
 ) {
     import snakebite.frontends.rules.checking: ofValue;
     import snakebite.frontends.rules.expressions:
         expression, implicitlyConverted;
-    import snakebite.frontends.rules.images: valueOfBytes;
     import snakebite.frontends.rules.reading: Reading;
     import snakebite.frontends.syntax.representation: FunctionAttributes;
     import snakebite.frontends.syntax.restored: setUntilEnd;
     import snakebite.language.layout.slots: SlotLayout;
+    import std.algorithm.mutation: move;
 
     elaboration.checkStack(scope_, node);
     // The attributes of the function around the expression do not count.
@@ -45,7 +64,8 @@ package Meaning evaluated(Lookup)(
     const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
     // `auto`: the rules change it.
     auto reading = Reading!(Lookup, CodeWriter)(&elaboration, scope_);
-    const lent = LentWriter!Lookup(&elaboration, &reading.writer);
+    // `auto`: a prepared expression keeps the writer until it runs.
+    auto lent = LentWriter!Lookup(&elaboration, &reading.writer);
     reading.beginFrame(SlotLayout.init);
     // The code has no variables: those of a function are not there yet.
     reading.firstOwn = elaboration.locals.next;
@@ -61,8 +81,67 @@ package Meaning evaluated(Lookup)(
     if (!wanted.isNull && isConvertible(value, wanted.get))
         value = implicitlyConverted(reading, value, wanted.get, node);
 
-    const facts = reading.factsOf(value.type);
     reading.returnValue(value);
+    if (prepared !is null) {
+        prepared._type = value.type;
+        prepared._body = reading.writer.move;
+        lent._writer = null;
+        return Meaning.ofRuntime(value.type, /*hasAddress*/ false);
+    }
+    return runEvaluation(elaboration, scope_, node, reading.writer, value.type);
+}
+
+
+package Meaning executePrepared(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    ref PreparedEvaluation prepared,
+) {
+    import snakebite.frontends.rules.arrayconstants: arrayFromElements;
+    import snakebite.frontends.rules.mixins: unmixed;
+
+    const part = unmixed(elaboration, scope_, node);
+    if (part.isNone)
+        return Meaning.invalid;
+    return prepared._body.match!(
+        (ref CodeWriter writer) =>
+            runPreparedCode(elaboration, scope_, part, writer, prepared._type),
+        (PreparedElement[] elements) =>
+            arrayFromElements(elaboration, scope_, part, prepared._type, elements),
+    );
+}
+
+
+private Meaning runPreparedCode(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    ref imported!"snakebite.backends.bytecode.writer".CodeWriter writer,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+) {
+    import snakebite.frontends.syntax.representation: FunctionAttributes;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    const lent = LentWriter!Lookup(&elaboration, &writer);
+    const outerPromises = elaboration.promises.setUntilEnd(FunctionAttributes.init);
+    const outerIsInTypeof = elaboration.isInTypeof.setUntilEnd(false);
+    return runEvaluation(elaboration, scope_, node, writer, type);
+}
+
+
+private Meaning runEvaluation(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    ref imported!"snakebite.backends.bytecode.writer".CodeWriter writer,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+) {
+    import snakebite.frontends.rules.images: valueOfBytes;
+    import snakebite.frontends.rules.layouts: factsOf;
+    import snakebite.frontends.syntax.restored: setUntilEnd;
+
+    const facts = factsOf(elaboration, scope_, type);
     // Most results fit here. The GC looks for the addresses in both forms.
     enum numSmallWords = 4;
     void*[numSmallWords] small;
@@ -71,18 +150,18 @@ package Meaning evaluated(Lookup)(
         ? (cast(void[]) small[])[0 .. facts.size]
         : new void[facts.size];
     const running = elaboration.running.setUntilEnd(
-        Elaboration!Lookup.Running(scope_, node, value.type),
+        Elaboration!Lookup.Running(scope_, node, type),
     );
     // `auto`: the run changes it. The result can have addresses in it.
     auto run = elaboration.newRun;
-    if (!elaboration.execute(run, reading.writer, value.type, result))
+    if (!elaboration.execute(run, writer, type, result))
         return Meaning.invalid;
     return elaboration.ofValue(valueOfBytes(
         elaboration,
         run,
         scope_,
         node,
-        value.type,
+        type,
         cast(const(ubyte)[]) result,
     ));
 }
@@ -96,7 +175,8 @@ private struct LentWriter(Lookup) {
     private CodeWriter* _writer;
 
     ~this() {
-        _elaboration.putBack(*_writer);
+        if (_writer !is null)
+            _elaboration.putBack(*_writer);
     }
 }
 
@@ -122,9 +202,10 @@ package Meaning withValue(Lookup)(
     in Meaning meaning,
     in NodeIndex node,
     in Nullable!Type wanted = Nullable!Type.init,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared = null,
 ) {
     return meaning.isRuntime
-        ? evaluated(elaboration, scope_, node, wanted)
+        ? evaluated(elaboration, scope_, node, wanted, prepared)
         : meaning;
 }
 

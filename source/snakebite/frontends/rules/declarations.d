@@ -156,47 +156,59 @@ package Meaning constantMeaning(Lookup)(
     in NodeIndex typeNode,
     in NodeIndex valueNode,
 ) {
-    import snakebite.frontends.rules.checking: checkedType;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
-    import snakebite.frontends.rules.mixins: unmixed;
-    import snakebite.frontends.rules.variables: checkNamedIsTyped;
 
     if (scope_.isAbsent(typeNode)) {
         const inside = scope_.reading(Reads.whatDecides);
         const value = valueMeaningOf(elaboration, inside, valueNode);
-        const part = unmixed(elaboration, scope_, valueNode);
-        if (part.isNone)
-            return Meaning.invalid;
-        const item = scope_.node(part);
-        // Nothing asks for a constant of a function before the function does.
-        const isCallOutside = item.kind == Node.Kind.call
-            && (scope_.instance.isNone
-                || !elaboration.templateOf(scope_.instance).isFunction);
-        const hasOnlyType = !value.isValid
-            && (item.isOperator || isCallOutside)
-            && !checkedType(elaboration, inside, valueNode).isNull;
-        // dmd finds this error, such as `1 / 0`, after it reads all the
-        // declarations. A test that asked for the constant before hides it.
-        if (hasOnlyType && canHaveTest(elaboration, scope_))
-            scope_.notImplemented(
-                valueNode,
-                "a constant with no value in a module that has a test",
-            );
-        if (!value.isValue)
-            return Meaning.invalid;
-        const type = elaboration.valueOf(value).type;
-        if (type.isFixed)
-            checkNamedIsTyped(elaboration, inside, part);
-        // A trait does not see such a constant as a function.
-        if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
-            scope_.notImplemented(valueNode, "a constant that is a function");
-        // Only a parameter or a variable of a function can be `inout`.
-        return elaboration.hasInout(type) ? Meaning.invalid : value;
+        return inferredConstant(elaboration, inside, valueNode, value);
     }
     const type = constantType(elaboration, scope_, typeNode);
     return type.isNull
         ? Meaning.invalid
         : typedConstant(elaboration, scope_, valueNode, type.get);
+}
+
+
+// Checks a constant whose type comes from its value.
+package imported!"snakebite.frontends.rules.meanings".Meaning inferredConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex valueNode,
+    in imported!"snakebite.frontends.rules.meanings".Meaning value,
+) {
+    import snakebite.frontends.rules.checking: checkedType;
+    import snakebite.frontends.rules.mixins: unmixed;
+    import snakebite.frontends.rules.variables: checkNamedIsTyped;
+
+    const part = unmixed(elaboration, scope_, valueNode);
+    if (part.isNone)
+        return Meaning.invalid;
+    const item = scope_.node(part);
+    // Nothing asks for a constant of a function before the function does.
+    const isCallOutside = item.kind == Node.Kind.call
+        && (scope_.instance.isNone
+            || !elaboration.templateOf(scope_.instance).isFunction);
+    const hasOnlyType = !value.isValid
+        && (item.isOperator || isCallOutside)
+        && !checkedType(elaboration, scope_, valueNode).isNull;
+    // dmd finds this error, such as `1 / 0`, after it reads all the
+    // declarations. A test that asked for the constant before hides it.
+    if (hasOnlyType && canHaveTest(elaboration, scope_))
+        scope_.notImplemented(
+            valueNode,
+            "a constant with no value in a module that has a test",
+        );
+    if (!value.isValue)
+        return Meaning.invalid;
+    const type = elaboration.valueOf(value).type;
+    if (type.isFixed)
+        checkNamedIsTyped(elaboration, scope_, part);
+    // A trait does not see such a constant as a function.
+    if (elaboration.kindOf(type) == TypeTable.Kind.functionLiteral)
+        scope_.notImplemented(valueNode, "a constant that is a function");
+    // Only a parameter or a variable of a function can be `inout`.
+    return elaboration.hasInout(type) ? Meaning.invalid : value;
 }
 
 
@@ -336,7 +348,7 @@ package bool declareOne(Lookup)(
     in IsConditional isConditional = IsConditional.no,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.aggregates: isValidAggregate;
+    import snakebite.frontends.rules.aggregates: isValidAggregate, memberCondition;
     import snakebite.frontends.rules.attributes: isValidAttribute;
     import snakebite.frontends.rules.completeness: pauseDeclaration;
     import snakebite.frontends.rules.enums: hasValidMembers;
@@ -392,7 +404,7 @@ package bool declareOne(Lookup)(
         }
         case staticIf: {
             const parts = scope_.parts!StaticIfParts(node);
-            const truth = staticCondition(elaboration, scope_, parts.condition);
+            const truth = memberCondition(elaboration, scope_, node);
             if (truth.isNull)
                 return false;
             const chosen = truth.get ? parts.body_ : parts.else_;

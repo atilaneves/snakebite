@@ -11430,9 +11430,122 @@ def test_constant_sees_the_declarations_that_dmd_has(
             },
             "v", 81, id="conditional_declarations_are_ordered_inside_a_mixin",
         ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = f();\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 74, id="manifest_call_runs_at_the_later_value_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = f();\nstatic if (v == 73) enum forced = true;\n"
+                "import mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 73, id="manifest_call_runs_at_the_earlier_forced_value_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f(bool early) { return 80 + (early ? 1 : 0)\n"
+                "    + (is(typeof(aa)) ? 2 : 0); }\n"
+                "enum v = f(is(typeof(aa)));\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 82, id="manifest_call_reads_arguments_before_the_later_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = f() + 1;\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v", 75, id="manifest_expression_runs_its_call_at_the_later_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum observed = f() == 74 && true;\n"
+                "enum skipped = false && missing;\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "observed && !skipped ? 80 : 81", 80,
+            id="manifest_logical_expression_reads_the_needed_operands",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "int f() { return is(typeof(aa)) ? 74 : 73; }\n"
+                "enum v = [f(), 2];\nimport mb;\n",
+                "lib/mb.d": "static if (true) enum aa = 1;\n",
+            },
+            "v[0] + v[1]", 76, id="manifest_array_evaluates_elements_at_its_use",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "struct S { static if (is(typeof(aa))) "
+                "enum observed = 74; else enum observed = 73; }\n"
+                "enum v = S.observed;\nimport mb;\n",
+                "lib/mb.d": "import ma; private enum aa = 1;\n",
+            },
+            "v", 74, id="aggregate_condition_keeps_its_first_lookup_result",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "struct S { int value = is(typeof(.aa)) ? 74 : 73; }\n"
+                "enum v = S.init.value;\nimport mb;\n",
+                "lib/mb.d": "import ma; private enum aa = 1;\n",
+            },
+            "v", 74, id="field_initializer_keeps_its_first_lookup_result",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/ma.d": "enum first = __traits(compiles, mb.observed);\n"
+                "static if (true) enum value = 7;\n"
+                "import mb;\nenum v = observed;\n",
+                "lib/mb.d": "import ma;\n"
+                "enum observed = __traits(compiles, ma.value) ? 81 : 80;\n",
+            },
+            "v", 80, id="early_library_lookup_keeps_the_inferred_constant",
+        ),
+        pytest.param(
+            {
+                "app/a.d": "import mb;\n",
+                "app/mb.d": 'import ma; mixin("public import md : aa;");\n',
+                "lib/ma.d": (
+                    "static if (true) static if (true)\n"
+                    "    enum warm = is(typeof(mb.aa));\n"
+                    "import mb; import mc;\n"
+                    "enum v = 80 + (warm ? 1 : 0) + (is(typeof(aa)) ? 2 : 0)"
+                    " + (is(typeof(mc.aa)) ? 4 : 0);\n"
+                ),
+                "lib/mc.d": "import ma; static if (true) public import me : aa;\n",
+                "lib/md.d": "enum int aa = 1; alias xy = aa;\n",
+                "lib/me.d": "enum int aa = 1; alias xy = aa;\n",
+            },
+            "v", 86, id="earlier_lookup_survives_a_pending_root_mixin",
+        ),
+        pytest.param(
+            {
+                "app/ma.d": "import body;\nenum v = 80 + S.observed;\n",
+                "lib/body.d": "struct S {\n"
+                "    enum observed = __traits(compiles, S.item);\n"
+                "    static if (true) int item;\n}\n",
+            },
+            "v", 80, id="imported_aggregate_checks_members_before_later_fields",
+        ),
     ],
 )
 def test_name_uses_dmd_declaration_order(
+    tmp_path: Path, runner: str, modules: dict[str, str],
+    expression: str, expected: int,
+) -> None:
+    assert_ordered_value(tmp_path, runner, modules, expression, expected)
+
+
+def assert_ordered_value(
     tmp_path: Path, runner: str, modules: dict[str, str],
     expression: str, expected: int,
 ) -> None:
@@ -11455,6 +11568,23 @@ def test_name_uses_dmd_declaration_order(
 
     assert result.returncode == expected, output(result)
     assert result.stderr == "", output(result)
+
+
+# Compile-time execution cannot read a mutable static variable.
+@pytest.mark.parametrize("runner", ["native", *FILE_BACKENDS, "fused"])
+def test_mutable_initializer_runs_after_the_import(
+    tmp_path: Path, runner: str,
+) -> None:
+    assert_ordered_value(
+        tmp_path,
+        runner,
+        {
+            "app/ma.d": "int v = is(typeof(value)) ? 74 : 73;\nimport mb;\n",
+            "lib/mb.d": "static if (true) enum value = 1;\n",
+        },
+        "v",
+        74,
+    )
 
 
 # An inferred manifest constant gets its type from its initializer. An explicit

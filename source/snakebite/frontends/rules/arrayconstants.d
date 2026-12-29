@@ -17,31 +17,61 @@ package Meaning arrayMeaning(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
     in NodeIndex node,
+    imported!"snakebite.frontends.rules.evaluation".PreparedEvaluation* prepared = null,
 ) {
     import snakebite.frontends.rules.checking: knownValue;
     import snakebite.frontends.rules.commontypes: Arm, armOf, commonTypeOf;
     import snakebite.frontends.rules.compiletime: valueMeaningOf;
+    import snakebite.frontends.rules.evaluation: PreparedElement, PreparedEvaluation;
+    import std.algorithm.mutation: move;
+    import std.range: walkLength;
     import std.typecons: Nullable;
 
     if (scope_.children(node).empty)
         scope_.notImplemented(node, "an empty array literal of no known type");
     // `auto`: each element can change it.
     auto common = Nullable!Type.init;
+    size_t numRead;
+    const numElements = prepared is null ? 0 : scope_.children(node).walkLength;
+    // `auto`: each read stores the value or its code here.
+    auto elements = prepared is null ? null : new PreparedElement[numElements];
+    bool hasCode;
     foreach (child; scope_.children(node)) {
-        const meaning = valueMeaningOf(elaboration, scope_, child);
-        if (!meaning.isValue)
+        PreparedEvaluation code;
+        const canWait = prepared !is null;
+        // `auto`: a child can write its code here.
+        auto childCode = canWait ? &code : null;
+        const meaning = valueMeaningOf(
+            elaboration, scope_, child, Nullable!Type.init, childCode,
+        );
+        const waits = canWait && meaning.isRuntime;
+        if (!meaning.isValue && !waits)
             return Meaning.invalid;
-        const value = knownValue(elaboration, scope_, meaning, child);
+        const element = waits
+            ? elaboration.runtimeTypeOf(meaning)
+            : elaboration.valueOf(meaning).type;
+        if (waits) {
+            // `auto`: the array keeps the child's code until it runs.
+            auto kept = new PreparedEvaluation;
+            *kept = code.move;
+            elements[numRead++] = kept;
+            hasCode = true;
+        } else if (canWait) {
+            elements[numRead++] = meaning;
+        }
         if (common.isNull) {
-            common = value.type;
+            common = element;
             continue;
         }
+        const arm = waits
+            ? Arm(element)
+            : armOf(elaboration, knownValue(elaboration, scope_, meaning, child));
         common = commonTypeOf(
             elaboration,
             scope_,
             node,
             Arm(common.get),
-            armOf(elaboration, value),
+            arm,
         );
         if (common.isNull)
             return Meaning.invalid;
@@ -50,7 +80,11 @@ package Meaning arrayMeaning(Lookup)(
     if (common.get.qualifiers != 0)
         scope_.notImplemented(node, "an array literal of `const` elements");
     const type = elaboration.arrayOf(common.get);
-    return arrayMeaningAs(elaboration, scope_, node, type);
+    if (prepared is null)
+        return arrayMeaningAs(elaboration, scope_, node, type);
+    return hasCode
+        ? prepared.array(type, elements)
+        : arrayFromElements(elaboration, scope_, node, type, elements);
 }
 
 
@@ -65,6 +99,45 @@ package Meaning arrayMeaningAs(Lookup)(
     in bool isFieldInitializer = false,
 ) {
     import snakebite.frontends.rules.checking: convertedMeaningAt;
+    const element = elaboration.nextOf(type);
+    return arrayImage(elaboration, scope_, node, type, (in NodeIndex child) =>
+        convertedMeaningAt(elaboration, scope_, child, element, isFieldInitializer)
+    );
+}
+
+
+// Makes the image from values whose names were bound during declaration analysis.
+package Meaning arrayFromElements(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+    imported!"snakebite.frontends.rules.evaluation".PreparedElement[] elements,
+) {
+    import snakebite.frontends.rules.checking: convertedMeaning;
+    import snakebite.frontends.rules.evaluation: executePrepared, PreparedEvaluation;
+    import std.sumtype: match;
+
+    const element = elaboration.nextOf(type);
+    size_t next;
+    return arrayImage(elaboration, scope_, node, type, (in NodeIndex child) {
+        const meaning = elements[next++].match!(
+            (in Meaning value) => value,
+            (PreparedEvaluation* code) =>
+                executePrepared(elaboration, scope_, child, *code),
+        );
+        return convertedMeaning(elaboration, scope_, meaning, element, child);
+    });
+}
+
+
+private Meaning arrayImage(Lookup, Read)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+    in imported!"snakebite.frontends.rules.typetable".Type type,
+    scope Read read,
+) {
     import snakebite.frontends.rules.images: ofElements;
     import snakebite.frontends.rules.initials: writeImage;
     import snakebite.frontends.rules.layouts: factsOf;
@@ -83,13 +156,7 @@ package Meaning arrayMeaningAs(Lookup)(
     auto image = new ubyte[length * size];
     size_t start;
     foreach (child; scope_.children(node)) {
-        const meaning = convertedMeaningAt(
-            elaboration,
-            scope_,
-            child,
-            element,
-            isFieldInitializer,
-        );
+        const meaning = read(child);
         if (!meaning.isValue)
             return Meaning.invalid;
         const value = elaboration.valueOf(meaning);

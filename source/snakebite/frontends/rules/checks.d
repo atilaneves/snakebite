@@ -595,14 +595,17 @@ private bool isInTemplate(in Scope scope_, in Declaration declaration)
 package bool checkDeclaration(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Scope scope_,
-    in Declaration declaration,
+    in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
 ) {
     import snakebite.frontends.rules.declarations: canHaveTest, errorBefore;
     import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.rules.names: deferInferredConstant;
     import std.algorithm.searching: any;
 
+    const declaration = scope_.declaration(index);
     const before = elaboration.meaningOfName(scope_.module_, declaration.name);
-    if (isValidNow(elaboration, scope_, declaration))
+    const deferred = deferInferredConstant(elaboration, scope_, index);
+    if (deferred.isNull ? isValidNow(elaboration, scope_, declaration) : deferred.get)
         return true;
     // A test can hide the error of another declaration that this one uses.
     bool isOtherWrong(in DeclarationIndex index) {
@@ -630,7 +633,7 @@ private bool isValidNow(Lookup)(
     import snakebite.frontends.rules.enums: hasValidMembers;
     import snakebite.frontends.rules.names:
         checkMissingName, moduleMeaningAt, NameRead;
-    import snakebite.frontends.rules.variables: isValidVariable;
+    import snakebite.frontends.rules.variables: isInitialReadLater, isValidVariable;
     import std.conv: text;
 
     // Nothing reads the name of an import until a use of it.
@@ -662,6 +665,10 @@ private bool isValidNow(Lookup)(
         case aggregate:
             return isValidAggregate(elaboration, meaning.type);
         case staticVariable:
+            if (isInitialReadLater(elaboration, elaboration.variableAt(meaning.variable))) {
+                elaboration.analysisPlace.progress.deferInitializer(meaning.variable);
+                return true;
+            }
             return isValidVariable(elaboration, meaning.variable);
         case alias_, enumConstant, importedName, templateMixin:
             return true;

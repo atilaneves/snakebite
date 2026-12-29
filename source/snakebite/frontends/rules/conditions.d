@@ -276,8 +276,6 @@ private Condition branchOnLogical(Reading)(
     in bool jumpWhen,
     ref CodeWriter.PendingJumps jumps,
 ) {
-    if (reading.source.reads == Reads.whatDecides)
-        return Condition.of(decided(reading, node));
     if (jumpWhen == decidingValueOf(reading.node(node).kind)) {
         const start = logicalStart(reading, jumps);
         const left = branchOnLeft(reading, node, jumps);
@@ -300,36 +298,6 @@ private Condition branchOnLogical(Reading)(
         branchOnRight(reading, node, start, left, jumpWhen, skips, jumps);
     reading.resolveHere(skips);
     return result;
-}
-
-
-// The value of the `&&` or `||` at `node`, of which D does not read the
-// operands after the one that decides. It folds each of the others at once.
-private Value decided(Reading)(ref Reading reading, in NodeIndex node) {
-    Value truthAt(in NodeIndex operandNode) {
-        const value = conditionAt(reading, operandNode);
-        checkCondition(reading, value, operandNode);
-        return castTo(reading, value, BasicType.bool_);
-    }
-    const deciding = decidingValueOf(reading.node(node).kind);
-    // `auto`: a loop goes over it.
-    auto chain = reading.leftChain(node);
-    const first = chain.operand;
-    // `auto`: each operand can change it.
-    auto value = reading.readFolded(first, () => truthAt(first));
-    foreach (each; chain) {
-        if (reading.isInvalid)
-            return Value.init;
-        if (!value.isConstant)
-            reading.notImplemented(node, "this expression at compile time");
-        if (value.constant == deciding)
-            break;
-        const right = reading.parts!OperandParts(each).right;
-        value = each == node
-            ? truthAt(right)
-            : reading.readFolded(right, () => truthAt(right));
-    }
-    return value;
 }
 
 
@@ -385,8 +353,16 @@ private Condition branchOnRight(Reading)(
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Condition right;
-    if (!isRead)
-        reading.readDropped({
+    if (isRead)
+        right = branchOn(
+            reading,
+            rightNode,
+            jumpWhen,
+            jumps,
+            ConditionOf.right,
+        );
+    else
+        readDroppedOperand(reading, {
             CodeWriter.PendingJumps unused;
             branchOn(
                 reading,
@@ -396,19 +372,19 @@ private Condition branchOnRight(Reading)(
                 ConditionOf.right,
             );
         });
-    else
-        right = branchOn(
-            reading,
-            rightNode,
-            jumpWhen,
-            jumps,
-            ConditionOf.right,
-        );
     joinRight(reading, before, isRead);
     const result = joined(reading, start, left, right, deciding, leftJumps);
     if (result.truth == Truth.unknown)
         jumpWhenKnown(reading, right, jumpWhen, jumps);
     return result;
+}
+
+
+// In these compile-time scopes D never analyses an operand when the left
+// operand already decides the result.
+private void readDroppedOperand(Reading, Read)(ref Reading reading, scope Read read) {
+    if (reading.source.reads == Reads.all)
+        reading.readDropped(read);
 }
 
 
@@ -549,8 +525,6 @@ private Condition branchOnOthers(Reading)(
 package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.constructors: joinRight;
 
-    if (reading.source.reads == Reads.whatDecides)
-        return decided(reading, node);
     scope conditional = reading.startConditional;
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
@@ -584,10 +558,10 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Value right;
-    if (!isRead)
-        reading.readDropped({ rightValue; });
-    else
+    if (isRead)
         right = rightValue;
+    else
+        readDroppedOperand(reading, { rightValue; });
     joinRight(reading, before, isRead);
     if (reading.isInvalid)
         return Value.init;

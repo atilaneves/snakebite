@@ -30,6 +30,7 @@ package struct Field {
     package NodeIndex node;
     // The value that the declaration gives it, which can be absent.
     package NodeIndex initializer;
+    package Meaning initial = Meaning.unset;
     // Known when the layout of the aggregate is.
     package ulong offset;
 }
@@ -37,6 +38,13 @@ package struct Field {
 
 // What the rules know of a struct or of a union.
 package struct Aggregate {
+    private enum ConditionState : ubyte {
+        inProgress,
+        invalid,
+        taken,
+        left,
+    }
+
     package enum State : ubyte {
         unread,
         // Something reads the types of the fields.
@@ -109,6 +117,7 @@ package struct Aggregate {
     package State declaredState;
     // The declarations that the first pass has added to the member scope.
     package MemberDeclaration[MemberSlot] memberDeclarations;
+    private ConditionState[NodeIndex] _conditions;
     // The number of its declarations that the rules are reading: see
     // `completeness`.
     package int numDeclaring;
@@ -528,8 +537,6 @@ private NodeIndex eachActiveMember(Lookup, Visit)(
     in NodeIndex body_,
     scope Visit visit,
 ) {
-    import snakebite.frontends.rules.compiletime: truthOf;
-
     foreach (member; scope_.children(body_)) {
         if (scope_.node(member).kind != Node.Kind.staticIf) {
             if (!visit(member))
@@ -537,7 +544,7 @@ private NodeIndex eachActiveMember(Lookup, Visit)(
             continue;
         }
         const parts = scope_.parts!StaticIfParts(member);
-        const truth = truthOf(elaboration, scope_, parts.condition);
+        const truth = memberCondition(elaboration, scope_, member);
         if (truth.isNull)
             return member;
         const branch = truth.get ? parts.body_ : parts.else_;
@@ -548,6 +555,38 @@ private NodeIndex eachActiveMember(Lookup, Visit)(
             return failed;
     }
     return NodeIndex.init;
+}
+
+
+// Reading field types and reading other declarations use the same branch
+// decision. A second lookup can see a different protection level.
+package imported!"std.typecons".Nullable!bool memberCondition(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".NodeIndex node,
+) {
+    import snakebite.frontends.rules.compiletime: staticCondition;
+    import snakebite.frontends.rules.elaboration: orderOfAnalysis;
+    import std.typecons: nullable;
+
+    const condition = scope_.parts!StaticIfParts(node).condition;
+    const type = aggregateOfMembers(elaboration, scope_.instance);
+    if (type.isNull)
+        return staticCondition(elaboration, scope_, condition);
+    alias State = Aggregate.ConditionState;
+    const known = node in elaboration.aggregateOf(type.get)._conditions;
+    if (known !is null)
+        final switch (*known) with (State) {
+            case inProgress: scope_.notImplemented(node, orderOfAnalysis);
+            case invalid: return typeof(return).init;
+            case taken: return nullable(true);
+            case left: return nullable(false);
+        }
+    elaboration.aggregateOf(type.get)._conditions[node] = State.inProgress;
+    const truth = staticCondition(elaboration, scope_, condition);
+    const state = truth.isNull ? State.invalid : truth.get ? State.taken : State.left;
+    elaboration.aggregateOf(type.get)._conditions[node] = state;
+    return truth;
 }
 
 
@@ -964,6 +1003,7 @@ package Meaning ownMemberOf(Lookup)(
 ) {
     import snakebite.frontends.rules.declarations: demandMember;
     import snakebite.frontends.rules.mixins: hasWaitingMixin, memberOf;
+    import std.algorithm.searching: any;
     import std.conv: text;
 
     const hasScope = !elaboration.aggregateOf(type).members.isNone;
@@ -1009,6 +1049,14 @@ package Meaning ownMemberOf(Lookup)(
                 && readDeclarations(elaboration, type) == Aggregate.State.invalid)
             return Meaning.invalid;
     }
+    // A first use of an imported aggregate can otherwise read a member's
+    // initializer before the pass that decides which members exist.
+    if (!elaboration.isRoot(own.module_)
+            && elaboration.aggregateOf(type).declaredState == Aggregate.State.unread
+            && own.children(bodyOfMembers(elaboration, type))
+                .any!(member => own.node(member).kind == Node.Kind.staticIf)
+            && readDeclarations(elaboration, type) == Aggregate.State.invalid)
+        return Meaning.invalid;
     const known = elaboration.meaningIn(own, slot);
     const meaning = known == Meaning.unset
         ? demandMember(elaboration, own, slot)
@@ -1502,6 +1550,8 @@ package Meaning initialOf(Lookup)(
     const scope_ = elaboration.scopeOfMembers(type);
     if (scope_.isAbsent(field.initializer))
         return initialValue(elaboration, field.type);
+    if (field.initial != Meaning.unset)
+        return field.initial;
     if (elaboration.kindOf(type) == TypeTable.Kind.union_)
         scope_.notImplemented(
             field.initializer,
@@ -1510,13 +1560,15 @@ package Meaning initialOf(Lookup)(
     // D reads it after the declarations around the type.
     const atDeclaration = elaboration.analyseAt(type);
     const later = elaboration.readLater;
-    return convertedMeaningAt(
+    const value = convertedMeaningAt(
         elaboration,
         scope_,
         field.initializer,
         field.type,
         /*isFieldInitializer*/ true,
     );
+    elaboration.setFieldInitial(index, value);
+    return value;
 }
 
 

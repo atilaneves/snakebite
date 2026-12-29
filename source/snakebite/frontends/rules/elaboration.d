@@ -1540,6 +1540,12 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         _fields[index] = field;
     }
 
+    package void setFieldInitial(in FieldIndex index, in Meaning initial)
+        @safe @nogc nothrow pure
+    {
+        _fields[index].initial = initial;
+    }
+
     // A nested aggregate can already use the indices after this range.
     package void releaseUnusedFields(
         in FieldIndex first,

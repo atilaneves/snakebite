@@ -459,7 +459,14 @@ private void stopAtLaterName(Lookup)(
             module_ = elaboration.mixinOf(around).module_;
     }
     const outermost = elaboration.scopeOf(module_);
-    const canGet = elaboration.readsInOrder(module_) && !isLasting
+    // A call forced during the first pass reads its body at the value use.
+    // An operand there sees the declarations that the cursor has added.
+    const place = elaboration.analysisPlace;
+    const isForced = place.module_ == module_ && place.progress !is null
+        && place.progress.checksRoots && !elaboration.running.node.isNone
+        && elaboration.isInOperand;
+    const isInOrder = elaboration.readsInOrder(module_) || isForced;
+    const canGet = isInOrder && !isLasting
         ? !elaboration.isInOperand && outermost.hasWaitingMixin
         : outermost.isWaiting;
     if (canGet)
@@ -791,12 +798,11 @@ package Meaning moduleMeaningAt(Lookup)(
     const numOrderedUses = elaboration.numOrderedUses;
     const meaning = found(elaboration, scope_, name, position, target);
     const isOrdered = elaboration.numOrderedUses != numOrderedUses;
-    // A root declaration keeps its meaning when a use analysed it before its
+    // A declaration keeps its meaning when a use analysed it before its
     // turn. The place of a lookup alone gives no such guarantee.
     const progress = elaboration.analysisPlace.progress;
     const isDeclared = read == NameRead.analyse || (read == NameRead.resolve
-        && progress !is null && progress.checksRoots
-        && elaboration.isRoot(scope_.module_));
+        && progress !is null && progress.checksRoots);
     // The text after a mixin can use the names that this declares. A name that
     // the module declares already keeps its error.
     const canChange = !meaning.isValid
@@ -1196,7 +1202,7 @@ private Meaning declaredMeaning(Lookup)(
             ? readFound(
                 elaboration, Found(Meaning.unset, site), NameAccess.open, target,
             )
-            : moduleDeclaration(elaboration, scope_, index);
+            : resolvedDeclaration(elaboration, scope_, site);
         // The parse of the declaration gave it a node.
         const isTemplate = declaration.import_.isNone
             && declaresTemplate(scope_, scope_.declaration(index));
@@ -1230,6 +1236,105 @@ private Meaning declaredMeaning(Lookup)(
         lastTemplate = next;
     }
     return result;
+}
+
+
+// A later use can find a declaration that a previous use already analysed.
+// The first pass keeps that result even after another member enters scope.
+private imported!"snakebite.frontends.rules.meanings".Meaning resolvedDeclaration(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in DeclarationSite site,
+) {
+    import snakebite.frontends.rules.declarations: inferredConstant, moduleDeclaration;
+    import snakebite.frontends.rules.evaluation: executePrepared;
+    import snakebite.frontends.syntax.representation: EnumConstantParts;
+
+    // `auto`: the first analysis can record its result.
+    auto progress = elaboration.analysisPlace.progress;
+    const node = scope_.declaration(site.declaration).node;
+    if (progress is null || !progress.checksRoots
+            || scope_.node(node).kind != Node.Kind.enumConstant)
+        return moduleDeclaration(elaboration, scope_, site.declaration);
+    const known = progress.resolvedTarget(site);
+    if (!known.isNull) {
+        if (known.get._meaning == Meaning.inProgress)
+            scope_.notImplemented(node, orderOfAnalysis);
+        return known.get._meaning;
+    }
+    // `auto`: running the code consumes its writer.
+    auto prepared = progress.takeInitializer(site);
+    if (prepared is null) {
+        const meaning = moduleDeclaration(elaboration, scope_, site.declaration);
+        progress.noteResolvedTarget(site, Found(meaning, site));
+        return meaning;
+    }
+    progress.noteResolvedTarget(site, Found(Meaning.inProgress, site));
+    const value = scope_.parts!EnumConstantParts(node).value;
+    const result = executePrepared(elaboration, scope_, value, *prepared);
+    const meaning = inferredConstant(elaboration, scope_, value, result);
+    progress.noteResolvedTarget(site, Found(meaning, site));
+    return meaning;
+}
+
+
+// D analyses an inferred initializer at the declaration, but runs its code
+// only for the value. A type written on a constant can force an earlier run.
+package imported!"std.typecons".Nullable!bool deferInferredConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in imported!"snakebite.frontends.rules.elaboration".Scope scope_,
+    in imported!"snakebite.frontends.syntax.numbers".DeclarationIndex index,
+) {
+    import snakebite.frontends.rules.compiletime: valueMeaningOf;
+    import snakebite.frontends.rules.declarations: inferredConstant;
+    import snakebite.frontends.rules.elaboration: Reads;
+    import snakebite.frontends.rules.evaluation: PreparedEvaluation;
+    import snakebite.frontends.syntax.representation: EnumConstantParts;
+    import std.algorithm.mutation: move;
+
+    const declaration = scope_.declaration(index);
+    const node = declaration.node;
+    if (node.isNone || scope_.node(node).kind != Node.Kind.enumConstant)
+        return typeof(return).init;
+    const parts = scope_.parts!EnumConstantParts(node);
+    if (!scope_.isAbsent(parts.type))
+        return typeof(return).init;
+    // `auto`: the declaration records its result on the first pass.
+    auto progress = elaboration.analysisPlace.progress;
+    const site = DeclarationSite(scope_.module_, index);
+    if (!progress.resolvedTarget(site).isNull)
+        return typeof(return).init;
+    PreparedEvaluation prepared;
+    const inside = scope_.reading(Reads.whatDecides);
+    const value = valueMeaningOf(
+        elaboration,
+        inside,
+        parts.value,
+        Nullable!Type.init,
+        &prepared,
+    );
+    if (value.isRuntime) {
+        // `auto`: the declaration keeps the code until it runs.
+        auto kept = new PreparedEvaluation;
+        *kept = prepared.move;
+        progress.deferInitializer(site, kept);
+        return nullable(true);
+    }
+    const constant = inferredConstant(elaboration, inside, parts.value, value);
+    progress.noteResolvedTarget(site, Found(constant, site));
+    return nullable(finishDeferredConstant(elaboration, site));
+}
+
+
+package bool finishDeferredConstant(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in DeclarationSite site,
+) {
+    const scope_ = elaboration.scopeOf(site.module_);
+    const declaration = scope_.declaration(site.declaration);
+    return moduleMeaningAt(
+        elaboration, scope_, declaration.name, declaration.start, NameRead.resolve,
+    ).isValid;
 }
 
 
