@@ -6,6 +6,7 @@ private:
 
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.assignments: Kept, step;
+import snakebite.frontends.rules.commontypes: CommonType;
 import snakebite.frontends.rules.conditions:
     assignmentOf, assignmentOfChoice, assignmentOfChosen, branchOn, branchOnLeft,
     checkCondition, commonOfConditionalArms, Condition, decidingValueOf,
@@ -255,8 +256,12 @@ private Discarded discardedCast(Reading)(
     const value = operand.value.isConstant
         ? castTo(reading, operand.value, type)
         : Value.unusedOf(type);
-    const isAccepted = operand.use == Use.acceptedInCast;
-    return Discarded(value, isAccepted ? operand.use : Use.useless);
+    return Discarded(value, useAfterCast(operand.use));
+}
+
+
+private Use useAfterCast(in Use use) @safe @nogc nothrow pure {
+    return use == Use.acceptedInCast ? use : Use.useless;
 }
 
 
@@ -407,19 +412,22 @@ private Discarded discardedConditional(Reading)(
         // `auto`: the type also matters when the result is discarded.
         auto value = canFinish ? Value.init : Value.unreachable(type);
         value.type = type;
-        if (!type.isAny(BasicType.void_)) {
-            const takesSecond = truth == Truth.alwaysFalse;
-            const chosen = takesSecond ? second.value : first.value;
-            const other = takesSecond ? first.value : second.value;
-            value.assignment = assignmentOfChoice(
-                reading,
-                chosen,
-                other,
-                common.get,
-                truth,
-            );
-        }
-        return Discarded(value, Use.accepted);
+        if (type.isAny(BasicType.void_))
+            return Discarded(value, Use.accepted);
+        const takesSecond = truth == Truth.alwaysFalse;
+        const chosen = takesSecond ? second.value : first.value;
+        const other = takesSecond ? first.value : second.value;
+        value.assignment = assignmentOfChoice(
+            reading,
+            chosen,
+            other,
+            common.get,
+            truth,
+        );
+        const firstUse = useOfConvertedArm(reading, first, common.get);
+        const secondUse = useOfConvertedArm(reading, second, common.get);
+        const use = useOfArms(reading, firstUse, secondUse, node);
+        return Discarded(value, use);
     }
     if (!isIntegerOrVoid(first.value) || !isIntegerOrVoid(second.value))
         reading.notImplemented(
@@ -437,14 +445,7 @@ private Discarded discardedConditional(Reading)(
         : commonTypeOfArms(firstType, secondType);
     const firstArm = discardedCast(reading, first, type);
     const secondArm = discardedCast(reading, second, type);
-    // One arm with an effect is enough, unless a cast to the common type
-    // hides the effect.
-    const isUseful = firstArm.use == Use.effect
-        || secondArm.use == Use.effect
-        || (firstArm.use != Use.useless && secondArm.use != Use.useless);
-    if (!isUseful && (firstArm.use == Use.call || secondArm.use == Use.call))
-        reading.notImplemented(node, callWithNoEffect);
-    const use = isUseful ? Use.accepted : Use.useless;
+    const use = useOfArms(reading, firstArm.use, secondArm.use, node);
     if (truth == Truth.unknown) {
         // `auto`: it gets what D knows of the arms.
         auto value = Value.unusedOf(type);
@@ -458,4 +459,39 @@ private Discarded discardedConditional(Reading)(
     Value value = chosen;
     value.assignment = assignmentOfChosen(chosen, other, type);
     return Discarded(value, use);
+}
+
+
+// D checks the converted arms before it discards one or finds that it stops.
+private Use useOfArms(Reading)(
+    ref Reading reading,
+    in Use first,
+    in Use second,
+    in NodeIndex node,
+) {
+    const isUseful = first == Use.effect || second == Use.effect
+        || (first != Use.useless && second != Use.useless);
+    if (!isUseful && (first == Use.call || second == Use.call))
+        reading.notImplemented(node, callWithNoEffect);
+    return isUseful ? Use.accepted : Use.useless;
+}
+
+
+// A change to the common type can hide the effect of an arm.
+private Use useOfConvertedArm(Reading)(
+    ref Reading reading,
+    in Discarded arm,
+    in CommonType common,
+) {
+    import snakebite.frontends.rules.typeconversions: isConstForm;
+
+    if (common.pointerJoin != CommonType.PointerJoin.ordinary)
+        return arm.use;
+    const from = arm.value.type;
+    const to = common.type;
+    const fromValues = reading.elaboration.valuesOf(from);
+    const toValues = reading.elaboration.valuesOf(to);
+    if (fromValues == toValues || isConstForm(*reading.elaboration, from, to))
+        return arm.use;
+    return useAfterCast(arm.use);
 }

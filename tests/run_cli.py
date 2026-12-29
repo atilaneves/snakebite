@@ -12379,6 +12379,38 @@ def test_conditional_assignment_checks_follow_condition_folding(
 
 
 @pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
+def test_discarded_conditional_with_stopped_arm_requires_effect(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        bool record(ref int calls) { ++calls; return true; }
+
+        int check(bool first, bool a, bool[] bits) {
+            static assert(!__traits(compiles, {
+                false && (first ? a : bits[assert(false)]);
+            }));
+            int calls;
+            first && (first ? record(calls) : bits[assert(false)]);
+            false && (first ? record(calls) : bits[assert(false)]);
+            return calls;
+        }
+        void main() {
+            assert(check(true, false, null) == 1);
+            assert(check(false, false, null) == 0);
+        }
+        """,
+    )
+    result = (
+        run_sb("--frontend=fused", "app", cwd=tmp_path)
+        if runner == "fused" else run_app(tmp_path, runner)
+    )
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", *BACKENDS, "fused"])
 @pytest.mark.parametrize("suffix, arguments", [
     pytest.param("*", "&first, &second", id="pointer"),
     pytest.param("[]", "[first], [second]", id="slice"),
