@@ -74,8 +74,8 @@ point.
 ## Considered options
 
 - The owner accepted one difference on 2026-12-24: the order in which function
-  bodies reach modules that import each other. The owner then took it back: the
-  requirement is no difference from dmd.
+  bodies reach modules that import each other. The owner withdrew that
+  exception. ADR 0022 gives the rule for deliberate differences from dmd.
 - A late module that does not depend on the order of the imports needs no
   check. Rejected: to show it, dmd analysed the modules a second time in a copy
   of the process and in another order. Two orders can both be consistent and
