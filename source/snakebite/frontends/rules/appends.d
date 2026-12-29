@@ -67,10 +67,14 @@ private Value appended(Reading)(ref Reading reading, in NodeIndex node) {
         const operandCode = reading.codeSince(beforeOperand);
         if (isElement)
             reading.exchange(targetCode.first, targetCode.end);
-        target = withOwnPlace(reading, target);
-        if (!isElement)
-            reading.exchange(operandCode.first, operandCode.end);
+        if (!operand._value.isUnreachable) {
+            target = withOwnPlace(reading, target);
+            if (!isElement)
+                reading.exchange(operandCode.first, operandCode.end);
+        }
     }
+    if (operand._value.isUnreachable)
+        return Value.unreachable(type);
     final switch (operand._kind) with (Operand.Kind) {
         case array:
             addArray(reading, node, target, operand._value);
@@ -133,7 +137,7 @@ private Operand operandOf(Reading)(
     in Type type,
 ) {
     import snakebite.frontends.rules.arrayliterals: literalAsOneOf;
-    import snakebite.frontends.rules.expressions: anyOperand,
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, anyOperand,
         implicitlyConverted;
     import snakebite.frontends.rules.mixins: unmixed;
     import snakebite.frontends.rules.reading: canConvert;
@@ -153,7 +157,10 @@ private Operand operandOf(Reading)(
             ? Operand(Operand.Kind.element, literal)
             : literalByType(reading, node, literal, type);
     }
-    const value = reading.readFolded(node, () => anyOperand(reading, node));
+    const value = reading.readFolded(
+        node,
+        () => anyOperand(reading, node, AllowsNoreturn.yes),
+    );
     if (reading.isInvalid)
         return Operand.init;
     Value as(in Type wanted) {

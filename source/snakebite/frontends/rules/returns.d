@@ -236,7 +236,7 @@ private void readReturns(Reading)(
 package bool returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     import snakebite.frontends.rules.discards: discarded;
     import snakebite.frontends.rules.expressions:
-        anyOperand, converted, expression;
+        AllowsNoreturn, anyOperand, converted, expression;
     import snakebite.frontends.rules.functions: checkType;
     import snakebite.frontends.rules.lifetimes: beginExpression;
 
@@ -271,11 +271,13 @@ package bool returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     if (!reading.returnsPlace)
         reading.wanted = Wanted(Wanted.Taker.caller);
     // `auto`: it can get a conversion when D infers the result type.
-    auto value = isInferred
-        ? expression(reading, operand)
-        : (reading.returnsPlace
-            ? anyOperand(reading, operand, IsReturned.yes)
-            : converted(reading, operand, returned.get, IsReturned.yes));
+    auto value = Value.init;
+    if (isInferred)
+        value = expression(reading, operand);
+    else if (reading.returnsPlace)
+        value = anyOperand(reading, operand, AllowsNoreturn.yes);
+    else
+        value = converted(reading, operand, returned.get, IsReturned.yes);
     if (reading.isInvalid)
         return false;
     if (infersAnother) {
@@ -288,6 +290,10 @@ package bool returnStatement(Reading)(ref Reading reading, in NodeIndex node) {
     }
     if (isInferred && !infersAnother && value.type != returned.get)
         value = asReturned(reading, node, value, returned.get);
+    if (value.isUnreachable) {
+        endExpression(reading, reading.firstTemporary, node);
+        return true;
+    }
     const type = value.type;
     if (type.isAny(BasicType.void_)) {
         returnNothing(reading, node);

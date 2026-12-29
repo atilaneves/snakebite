@@ -141,7 +141,7 @@ private Value assertion(Reading)(ref Reading reading, in NodeIndex node) {
 
     const parts = reading.parts!AssertParts(node);
     // `auto`: it becomes a condition.
-    auto condition = anyOperand(reading, parts.condition);
+    auto condition = anyOperand(reading, parts.condition, AllowsNoreturn.yes);
     if (reading.elaboration.kindOf(condition.type).isClassOrInterface)
         reading.notImplemented(node, "an `assert` of an object");
     makeCondition(reading, condition, parts.condition);
@@ -152,22 +152,18 @@ private Value assertion(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "an `assert` of an assignment");
     reading.addEffect;
     const noMessage = reading.isAbsent(parts.message);
-    const literal = reading.node(parts.message);
-    if (noMessage || literal.kind == Node.Kind.string_) {
+    const neverContinues = condition.isUnreachable;
+    if (noMessage) {
         static if (Reading.hasCode)
-            if (condition.truth != Truth.alwaysTrue) {
-                const message = noMessage
-                    ? defaultAssertMessage(isInUnittest(reading))
-                    : reading.source.stringOf(literal).idup;
+            if (!neverContinues && condition.truth != Truth.alwaysTrue)
                 reading.checkAssertion(
                     reading.placeOf(condition),
                     reading.factsOf(condition.type).size,
-                    message,
+                    defaultAssertMessage(isInUnittest(reading)),
                     reading.elaboration.fileNameOf(reading.source, node),
                     reading.elaboration.lineOf(reading.source, node),
                 );
-            }
-    } else if (condition.truth == Truth.alwaysTrue) {
+    } else if (neverContinues || condition.truth == Truth.alwaysTrue) {
         reading.uncoded({ assertionMessage(reading, node, parts.message); });
     } else {
         import snakebite.backends.bytecode.writer: CodeWriter;
@@ -185,9 +181,9 @@ private Value assertion(Reading)(ref Reading reading, in NodeIndex node) {
         assertionMessage(reading, node, parts.message);
         reading.resolveHere(success);
     }
-    return condition.truth == Truth.alwaysFalse
-        ? Value.unusedOf(BasicType.noreturn_)
-        : Value.init;
+    if (condition.truth == Truth.alwaysFalse)
+        return Value.unreachable;
+    return neverContinues ? Value.unreachable(Type(BasicType.void_)) : Value.init;
 }
 
 
@@ -221,6 +217,8 @@ private void assertionMessage(Reading)(
     const text = elaboration.arrayOf(character);
     const first = reading.firstTemporary.setUntilEnd(reading.numLives);
     const convertedMessage = converted(reading, message, text);
+    if (convertedMessage.isUnreachable)
+        return;
     const result = resultAtEnd(
         reading, convertedMessage, FullExpressionEnd.Position.assertMessage,
         message,
@@ -350,25 +348,33 @@ private bool staysInPlace(Reading)(ref Reading reading, in Type type) {
 }
 
 
-// As `expression`, for an operand. A return also accepts `noreturn`.
+// Whether an operand can end the path without producing a value.
+package enum AllowsNoreturn : bool {
+    no,
+    yes,
+}
+
+
+// As `expression`, for an operand. A typed use can also accept `noreturn`.
 package Value anyOperand(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in IsReturned isReturned = IsReturned.no,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
 ) {
     const value = expression(reading, node);
-    return checkedOperand(reading, value, isReturned);
+    return checkedOperand(reading, value, allowsNoreturn);
 }
 
 
 private Value checkedOperand(Reading)(
     ref Reading reading,
     in ref Value value,
-    in IsReturned isReturned,
+    in AllowsNoreturn allowsNoreturn,
 ) {
-    const isUsable = value.isUsable
-        || (isReturned && value.type.isAny(BasicType.noreturn_));
-    return isUsable ? value : reading.invalid;
+    const hasOperand = value.isUsable || (allowsNoreturn
+        && (value.type.isAny(BasicType.noreturn_)
+            || (value.isUnreachable && !value.type.isAny(BasicType.void_))));
+    return hasOperand ? value : reading.invalid;
 }
 
 
@@ -377,10 +383,10 @@ private Value checkedOperand(Reading)(
 package Value valueOperand(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in IsReturned isReturned = IsReturned.no,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
 ) {
     if (!reading.node(node).canBeType)
-        return anyOperand(reading, node, isReturned);
+        return anyOperand(reading, node, allowsNoreturn);
     // It is for this expression only, which is no literal.
     reading.takeWanted;
     const entity = entityOf(reading, node);
@@ -391,7 +397,7 @@ package Value valueOperand(Reading)(
     if (isType && !entity.meaning.type.isAny(BasicType.noreturn_))
         return reading.invalid;
     const value = valueOf(reading, entity, node);
-    return checkedOperand(reading, value, isReturned);
+    return checkedOperand(reading, value, allowsNoreturn);
 }
 
 
@@ -412,9 +418,13 @@ package Value lastOperand(Reading)(ref Reading reading, in NodeIndex node) {
 
 
 // As `lastOperand`, for an operand that is a number.
-package Value lastNumber(Reading)(ref Reading reading, in NodeIndex node) {
-    const value = anyOperand(reading, node);
-    if (!reading.isInvalid && !value.isNumber)
+package Value lastNumber(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
+) {
+    const value = anyOperand(reading, node, allowsNoreturn);
+    if (!reading.isInvalid && !value.isNumber && !value.isUnreachable)
         reading.notImplemented(
             node,
             "an operator on a value that is not a number",
@@ -450,7 +460,7 @@ package Value converted(Reading)(
             return literal.get;
     }
     // `auto`: a result gets more conversions.
-    auto value = foldedOperand(reading, node, isReturned);
+    auto value = foldedOperand(reading, node, AllowsNoreturn.yes);
     // When the value of a result does not convert, dmd tries a cast to the
     // `immutable` form of its type. For a cast the type is enough.
     if (isReturned && value.type.isAny(BasicType.noreturn_))
@@ -465,11 +475,11 @@ package Value converted(Reading)(
 package Value foldedOperand(Reading)(
     ref Reading reading,
     in NodeIndex node,
-    in IsReturned isReturned = IsReturned.no,
+    in AllowsNoreturn allowsNoreturn = AllowsNoreturn.no,
 ) {
     return reading.readFolded(
         node,
-        () => valueOperand(reading, node, isReturned),
+        () => valueOperand(reading, node, allowsNoreturn),
     );
 }
 
@@ -501,6 +511,14 @@ private Value convertedToOther(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
+    if (value.type.isAny(BasicType.noreturn_))
+        return Value.unreachable(type);
+    if (value.isUnreachable) {
+        import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+
+        return conversionOf(*reading.elaboration, value.type, type)
+            == Match.none ? reading.invalid : Value.unreachable(type);
+    }
     const isInteger = type.isInteger;
     // D knows the value of a constant of an enum, as of any other constant.
     if (isInteger && value.isConstant && !value.type.isBasic) {
@@ -930,11 +948,13 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
     if (type.isNull && qualifiers.isNull)
         return reading.invalid;
     if (!type.isNull && type.get.isAny(BasicType.void_)) {
-        discarded(reading, parts.operand);
+        const operand = discarded(reading, parts.operand);
         stopAtTemplate(reading, parts.operand);
-        return Value.init;
+        return operand.value.isUnreachable
+            ? Value.unreachable(type.get)
+            : Value.init;
     }
-    const value = valueOperand(reading, parts.operand);
+    const value = valueOperand(reading, parts.operand, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Value.init;
     // `cast()` takes each qualifier of the value itself away.
@@ -943,6 +963,8 @@ private Value explicitCast(Reading)(ref Reading reading, in NodeIndex node) {
             value.type.unqualified,
             castQualifiers(reading, value.type, qualifiers.get),
         ).nullable;
+    if (value.type.isAny(BasicType.noreturn_))
+        return implicitlyConverted(reading, value, type.get, parts.operand);
     // `auto`: it gets what D knows of the expression.
     auto result = castOf(reading, node, value, type.get, parts.operand);
     result.assignment = assignmentAfterCast(reading, value, type.get);

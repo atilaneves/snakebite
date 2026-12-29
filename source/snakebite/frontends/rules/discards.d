@@ -302,6 +302,10 @@ private Discarded discardedLogical(Reading)(
     const start = logicalStart(reading);
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
+    if (!left.unreachableType.isNull) {
+        reading.readDropped({ discarded(reading, rightNode); });
+        return Discarded(left.asUnreachableLogical, Use.effect);
+    }
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Discarded right;
@@ -318,7 +322,8 @@ private Discarded discardedLogical(Reading)(
         reading.resolveHere(end);
         return Discarded(Value.init, use);
     }
-    stopWithoutTruth(reading, right.value.type, rightNode);
+    if (!right.value.isUnreachable)
+        stopWithoutTruth(reading, right.value.type, rightNode);
 
     const condition = joined(
         reading,
@@ -329,6 +334,8 @@ private Discarded discardedLogical(Reading)(
         end,
     );
     reading.resolveHere(end);
+    if (!condition.unreachableType.isNull)
+        return Discarded(Value.unreachable(condition.unreachableType.get), use);
     const value = condition.isConstant
         ? Value.ofConstant(condition.truth == Truth.alwaysTrue, BasicType.bool_)
         : Value.unusedOf(BasicType.bool_).withTruth(condition.truth);

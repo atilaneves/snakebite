@@ -291,7 +291,7 @@ package void makeCondition(Reading)(
     ref Value value,
     in NodeIndex node,
 ) {
-    if (!reading.isInvalid && !value.isInteger)
+    if (!reading.isInvalid && !value.isInteger && !value.isUnreachable)
         value = otherAsCondition(reading, value, node);
 }
 

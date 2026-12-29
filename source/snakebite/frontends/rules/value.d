@@ -428,6 +428,8 @@ package(snakebite.frontends) struct Value {
         // No code gives the value: the expression has the type `void`, it is
         // not valid D, or nothing uses it.
         nowhere,
+        // The expression cannot finish its evaluation.
+        unreachable,
         constant,
         // At a storage operand of an instruction.
         stored,
@@ -737,6 +739,14 @@ package(snakebite.frontends) struct Value {
         return value;
     }
 
+    // The expression has `type`, but execution never reaches its result.
+    package static Value unreachable(in Type type = Type(BasicType.noreturn_)) {
+        Value value;
+        value._location = Location.unreachable;
+        value.type = type;
+        return value;
+    }
+
     // The same value at `place`, which is not the storage of a variable.
     package Value movedTo(in size_t place) const {
         // Not `auto`, which is `const` here: it gets the place.
@@ -779,7 +789,7 @@ package(snakebite.frontends) struct Value {
 
     // The same value when its code is there but nothing uses it.
     package Value withNoUse() const {
-        if (isConstant)
+        if (isConstant || isUnreachable)
             return this;
         // Not `auto`, which is `const` here.
         Value value = this;
@@ -830,7 +840,11 @@ package(snakebite.frontends) struct Value {
 
     // Whether the expression has a value that an operator can use.
     package bool isUsable() const {
-        return _location != Location.nowhere;
+        return _location != Location.nowhere && !isUnreachable;
+    }
+
+    package bool isUnreachable() const {
+        return _location == Location.unreachable;
     }
 
     // The bits of a constant, as `normalised` gives them.

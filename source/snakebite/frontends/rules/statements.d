@@ -1414,14 +1414,15 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (item.kind == Node.Kind.uninitialized)
         // D refuses a read of it at compile time.
         stopNext(reading, node, StoppedOperation.uninitializedVariable);
-    else if (isArray && !isInitial && !hasLifetime(reading, type))
+    else if (!value.isUnreachable && isArray && !isInitial
+            && !hasLifetime(reading, type))
         storeArray(
             reading,
             value,
             parts.initializer,
             ArrayTarget(place, NodeIndex.init, /*isInitial*/ true),
         );
-    else
+    else if (!value.isUnreachable)
         construct(reading, value, place, node);
     if (isInitial && item.kind != Node.Kind.uninitialized)
         giveContexts(reading, variable);
@@ -1429,11 +1430,13 @@ private Flow declareVariable(Reading)(ref Reading reading, in NodeIndex node) {
     if (isResult)
         reading.returnedSlot = item.memberSlot;
     // dmd destroys the result of the function in a `catch` that it makes.
-    if (isResult && isDestroyed(reading, type))
-        reading.unwinding.hasCatch = true;
-    begin(reading, variable, isResult ? IsResult.yes : IsResult.no);
-    if (isRenewed)
-        reading.guardRenewed(startOfCode, place, reading.factsOf(type).size);
+    if (!value.isUnreachable) {
+        if (isResult && isDestroyed(reading, type))
+            reading.unwinding.hasCatch = true;
+        begin(reading, variable, isResult ? IsResult.yes : IsResult.no);
+        if (isRenewed)
+            reading.guardRenewed(startOfCode, place, reading.factsOf(type).size);
+    }
     // `auto`: it can get a value.
     auto declared = Local(type, place);
     declared.declaration = CodeWriter.Part(startOfCode, reading.position);

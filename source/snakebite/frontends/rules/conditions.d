@@ -14,7 +14,8 @@ import snakebite.frontends.rules.commontypes:
     armOf, commonTypeOf, commonTypeOfNumbers;
 import snakebite.frontends.rules.elaboration: Reads;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castRange, castTo, expression;
+    AllowsNoreturn, anyOperand, castRange, castTo, expression,
+    implicitlyConverted;
 import snakebite.frontends.rules.equality: comparisonOfOthers;
 import snakebite.frontends.rules.floating:
     areFloating, checkZeroComparison, computedIn, floatingComparison,
@@ -36,6 +37,7 @@ import snakebite.frontends.syntax.representation:
     BasicType, ConditionalParts, isFloating, Node, OperandParts;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import snakebite.native.value: TypeFacts;
+import std.typecons: Nullable;
 
 
 // What D knows of a condition after it folded the constants.
@@ -44,9 +46,22 @@ package struct Condition {
     // Whether D replaces the condition with a constant. It then has no code.
     // A condition that is always true can also have effects: `f() || true`.
     package bool isConstant;
+    // The type of a condition that never produces a value.
+    package Nullable!Type unreachableType;
 
     package static Condition of(in Value value) @safe @nogc nothrow pure {
-        return Condition(value.truth, value.isConstant);
+        const type = value.isUnreachable
+            ? Nullable!Type(value.type)
+            : Nullable!Type.init;
+        return Condition(value.truth, value.isConstant, type);
+    }
+
+    // D preserves the left operand's `noreturn` type through `&&` and `||`.
+    package Value asUnreachableLogical() const @safe @nogc nothrow pure {
+        const type = unreachableType.get;
+        return type.isAny(BasicType.noreturn_)
+            ? Value.unreachable
+            : Value.unreachable(Type(BasicType.bool_));
     }
 }
 
@@ -55,7 +70,7 @@ package struct Condition {
 // more code is written.
 package Value conditionAt(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: it can get another value and another place.
-    auto value = anyOperand(reading, node);
+    auto value = anyOperand(reading, node, AllowsNoreturn.yes);
     makeCondition(reading, value, node);
     reading.settle(value);
     return value;
@@ -68,6 +83,8 @@ package Value negation(Reading)(ref Reading reading, in NodeIndex node) {
     checkCondition(reading, value, operand);
     if (reading.isInvalid)
         return Value.init;
+    if (value.isUnreachable)
+        return Value.unreachable(Type(BasicType.bool_));
     if (value.isConstant)
         return Value.ofConstant(value.constant == 0, BasicType.bool_);
     const place = reading.owned(value).place;
@@ -170,6 +187,8 @@ package Condition branchOn(Reading)(
 
     // `auto`: the end of the full expression can change it.
     auto value = conditionAt(reading, node);
+    if (value.isUnreachable)
+        return Condition.of(value);
     if (reading.hasTemporaries && !reading.isConditional)
         value = place == ConditionOf.negation
             ? beforeBranch(reading, value, node)
@@ -221,6 +240,8 @@ private Condition branchOnNegation(Reading)(
         jumps,
         ConditionOf.negation,
     );
+    if (!operand.unreachableType.isNull)
+        return Condition.of(Value.unreachable(Type(BasicType.bool_)));
     if (operand.isConstant)
         return Condition(
             truthOf(operand.truth == Truth.alwaysFalse),
@@ -382,6 +403,10 @@ private Condition branchOnRight(Reading)(
 
     const deciding = decidingValueOf(reading.node(node).kind);
     const rightNode = reading.parts!OperandParts(node).right;
+    if (!left.unreachableType.isNull) {
+        reading.readDropped({ expression(reading, rightNode); });
+        return Condition.of(left.asUnreachableLogical);
+    }
     const isRead = left.truth != truthOf(deciding);
     const before = reading.fieldsSet;
     Condition right;
@@ -427,8 +452,11 @@ package Condition joined(Reading)(
 ) {
     if (left.truth == truthOf(deciding))
         return left;
-    if (left.isConstant)
+    if (left.isConstant) {
+        if (!right.unreachableType.isNull)
+            return Condition.of(Value.unreachable(Type(BasicType.bool_)));
         return right;
+    }
     if (!right.isConstant)
         // D does not look for the truth of the two operands together.
         return Condition.init;
@@ -564,18 +592,26 @@ package Value logical(Reading)(ref Reading reading, in NodeIndex node) {
 
     CodeWriter.PendingJumps end;
     const left = branchOnLeft(reading, node, end);
+    if (!left.unreachableType.isNull) {
+        reading.readDropped({ expression(reading, rightNode); });
+        return left.asUnreachableLogical;
+    }
     // Reads the right operand, and converts it.
     Value rightValue() {
         // `auto`: it becomes a condition.
         auto value = expression(reading, rightNode);
         // One that gives nothing makes the whole expression give nothing.
-        if (!reading.isInvalid && !value.isUsable)
+        if (!reading.isInvalid && !value.isUsable && !value.isUnreachable)
             reading.notImplemented(
                 rightNode,
                 "an operand of `&&` or `||` that has no value",
             );
         makeCondition(reading, value, rightNode);
         checkCondition(reading, value, rightNode, ConditionOf.right);
+        if (value.isUnreachable)
+            return implicitlyConverted(
+                reading, value, Type(BasicType.bool_), rightNode,
+            );
         // `auto`: D gives the result no qualifiers.
         auto result = castTo(reading, value, BasicType.bool_);
         result.type = Type(BasicType.bool_);
@@ -671,16 +707,36 @@ package Value conditionalValue(Reading)(
         reading.store(first, place);
     }
     CodeWriter.PendingJumps afterFirst;
-    reading.addPending(afterFirst, reading.jump);
+    if (!first.isUnreachable)
+        reading.addPending(afterFirst, reading.jump);
     reading.resolveHere(toSecond);
     const setInFirst = reading.fieldsSet;
     reading.fieldsSet = beforeArms;
     if (isInPlace)
         reading.wanted = Wanted(Wanted.Taker.field, place);
+    else if (first.isUnreachable)
+        reading.wanted = wantedOfArm(wanted);
     const second = expression(reading, parts.second);
     joinPaths(reading, setInFirst);
     if (reading.isInvalid)
         return Value.init;
+    if (first.isUnreachable || second.isUnreachable) {
+        reading.resolveHere(afterFirst);
+        if (first.isUnreachable)
+            return withUnreachableArm(
+                reading, reading.owned(second), first, node,
+            );
+        // `auto` would keep the `const` from `first`.
+        Value stored = first;
+        if (isInPlace)
+            stored = Value.ofNew(place, first.type);
+        else if (first.isUsable && !isNull) {
+            if (isInMemory)
+                place = CodeWriter.placeBehind(place);
+            stored = Value.ofPlace(place, first.type);
+        }
+        return withUnreachableArm(reading, stored, second, node);
+    }
     if (!first.isUsable || !second.isUsable) {
         reading.drop(second);
         reading.resolveHere(afterFirst);
@@ -945,6 +1001,8 @@ private Value chosenArm(Reading)(
         slice.node = node;
         reading.fixedSlice = slice;
     }
+    if (chosen.isUnreachable || other.isUnreachable)
+        return withUnreachableArm(reading, chosen, other, node);
     if (!chosen.isUsable || !other.isUsable)
         return Value.init;
     stopAtAssignmentOfTwoTypes(reading, chosen, other, parts.first);
@@ -1008,6 +1066,36 @@ private Value chosenArm(Reading)(
         Conversions(targets, targets, chosenConversions.folded);
     result.conversions.enum_ = enumOfChosen(chosen, other, result);
     return result;
+}
+
+
+// A non-returning arm still takes part in type selection. The conditional
+// is an rvalue because that arm has no place.
+private Value withUnreachableArm(Reading)(
+    ref Reading reading,
+    in Value selected,
+    in Value other,
+    in NodeIndex node,
+) {
+    const type = commonTypeOf(
+        *reading.elaboration,
+        reading.source,
+        node,
+        armOf(*reading.elaboration, selected),
+        armOf(*reading.elaboration, other),
+    );
+    if (type.isNull)
+        return reading.invalid;
+    if (selected.isUnreachable)
+        return Value.unreachable(type.get);
+    if (type.get.isAny(BasicType.void_)) {
+        reading.drop(selected);
+        return Value.init;
+    }
+    // `auto`: the result cannot be used as an lvalue.
+    auto value = implicitlyConverted(reading, selected, type.get, node);
+    value.addressable = Addressable.no;
+    return value.withoutName;
 }
 
 

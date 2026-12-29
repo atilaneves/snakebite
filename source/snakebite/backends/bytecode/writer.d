@@ -1345,12 +1345,13 @@ package(snakebite) struct CodeWriter {
         const sourceLength = reserveTemporary(pointerFacts);
         loadWord(sourceLength, cast(long) fileLength);
         const location = fileAndLine(fileName, line);
+        enum calleeOffset = 0;
         callNative(
             plan,
             [
-                Arg(message + arrayLengthOffset, 0, size_t.sizeof),
-                Arg(message + arrayPointerOffset, 0, size_t.sizeof),
-                Arg(sourceLength, 0, size_t.sizeof),
+                Arg(message + arrayLengthOffset, calleeOffset, size_t.sizeof),
+                Arg(message + arrayPointerOffset, calleeOffset, size_t.sizeof),
+                Arg(sourceLength, calleeOffset, size_t.sizeof),
                 location[0],
                 location[1],
             ],

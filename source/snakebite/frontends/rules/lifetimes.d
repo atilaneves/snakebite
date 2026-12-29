@@ -245,7 +245,7 @@ package Value argumentOf(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
-    if (reading.isInvalid || value.isConstant
+    if (reading.isInvalid || value.isUnreachable || value.isConstant
             || !hasLifetime(reading, value.type))
         return value;
     if (value.isShared) {

@@ -8,7 +8,8 @@ import snakebite.backends.bytecode.guarded: Guard;
 import snakebite.backends.bytecode.writer: CodeWriter;
 import snakebite.frontends.rules.arrays: IsInitial, valueFor;
 import snakebite.frontends.rules.expressions:
-    anyOperand, castTo, converted, lastNumber, lastOperand, valueOperand;
+    AllowsNoreturn, anyOperand, castTo, converted, lastNumber, lastOperand,
+    valueOperand;
 import snakebite.frontends.rules.lengths:
     isLengthOfArray, lengthAssignment, lengthCompound, lengthStep;
 import snakebite.frontends.rules.operators:
@@ -302,6 +303,8 @@ package Value assignment(Reading)(
         );
     if (reading.isInvalid)
         return Value.init;
+    if (value.isUnreachable)
+        return value;
     const target = timed.target;
     const isArray = Reading.hasCode && !target.type.isBasic
         && reading.elaboration.kindOf(target.type)
@@ -355,6 +358,8 @@ package Value usedAssignment(Reading)(
     const result = assignment(reading, node, Kept.newValue);
     if (reading.isInvalid)
         return Value.init;
+    if (result.isUnreachable)
+        return result;
     const value = reading.parts!AssignParts(node).value;
     if (isForEachElement(reading, value, result.type))
         reading.notImplemented(
@@ -538,11 +543,15 @@ package Value compoundAssignment(Reading)(
     const beforeOperand = reading.mark;
     const operand = type.basic == BasicType.bool_
         ? reading.settled(converted(reading, parts.value, type))
-        : lastNumber(reading, parts.value);
+        : lastNumber(reading, parts.value, AllowsNoreturn.yes);
     // dmd reads the operand before it asks whether the field has a value.
     changeNumber(reading, timed.target, parts.target);
     if (reading.isInvalid)
         return Value.init;
+    if (operand.isUnreachable) {
+        timed.finish(reading, operand);
+        return Value.unreachable(type);
+    }
     const isStored = reading.hasStackStoreSince(beforeOperand);
     // `auto`: it can get a copy of the target.
     auto before = timed.target;

@@ -11493,6 +11493,189 @@ void main() {{
     assert re.search(r"app\.d(?:\(8\)|:8)", result.stderr)
 
 
+def test_assertion_literal_message_requires_a_character_slice(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        static assert(!__traits(compiles, assert(true, "wide"w)));
+        void main() {}
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode == 0, output(result)
+
+
+def test_noreturn_assertion_in_a_conditional_arm(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        int first(bool choose) {
+            return choose ? 123 : assert(false);
+        }
+        int second(bool choose) {
+            return choose ? assert(false) : 456;
+        }
+        void main() {
+            assert(first(true) == 123);
+            assert(second(false) == 456);
+        }
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode == 0, output(result)
+
+
+def test_noreturn_assertion_in_a_folded_conditional_arm(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        int variable;
+        static assert(!__traits(compiles, &(true ? variable : assert(false))));
+        static assert(is(typeof(true ? assert(false) : 123) == int));
+        static assert(is(typeof(true ? assert(false) : assert(false))
+            == noreturn));
+        void main() {}
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode == 0, output(result)
+
+
+def test_noreturn_assertion_in_a_compile_time_conditional_arm(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        size_t digest(const(int)* value) {
+            return __ctfe
+                ? (value is null ? cast(size_t) 0 :
+                    assert(0, "non-null pointer at compile time"))
+                : value is null ? 0 : 27;
+        }
+        void main() {
+            int value;
+            assert(digest(&value) == 27);
+            assert(digest(null) == 0);
+        }
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("statement", [
+    pytest.param('int value = assert(false, "bottom");', id="initializer"),
+    pytest.param('int value; value += assert(false, "bottom");', id="compound"),
+    pytest.param('int[] a; a[] = assert(false, "bottom");', id="fill"),
+    pytest.param('int[] a; a ~= assert(false, "bottom");', id="append"),
+    pytest.param('int[] a; a.length += assert(false, "bottom");', id="length"),
+    pytest.param('int value = cast(int) assert(false, "bottom");', id="cast"),
+    pytest.param('consume(assert(false, "bottom"));', id="argument"),
+    pytest.param('if (assert(false, "bottom")) consume(1);', id="condition"),
+    pytest.param(
+        'assert(true, assert(false, "unused message"));\n'
+        'assert(false, assert(false, "bottom"));',
+        id="assertion-message",
+    ),
+    pytest.param(
+        'assert(assert(false, "bottom"), assert(false, "unused message"));',
+        id="assertion-condition",
+    ),
+    pytest.param(
+        'assert(choose(true) || assert(false, "unused message"));\n'
+        'bool value = choose(false) || assert(false, "bottom");',
+        id="logical-right",
+    ),
+    pytest.param(
+        'static assert(is(typeof(assert(false) || true) == noreturn));\n'
+        'bool value = assert(false, "bottom") || choose(true);',
+        id="logical-left",
+    ),
+])
+def test_noreturn_assertion_in_a_typed_context(
+    tmp_path: Path, statement: str,
+) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        f"""module app;
+import core.stdc.stdio: puts;
+void consume(int value) {{ puts("consumed"); }}
+bool choose(bool value) {{ return value; }}
+void main() {{
+    puts("before");
+    {statement}
+    puts("after");
+}}
+""",
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode != 0, output(result)
+    assert guest_lines(result) == ["before"], output(result)
+    assert "bottom" in result.stderr
+    assert "unused message" not in result.stderr
+
+
+def test_noreturn_argument_keeps_evaluation_order(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+        int first() { puts("first argument"); return 1; }
+        int last() { puts("last argument"); return 3; }
+        void consume(int a, int b, int c) { puts("consumed"); }
+        void main() { consume(first(), assert(false, "bottom"), last()); }
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode != 0, output(result)
+    assert guest_lines(result) == ["first argument"], output(result)
+    assert "bottom" in result.stderr
+
+
+def test_noreturn_argument_unwinds_the_earlier_temporary(tmp_path: Path) -> None:
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import core.stdc.stdio: puts;
+        struct Token {
+            int number;
+            ~this() { puts("drop first"); }
+        }
+        Token first() { puts("first"); return Token(1); }
+        int last() { puts("last"); return 3; }
+        string message() { puts("message"); throw new Exception("bottom"); }
+        void consume(Token a, int b, int c) { puts("consumed"); }
+        void main() {
+            try {
+                consume(first(), assert(false, message()), last());
+            } finally {
+                puts("finally");
+            }
+        }
+        """,
+    )
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    assert result.returncode == 1, output(result)
+    assert guest_lines(result) == ["first", "message", "drop first", "finally"]
+    assert "bottom" in result.stderr
+
+
 # DMD's CTFE interpreter reports ambiguous virtual methods in this case.
 @pytest.mark.parametrize("runner", [*PROGRAM_BACKENDS, "fused"])
 def test_future_method_keeps_its_virtual_slot(

@@ -60,7 +60,7 @@ package Value lengthAssignment(Reading)(
 
 // `a.length += b` at `node`, or with another operator.
 package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
-    import snakebite.frontends.rules.expressions: lastNumber;
+    import snakebite.frontends.rules.expressions: AllowsNoreturn, lastNumber;
     import snakebite.frontends.rules.operators: isShift;
 
     const parts = reading.parts!AssignParts(node);
@@ -71,11 +71,13 @@ package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
     // `auto`: it gets a place that stays.
     auto old = lengthOf(reading, array);
     hold(reading, old, parts.value);
-    const operand = lastNumber(reading, parts.value);
+    const operand = lastNumber(reading, parts.value, AllowsNoreturn.yes);
     if (reading.isInvalid)
         return Value.init;
     if (operator.isShift || operand.isFloating)
         reading.notImplemented(node, "this operator on the length of an array");
+    if (operand.isUnreachable)
+        return Value.unreachable(old.type);
     return resized(
         reading,
         node,
@@ -173,6 +175,8 @@ private Value resized(Reading)(
 
     if (reading.isInvalid)
         return Value.init;
+    if (length.isUnreachable)
+        return length;
     reading.addEffect;
     // dmd makes `a = a[0 .. 0], 0` here, which allocates nothing. It is no
     // assignment, and D knows its value.
