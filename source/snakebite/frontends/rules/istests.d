@@ -29,6 +29,8 @@ package Meaning isMeaning(Lookup)(
 
     const parts = scope_.parts!IsParts(node);
     const meaning = testedMeaning(elaboration, scope_, parts.type);
+    if (meaning == Meaning.pendingSelection)
+        return meaning;
     if (meaning.isSequence)
         return ofSequence(elaboration, scope_, node, meaning);
     if (meaning.isModule)
@@ -72,6 +74,8 @@ package Meaning isMeaning(Lookup)(
         return matches(elaboration, scope_, node, parts, isEqual, type);
 
     const target = meaningOf(elaboration, scope_, parts.pattern);
+    if (target == Meaning.pendingSelection)
+        return target;
     if (target.isSequence && isOfTypes(elaboration, target))
         // Only a type with no values converts to a sequence of types.
         return Meaning.ofBool(!isEqual && type.isAny(BasicType.noreturn_));

@@ -4,7 +4,8 @@ module snakebite.frontends.rules.compiletime;
 private:
 
 
-import snakebite.frontends.rules.elaboration: Elaboration, Reads, Scope;
+import snakebite.frontends.rules.elaboration:
+    Elaboration, Reads, Scope, SelectionRead;
 import snakebite.frontends.rules.enums: successorAt;
 import snakebite.frontends.rules.functiontypes: functionTypeAt;
 import snakebite.frontends.rules.meanings: isZeroOfBits, Meaning, TypedValue;
@@ -30,6 +31,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
     in NodeIndex node,
     imported!"snakebite.frontends.rules.analysisorder".DeclarationSite* target = null,
 ) {
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Meaning.pendingSelection;
     const kind = scope_.node(node).kind;
     if (kind == Node.Kind.basicType)
         return Meaning(Type(scope_.node(node).type));
@@ -41,7 +44,8 @@ package(snakebite.frontends) Meaning meaningOf(Lookup)(
         if (known.isValid)
             return known;
     }
-    return anyMeaningOf(elaboration, scope_, node, target);
+    const meaning = anyMeaningOf(elaboration, scope_, node, target);
+    return elaboration.selectionResult(meaning);
 }
 
 
@@ -120,6 +124,8 @@ private Meaning anyMeaningOf(Lookup)(
             // It is read one time: each level of a type that is read two times
             // makes the time for the inner one twice as long.
             const written = meaningOf(elaboration, scope_, child);
+            if (written == Meaning.pendingSelection)
+                return written;
             // dmd drops the qualifier of a name that is no type.
             const isNamed = isName(scope_.node(child).kind)
                 && written.isValid && !written.isType && !written.isSequence;
@@ -147,6 +153,8 @@ private Meaning anyMeaningOf(Lookup)(
         case pointer: {
             const child = scope_.firstChild(node);
             const inner = meaningOf(elaboration, scope_, child);
+            if (inner == Meaning.pendingSelection)
+                return inner;
             // D has no pointer to a sequence, also not to one type in it.
             if (inner.isSequence)
                 return Meaning.invalid;
@@ -467,6 +475,8 @@ package Nullable!bool truthOf(Lookup)(
     in NodeIndex node,
 ) {
     const meaning = valueMeaningOf(elaboration, scope_, node);
+    if (elaboration.selectionRead == SelectionRead.pending)
+        return Nullable!bool.init;
     checkOperand(scope_, meaning, node);
     if (!meaning.isValue)
         return Nullable!bool.init;
@@ -683,6 +693,8 @@ private Meaning typeOf(Lookup)(
     if (scope_.node(child).kind == Node.Kind.dereference) {
         const operand =
             meaningOf(elaboration, inside, scope_.firstChild(child));
+        if (operand == Meaning.pendingSelection)
+            return operand;
         // dmd takes the type of a pointer as a pointer here.
         const isPointer = operand.isType
             && elaboration.kindOf(operand.type) == TypeTable.Kind.pointer;

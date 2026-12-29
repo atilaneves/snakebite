@@ -71,6 +71,14 @@ package enum Reads : bool {
 }
 
 
+// The current read for an early selective import.
+package enum SelectionRead : ubyte {
+    ordinary,
+    looking,
+    pending,
+}
+
+
 // Where the source of a node is, for the rules: the names in it mean what
 // they mean in this module and this instance.
 package(snakebite.frontends) struct Scope {
@@ -360,6 +368,7 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
     // Whether the rules read an operand of `typeof` or of a trait: see
     // `stopAtLaterName`.
     package bool isInOperand;
+    package SelectionRead selectionRead;
     // The linker symbol that a rule is writing.
     package MangledName!() mangledName;
     // Whether the rules are reading a default argument of a function, or what
@@ -1692,6 +1701,19 @@ package(snakebite.frontends) struct Elaboration(Lookup) {
         @safe @nogc nothrow pure
     {
         _analysisPlace = place;
+    }
+
+    // An unresolved lookup ends the current read for the import. Its callers must
+    // keep that result even if a rule returns no value.
+    package Meaning selectionResult(in Meaning meaning)
+        @safe @nogc nothrow pure
+    {
+        if (meaning == Meaning.pendingSelection
+                && selectionRead == SelectionRead.looking)
+            selectionRead = SelectionRead.pending;
+        return selectionRead == SelectionRead.pending
+            ? Meaning.pendingSelection
+            : meaning;
     }
 
     // A declaration of a library is read on demand. Its lookup still takes

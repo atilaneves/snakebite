@@ -40,6 +40,8 @@ package Meaning aliasedMeaning(Lookup)(
         const inner = isName(scope_.node(named).kind)
             ? aliasedMeaning(elaboration, scope_, named, target)
             : Meaning.unset;
+        if (inner == Meaning.pendingSelection)
+            return inner;
         if (inner.isValid && !inner.isType && !inner.isSequence)
             return inner;
     }
@@ -138,7 +140,8 @@ private Meaning partOfPath(Lookup)(
             scope_.notImplemented(node, "an alias of a member of this value");
         return first;
     }
-    const base = partOfPath(elaboration, scope_, scope_.firstChild(node));
+    const first = scope_.firstChild(node);
+    const base = partOfPath(elaboration, scope_, first);
     const member = memberOfPath(elaboration, scope_, node, base);
     if (member == Meaning.unset)
         scope_.notImplemented(node, "this property in an alias");

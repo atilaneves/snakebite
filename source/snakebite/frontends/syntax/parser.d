@@ -2629,6 +2629,17 @@ package(snakebite.frontends) struct Parser {
                 return addLeaf(Node.Kind.fileName);
             case __LINE___:
                 return addLeaf(Node.Kind.lineNumber);
+            case __FILE_FULL_PATH___, __FUNCTION___, __MODULE___,
+                    __PRETTY_FUNCTION___: {
+                import std.conv: text;
+
+                // A template default can contain a keyword whose meaning
+                // DMD asks for only when it instantiates the template.
+                const construct = text("`", _syntax.textOf(token), "`");
+                addMissing(construct, token.start, IsSyntaxKnown.yes);
+                advance;
+                return;
+            }
             case typeid_:
                 return typeidExpression;
             case new_:
