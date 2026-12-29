@@ -7,11 +7,11 @@ status: accepted
 dmd analyses each declaration of each module that a program imports. It
 rejects the program when one of them has an error, also when nothing uses the
 declaration. The fused frontend (issue #1203) reads a declaration only when
-something needs it, so it does not find such an error. The owner requires the
-same observable behaviour as dmd, with no exceptions, and accepts a result that
-is computed one time and saved on disk. This is the **Saved check**: dmd checks
-the program, and a record says that the imported modules are valid. While the
-record holds, dmd does not run.
+something needs it, so it does not find such an error. ADR 0022 sets the
+compatibility rule. The owner accepts a result computed once and saved on
+disk. With this **saved check**, dmd checks the program and a record says
+that the imported modules are valid. While the record holds, dmd does
+not run. Reuse must give the same result as a fresh check.
 
 The analysis of dmd has state: which modules and instances exist, how far each
 function is analysed, and the numbers in the names that dmd makes. The result
@@ -35,12 +35,11 @@ point.
    after that body, and it needs none when each late module comes before it.
    It is of no importance if dmd reported the errors of the module.
 3. The record says nothing of the function bodies and of the instances that
-   they make. The fused frontend must analyse these as dmd does, or stop
-   (ADR-0022). The record is exact only where it does so: a record cannot
-   correct another result of the fused frontend. dmd reads the body of a
-   function for its return type as soon as something names the function. It
-   reports errors in that body also in a test for errors. So does the fused
-   frontend (#1289).
+   they make. The fused frontend must analyse these under ADR 0022 or
+   stop. A saved check cannot correct an error in that analysis.
+   When a name refers to a function with an inferred return type, dmd
+   reads the body to find the type. It reports errors in that body even
+   in a test for errors. So does the fused frontend (#1289).
    The fused frontend uses the order of dmd for names that a module gets while
    dmd analyses it, for example from a `static if` or a mixin. It stops where
    it does not know that order (#1290).
