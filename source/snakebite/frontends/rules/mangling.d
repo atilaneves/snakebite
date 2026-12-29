@@ -835,6 +835,12 @@ private char letterOf(in BasicType type) @safe @nogc nothrow pure {
         case float_: return 'f';
         case double_: return 'd';
         case real_: return 'e';
+        case ifloat_: return 'o';
+        case idouble_: return 'p';
+        case ireal_: return 'j';
+        case cfloat_: return 'q';
+        case cdouble_: return 'r';
+        case creal_: return 'c';
         case null_, noreturn_:
             internalFailure("this basic type has no letter of its own");
     }

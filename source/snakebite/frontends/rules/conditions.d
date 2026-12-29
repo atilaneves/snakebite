@@ -33,7 +33,7 @@ import snakebite.frontends.rules.value:
 import snakebite.frontends.rules.lifetimes: resultAtEnd;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, ConditionalParts, isFloating, Node, OperandParts;
+    BasicType, ConditionalParts, isRealFloating, Node, OperandParts;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import snakebite.native.value: TypeFacts;
 
@@ -765,7 +765,7 @@ private size_t storedArms(Reading)(
     ref CodeWriter.PendingJumps afterFirst,
 ) {
     const isFirstInPlace = type.factsOf.size == first.basic.factsOf.size
-        && type.isFloating == first.basic.isFloating;
+        && type.isRealFloating == first.basic.isRealFloating;
     // The type of the first arm is known only after the second one, so the
     // conversion of the first one comes after both.
     const resultPlace = isFirstInPlace ? place : reading.temporary(type);

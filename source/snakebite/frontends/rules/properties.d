@@ -214,7 +214,8 @@ package Meaning ofType(Lookup)(
         demandComplete, demandDeclared;
     static import snakebite.frontends.rules.enums;
     import snakebite.frontends.rules.layouts: layoutOf;
-    import snakebite.frontends.syntax.representation: isFloating;
+    import snakebite.frontends.syntax.representation:
+        isFloating, isRealFloating;
     import snakebite.frontends.rules.nesting: countSize;
     import snakebite.frontends.rules.strings: textMeaning;
     import snakebite.frontends.rules.typenames: nameOf;
@@ -275,8 +276,14 @@ package Meaning ofType(Lookup)(
                 ? ofSize(elaboration, elaboration.lengthOf(type))
                 : Meaning.invalid;
         case min_.value, max_.value: {
-            if (type.isBasic && type.basic.isFloating)
+            if (type.isBasic && type.basic.isRealFloating)
                 return floatingProperty(elaboration, type, name);
+            if (type.isBasic && type.basic.isFloating) {
+                // `min` is one of integers only.
+                if (name == min_)
+                    return Meaning.invalid;
+                break;
+            }
             const hasLimits = type.isBasic && type.basic >= BasicType.bool_
                 && type.basic <= BasicType.dchar_;
             if (!hasLimits)
@@ -301,8 +308,11 @@ package Meaning ofType(Lookup)(
                 );
             if (type.isBasic && !type.basic.isFloating)
                 return Meaning.invalid;
-            if (type.isBasic && name != re_ && name != im_)
+            if (type.isBasic && type.basic.isRealFloating
+                    && name != re_ && name != im_)
                 return floatingProperty(elaboration, type, name);
+            if (type.isBasic && isFloatingIntegerProperty(name))
+                return floatingIntegerProperty(elaboration, type.basic, name);
             break;
         case ptr_.value, dup_.value, idup_.value, keys_.value,
                 values_.value:
@@ -339,7 +349,7 @@ package Meaning ofType(Lookup)(
 }
 
 
-// The property `name` of the floating point type `type`.
+// The property `name` of the real floating point type `type`.
 private Meaning floatingProperty(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
@@ -347,6 +357,8 @@ private Meaning floatingProperty(Lookup)(
 ) {
     import snakebite.frontends.rules.floating: withFloating;
 
+    if (isFloatingIntegerProperty(name))
+        return floatingIntegerProperty(elaboration, type.basic, name);
     return withFloating!((zero) {
         import snakebite.frontends.rules.checking: ofValue;
         import snakebite.frontends.rules.floating: floatingConstant;
@@ -358,26 +370,57 @@ private Meaning floatingProperty(Lookup)(
                 floatingConstant(elaboration, value, type),
             );
         }
-        Meaning integer(in int value) {
-            return elaboration
-                .ofValue(TypedValue(Type(BasicType.int_), value));
-        }
         switch (name.value) with (WellKnown) {
             case max_.value: return floating(T.max);
             case min_normal_.value: return floating(T.min_normal);
             case nan_.value: return floating(T.nan);
             case infinity_.value: return floating(T.infinity);
             case epsilon_.value: return floating(T.epsilon);
+            // `min` is one of integers only.
+            default: return Meaning.invalid;
+        }
+    })(type.basic);
+}
+
+
+private bool isFloatingIntegerProperty(in IdentifierNumber name)
+    @safe @nogc nothrow pure
+{
+    switch (name.value) with (WellKnown) {
+        case dig_.value, mant_dig_.value, max_10_exp_.value, max_exp_.value,
+                min_10_exp_.value, min_exp_.value:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
+// The integer property `name` of the floating point type `type`.
+private Meaning floatingIntegerProperty(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in BasicType type,
+    in IdentifierNumber name,
+) {
+    import snakebite.frontends.rules.floating: withFloating;
+    import snakebite.frontends.rules.types: realPartOf;
+
+    return withFloating!((zero) {
+        alias T = typeof(zero);
+        Meaning integer(in int value) {
+            return elaboration
+                .ofValue(TypedValue(Type(BasicType.int_), value));
+        }
+        switch (name.value) with (WellKnown) {
             case dig_.value: return integer(T.dig);
             case mant_dig_.value: return integer(T.mant_dig);
             case max_10_exp_.value: return integer(T.max_10_exp);
             case max_exp_.value: return integer(T.max_exp);
             case min_10_exp_.value: return integer(T.min_10_exp);
             case min_exp_.value: return integer(T.min_exp);
-            // `min` is one of integers only.
             default: return Meaning.invalid;
         }
-    })(type.basic);
+    })(type.realPartOf);
 }
 
 

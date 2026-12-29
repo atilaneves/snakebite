@@ -7,7 +7,8 @@ private:
 import snakebite.frontends.rules.elaboration: Elaboration;
 import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, Passing, Qualifiers, Safety;
+    BasicType, isComplex, isFloating, isImaginary, isRealFloating, Passing,
+    Qualifiers, Safety;
 
 
 // How well a type or an argument goes where another one is asked for, from
@@ -114,9 +115,13 @@ private Match ofBasic(ref TypeTable types, in Type from, in Type to)
     if (!to.isBasic || !from.basic.isArithmetic || !to.basic.isArithmetic
             || to.basic == BasicType.bool_)
         return Match.none;
-    if (to.basic.isFloating)
+    if (from.basic.isImaginary)
+        return to.basic.isImaginary ? Match.converts : Match.none;
+    if (from.basic.isComplex)
+        return to.basic.isComplex ? Match.converts : Match.none;
+    if (to.basic.isRealFloating)
         return Match.converts;
-    if (from.basic.isFloating)
+    if (from.basic.isRealFloating || to.basic.isFloating)
         return Match.none;
     const fits = from.basic.factsOf.size <= to.basic.factsOf.size;
     return fits ? Match.converts : Match.none;
@@ -152,7 +157,7 @@ package Type withNoQualifiers(Lookup)(
 
 // Whether the type is `bool`, or the one of a character or a number.
 package bool isArithmetic(in BasicType type) @safe @nogc nothrow pure {
-    return type >= BasicType.bool_ && type <= BasicType.real_;
+    return type >= BasicType.bool_ && type <= BasicType.creal_;
 }
 
 

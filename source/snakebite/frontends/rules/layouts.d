@@ -92,7 +92,8 @@ private Layout ofBasic(in BasicType type) @safe @nogc nothrow pure {
         case noreturn_:
             return Layout.of!noreturn;
         case bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
-                ulong_, char_, wchar_, dchar_, float_, double_, real_: {
+                ulong_, char_, wchar_, dchar_, float_, double_, real_, ifloat_,
+                idouble_, ireal_, cfloat_, cdouble_, creal_: {
             const facts = type.factsOf;
             return Layout(facts.size, facts.alignment);
         }
@@ -371,11 +372,11 @@ package bool isOfFunctions(Lookup)(
     in Type type,
 ) {
     import snakebite.frontends.syntax.representation:
-        isFloating, isIntegerOrVoid;
+        isIntegerOrVoid, isRealFloating;
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            return type.basic.isFloating || (type.basic.isIntegerOrVoid
+            return type.basic.isRealFloating || (type.basic.isIntegerOrVoid
                 && !type.isAny(BasicType.void_));
         case pointer, class_:
             return true;

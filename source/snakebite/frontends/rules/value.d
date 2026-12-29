@@ -9,7 +9,7 @@ import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
+    BasicType, isIntegerOrVoid, isNumberOrVoid, isRealFloating;
 import std.bitmanip: bitfields;
 
 
@@ -588,7 +588,7 @@ package(snakebite.frontends) struct Value {
     }
 
     package bool isFloating() const {
-        return isUsable && basic.isFloating;
+        return isUsable && basic.isRealFloating;
     }
 
     // Whether the operators on numbers take the value.
@@ -876,7 +876,7 @@ package(snakebite.frontends) struct Value {
         if (!isConstant)
             return _truth;
         return truthOf(
-            basic.isFloating ? !isZeroOfBits(constant) : constant != 0,
+            basic.isRealFloating ? !isZeroOfBits(constant) : constant != 0,
         );
     }
 }

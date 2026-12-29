@@ -25,7 +25,7 @@ import snakebite.frontends.rules.value: Access, EnumTarget, Owner, Path, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, Node, Qualifiers, Safety, Template;
+    BasicType, isFloating, isRealFloating, Node, Qualifiers, Safety, Template;
 import snakebite.language.call.druntimehook: ObjectMember;
 import std.typecons: nullable, Nullable;
 
@@ -2546,7 +2546,7 @@ package Nullable!Match matchOfCalled(Lookup)(
     // The value of a constant decides, and an enum has no effect.
     const basic = elaboration.valuesOf(argument.type).basic;
     const number = Value.ofConstant(argument.constant.get.bits, basic);
-    const isPossible = to.basic.isFloating
+    const isPossible = to.basic.isRealFloating
         ? isLossless(number, to.basic)
         : to.basic.isIntegerOrVoid && !to.isAny(BasicType.void_)
             && implicitConversion(number, to.basic)

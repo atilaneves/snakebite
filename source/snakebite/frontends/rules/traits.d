@@ -11,7 +11,8 @@ import snakebite.frontends.rules.typetable: isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers: NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, Children, FunctionAttributes, isFloating, Template;
+    BasicType, Children, FunctionAttributes, isFloating, isRealFloating,
+    Template;
 import std.typecons: nullable, Nullable;
 
 
@@ -1026,11 +1027,12 @@ package bool startsAsZero(Lookup)(
         case enum_: {
             const first = firstValueOf(elaboration, type);
             const base = elaboration.nextOf(type);
-            if (!first.isValue || !base.isBasic)
+            if (!first.isValue || !base.isBasic
+                    || (base.basic.isFloating && !base.basic.isRealFloating))
                 scope_.notImplemented(node, "the initial value of this enum");
             // dmd asks for the truth of the value, so -0.0 is zero here.
             const bits = elaboration.valueOf(first).bits;
-            return base.basic.isFloating
+            return base.basic.isRealFloating
                 ? elaboration.realOf(bits) == 0
                 : bits == 0;
         }
@@ -1064,7 +1066,7 @@ private bool hasZeroFields(Lookup)(
             const initial = initialOf(elaboration, type, index);
             const basic = field.type.basicOfValues;
             const isInteger = basic.isIntegerOrVoid;
-            if (!initial.isValue || !(isInteger || basic.isFloating))
+            if (!initial.isValue || !(isInteger || basic.isRealFloating))
                 scope_.notImplemented(
                     node,
                     "whether this value of a field is zero",

@@ -16,7 +16,7 @@ import snakebite.frontends.rules.meanings: textOfBits, TypedValue;
 import snakebite.frontends.rules.typetable: Type, TypeTable;
 import snakebite.frontends.syntax.numbers: NodeIndex, TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
+    BasicType, isIntegerOrVoid, isNumberOrVoid, isRealFloating;
 import snakebite.native.value:
     arrayLengthOffset, arrayPointerOffset, loadUnsigned;
 
@@ -55,7 +55,7 @@ private void copyImage(Lookup)(
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic:
-            if (type.basic.isFloating)
+            if (type.basic.isRealFloating)
                 writeNumber(
                     ofNative(elaboration, type.basic, bytes),
                     image,
@@ -323,7 +323,7 @@ private TypedValue ofImage(Lookup)(
 
     final switch (elaboration.kindOf(type)) with (TypeTable.Kind) {
         case basic: {
-            if (type.basic.isFloating)
+            if (type.basic.isRealFloating)
                 return TypedValue(type, numberAt(image));
             const word = loadUnsigned(image.ptr, image.length);
             return TypedValue(type, word.normalised(type.basic));
@@ -479,7 +479,7 @@ private void eachPart(Lookup, Visit)(
     import snakebite.frontends.rules.layouts: factsOf;
 
     const basic = type.basicOfValues;
-    if (basic.isFloating)
+    if (basic.isRealFloating)
         return visit(Type(basic), start);
     if (basic.isNumberOrVoid)
         return;

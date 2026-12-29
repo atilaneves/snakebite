@@ -17,7 +17,7 @@ import snakebite.frontends.rules.typetable:
 import snakebite.frontends.rules.value: Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, Operator;
+    BasicType, isComplex, isFloating, Operator;
 import snakebite.language.operators.equality: EqualityPlan;
 import std.typecons: Nullable;
 
@@ -145,7 +145,8 @@ private bool canCompare(Reading)(
         return false;
 
     bool isNumber(in Type type) {
-        return type.isBasic && type.basic.isArithmetic;
+        return type.isBasic && type.basic.isArithmetic
+            && !(isOrder && type.basic.isComplex);
     }
 
     final switch (elaboration.kindOf(left)) with (TypeTable.Kind) {
