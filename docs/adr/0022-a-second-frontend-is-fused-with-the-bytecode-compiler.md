@@ -24,8 +24,13 @@ the program does when it runs.
 
 1. There is a second frontend, the fused frontend. An option of `bin/sb`
    selects it. The dmd frontend stays the default.
-2. The observable behaviour of dmd is the rule. Where the D specification and
-   dmd differ, the fused frontend does what dmd does.
+2. Follow the observable behaviour of dmd. At compile time this includes
+   which programs compile, the values and answers that affect analysis,
+   diagnostics and other output. In the owner's words,
+   "We should strongly prefer to match its behaviour except where we
+   think it's actually broken." For each deliberate difference, record
+   the specific dmd defect, the expected behaviour and the reason in a
+   decision record.
 3. The fused frontend stops at compile time at a construct that it does not
    implement, with a message that names the construct. It does not continue
    with the dmd frontend. The program does not start.
@@ -56,6 +61,10 @@ the program does when it runs.
 
 - Until the fused frontend is complete, most programs do not run with it. This
   is the reason that it is an option.
+- A difference between compile time and runtime alone does not establish
+  a dmd defect. If a deliberate difference affects acceptance or output,
+  its decision must also explain how items 3 to 5 and the saved check
+  (ADR 0023) apply. This decision grants no specific exception.
 - An invalid program costs the time of both frontends.
 - The rules of D are now in two places: in dmd, and in the fused frontend.
   Each new version of dmd needs a comparison of the two on the same programs.

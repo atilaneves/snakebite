@@ -32,7 +32,7 @@ import snakebite.frontends.rules.value:
     Addressable, Assignment, EnumTarget, Value;
 import snakebite.frontends.syntax.numbers: NodeIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, CastParts, isFloating, isIntegerOrVoid, isNumberOrVoid, Node,
+    BasicType, CastParts, isIntegerOrVoid, isNumberOrVoid, isRealFloating, Node,
     Operator, Qualifiers;
 import std.typecons: nullable, Nullable;
 
@@ -455,7 +455,7 @@ private Value otherConverted(Reading)(
         const converted = isSlice ? plain.withKeptType : plain;
         return implicitlyConverted(reading, converted, type, node);
     }
-    if (match == Match.none && value.isFloating && isPlainInteger(type)) {
+    if (match == Match.none && value.isRealFloating && isPlainInteger(type)) {
         if (value.isConstant
                 && canBeInteger(*elaboration, value.type, value.constant))
             reading.notImplemented(node, "a zero of an enum as an integer");
@@ -512,7 +512,7 @@ private Value otherConverted(Reading)(
     }
     if (Reading.hasCode && !elaboration.isOfFunctions(type))
         reading.notImplemented(node, "a conversion to this type");
-    if (value.isNumber && type.basicOfValues.isFloating) {
+    if (value.isNumber && type.basicOfValues.isRealFloating) {
         const isRefused = value.isInteger && (value.isConstant
             ? !value.isOfCast && !isLossless(value, type.basicOfValues)
             : value.rounded.isInexactIn(type.basicOfValues));
@@ -713,7 +713,7 @@ private Value castWithChange(Reading)(
 
     if (value.basic == type)
         return withoutType(value);
-    if (value.basic.isFloating || type.isFloating)
+    if (value.basic.isRealFloating || type.isRealFloating)
         return floatingCast(reading, value, type);
     if (value.isConstant) {
         // `auto`: it gets what D knows of `value`.
@@ -760,7 +760,7 @@ private Value withoutType(in ref Value value) @safe @nogc nothrow pure {
 
     // `auto`: it gets the enum.
     auto result = value.reinterpreted(value.type.plain);
-    if (!value.basic.isFloating)
+    if (!value.basic.isRealFloating)
         result.conversions.enum_ =
             enumTargetAfterCast(value, Type(value.basic));
     return result;
@@ -910,7 +910,7 @@ private Value castOf(Reading)(
     const basic = type.basicOfValues;
     if (!value.isNumber || !basic.isNumberOrVoid)
         reading.notImplemented(node, castOfOther);
-    if (value.isFloating || basic.isFloating)
+    if (value.isRealFloating || basic.isRealFloating)
         reading.unrounded = node;
     // `auto`: it gets the qualifiers.
     auto result = castTo(reading, value, basic);

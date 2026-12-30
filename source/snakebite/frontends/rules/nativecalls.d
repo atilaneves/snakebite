@@ -62,6 +62,8 @@ private struct NativeType(Lookup) {
     private static ValueKind kindOf(in BasicType type)
         @safe @nogc nothrow pure
     {
+        import snakebite.failure.report: internalFailure;
+
         final switch (type) with (BasicType) {
             case void_:
                 return ValueKind.void_;
@@ -77,6 +79,8 @@ private struct NativeType(Lookup) {
                 return ValueKind.floating;
             case real_:
                 return ValueKind.extended;
+            case ifloat_, idouble_, ireal_, cfloat_, cdouble_, creal_:
+                internalFailure("no function has a value of this type");
         }
     }
 
@@ -218,7 +222,7 @@ package Value promoted(Reading)(
             return castTo(reading, value, double_);
         case double_, real_:
             return value;
-        case noreturn_:
+        case ifloat_, idouble_, ireal_, cfloat_, cdouble_, creal_, noreturn_:
             reading.notImplemented(
                 argument.node,
                 "this argument of a variadic function",

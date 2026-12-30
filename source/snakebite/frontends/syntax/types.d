@@ -49,6 +49,12 @@ package imported!"std.typecons".Nullable!BasicType basicTypeOf(
         case float_: return BasicType.float_.nullable;
         case double_: return BasicType.double_.nullable;
         case real_: return BasicType.real_.nullable;
+        case ifloat_: return BasicType.ifloat_.nullable;
+        case idouble_: return BasicType.idouble_.nullable;
+        case ireal_: return BasicType.ireal_.nullable;
+        case cfloat_: return BasicType.cfloat_.nullable;
+        case cdouble_: return BasicType.cdouble_.nullable;
+        case creal_: return BasicType.creal_.nullable;
         default: return Nullable!BasicType.init;
     }
 }

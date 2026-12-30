@@ -567,7 +567,7 @@ package Value compoundAssignment(Reading)(
     // The value of the assignment is at the place that the code of the target
     // finds again.
     const result = isReadFirst ? written : target;
-    if (target.isFloating || value.isFloating) {
+    if (target.isRealFloating || value.isRealFloating) {
         floatingAssignment(
             reading,
             operator,
@@ -845,7 +845,7 @@ package Value step(Reading)(
         timed.runAgain(reading, kept);
         return result;
     }
-    if (target.isFloating) {
+    if (target.isRealFloating) {
         const one =
             floatingConstant(*reading.elaboration, /*value*/ 1, target.type);
         const operator = reading.node(node).operator;

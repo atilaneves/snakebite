@@ -999,7 +999,7 @@ package Value unaryValue(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = lastNumber(reading, reading.firstChild(node));
     if (reading.isInvalid)
         return Value.init;
-    if (operand.isFloating)
+    if (operand.isRealFloating)
         return floatingUnary(reading, operator, operand);
     const type = operand.basic.promoted;
     // D puts the operand in the place of `+a`, after it converts it.

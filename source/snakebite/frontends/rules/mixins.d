@@ -807,7 +807,8 @@ private string textOfBasic(
             return text(cast(char) bits);
         case wchar_, dchar_:
             return text(cast(dchar) bits);
-        case float_, double_, real_, void_, noreturn_:
+        case float_, double_, real_, ifloat_, idouble_, ireal_, cfloat_,
+                cdouble_, creal_, void_, noreturn_:
             scope_.notImplemented(node, "an argument of a mixin of this type");
     }
 }

@@ -74,7 +74,7 @@ package Value lengthCompound(Reading)(ref Reading reading, in NodeIndex node) {
     const operand = lastNumber(reading, parts.value);
     if (reading.isInvalid)
         return Value.init;
-    if (operator.isShift || operand.isFloating)
+    if (operator.isShift || operand.isRealFloating)
         reading.notImplemented(node, "this operator on the length of an array");
     return resized(
         reading,
