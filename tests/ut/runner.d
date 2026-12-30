@@ -96,7 +96,8 @@ static import ut.backends.run.main,
     ut.process,
     ut.frontend.functions,
     ut.frontend.checks,
-    ut.frontend.hostcompiler;
+    ut.frontend.hostcompiler,
+    ut.frontends.fused;
 
 import unit_threaded.runner.runner: disableDefaultRunner, runTests;
 import unit_threaded.runner.factory: isWantedTest;
@@ -230,6 +231,7 @@ int run(string[] args) {
         "ut.frontend.functions",
         "ut.frontend.checks",
         "ut.frontend.hostcompiler",
+        "ut.frontends.fused",
     ))
         tests ~= allTestData!moduleName;
     return runSelectedTests(options, tests);

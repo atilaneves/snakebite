@@ -189,11 +189,15 @@ public int run(string[] args) {
 // The status of `work`, or 1 when it throws, after the message of what it
 // threw.
 private int failureReported(scope int delegate() work) {
+    import snakebite.frontends.syntax.source: NotImplementedException;
     import std.stdio: stderr, write;
 
     try
         return work();
-    catch (Exception exception) {
+    catch (NotImplementedException exception) {
+        stderr.write(exception.msg, "\n");
+        return 1;
+    } catch (Exception exception) {
         stderr.write("snakebite: ", exception.msg, "\n");
         return 1;
     }

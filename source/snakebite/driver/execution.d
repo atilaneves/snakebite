@@ -404,67 +404,59 @@ public struct CheckedProgram {
     ) {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
-        import snakebite.frontends.syntax.source: CheckBeforeEnd;
+        import snakebite.frontends.syntax.source: FusedStopException;
         import snakebite.project.dependencies: linksCode;
         import snakebite.project.loading: Project;
         import core.memory: GC;
         import std.datetime.stopwatch: AutoStart;
 
-        // dmd prints the errors of a program that also has something that the
-        // fused frontend does not have.
-        scope checkBeforeEnd = CheckBeforeEnd(&errorsOfDmd);
-        // `auto`: it gets the two delegates.
-        auto input = fusedInput(_directory, _sources, _hostImportPaths);
-        input.onImportedFile = &_check.ensureModule;
-        input.onMessage = &_check.ensureProgram;
-        // The constructors of the dependencies can run when their image
-        // loads, and a program that is not valid runs nothing: so the image
-        // comes after the compile. A project with no code to link needs none.
-        const hasImage = _sources.linksCode;
-        enum DependencyImage* noImage = null;
-        // `auto`: the compile and the run change the program.
-        auto made = newProgram(noImage, jit);
-        scope(failure) made.runner.end;
-        if (hasImage)
-            made.program.expectImage;
-        const validity = () {
-            // The compile keeps almost all that it allocates until its end, so
-            // a collection would cost time and give almost no memory back. The
-            // program runs with the GC on.
-            GC.disable;
-            scope(exit) GC.enable;
-            return compile(input, *made.program, *made.runner);
-        }();
-        // The report has the time of the image apart.
-        _stopWatch.stop;
-        const imageWatch = StopWatch(AutoStart.yes);
-        FusedPreparation result;
-        if (validity == Validity.valid) {
+        try {
+            // `auto`: it gets the two delegates.
+            auto input = fusedInput(_directory, _sources, _hostImportPaths);
+            input.onImportedFile = &_check.ensureModule;
+            input.onMessage = &_check.ensureProgram;
+            // The constructors of the dependencies can run when their image
+            // loads, and a program that is not valid runs nothing: so the image
+            // comes after the compile. A project with no code to link needs
+            // none.
+            const hasImage = _sources.linksCode;
+            enum DependencyImage* noImage = null;
+            // `auto`: the compile and the run change the program.
+            auto made = newProgram(noImage, jit);
+            scope(failure) made.runner.end;
             if (hasImage)
-                addImage(made, optimise);
-            result.program = made;
-        } else
-            made.runner.end;
-        result.report = PreparationReport(
-            Project(_directory, _sources),
-            discovery,
-            _stopWatch.peek,
-            imageWatch.peek,
-        );
-        return result;
-    }
-
-    // The errors that dmd finds in the program, as the user sees them, or null.
-    // `@trusted`: the code of dmd is `@system`. It gets nothing from the caller
-    // that it could keep, and it changes nothing that the caller has.
-    private string errorsOfDmd() @trusted {
-        import std.conv: text;
-
-        try
+                made.program.expectImage;
+            const validity = () {
+                // The compile keeps almost all that it allocates until its end,
+                // so a collection would cost time and give almost no memory
+                // back. The program runs with the GC on.
+                GC.disable;
+                scope(exit) GC.enable;
+                return compile(input, *made.program, *made.runner);
+            }();
+            // The report has the time of the image apart.
+            _stopWatch.stop;
+            const imageWatch = StopWatch(AutoStart.yes);
+            FusedPreparation result;
+            if (validity == Validity.valid) {
+                if (hasImage)
+                    addImage(made, optimise);
+                result.program = made;
+            } else
+                made.runner.end;
+            result.report = PreparationReport(
+                Project(_directory, _sources),
+                discovery,
+                _stopWatch.peek,
+                imageWatch.peek,
+            );
+            return result;
+        } catch (FusedStopException exception) {
+            // dmd prints the errors of a program that also has something that
+            // the fused frontend does not have.
             _check.ensureProgram;
-        catch (Exception exception)
-            return text("snakebite: ", exception.msg);
-        return null;
+            throw exception;
+        }
     }
 
     // Gives the compiled program `made` its dependency image.
@@ -488,6 +480,76 @@ public struct CheckedProgram {
 }
 
 
+// One in-memory D source module for `compileFused`.
+public struct FusedSource {
+    public string fileName;
+    public string text;
+}
+
+
+// Compiles `sources` in memory with the fused frontend into a new program
+// wired to a runner with `jit`. Returns null when the program is not valid D.
+// Throws `NotImplementedException` or `RefusedException` when the fused
+// frontend stops at compile time. Touches no global state or working
+// directory, so callers can run it in parallel.
+public imported!"std.typecons".Nullable!LoadedProgram compileFused(
+    in FusedSource[] sources,
+    in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
+    in string[] hostImportPaths,
+    in string[] importPaths = null,
+    in string[] versions = null,
+) {
+    import snakebite.frontends.fused.compile: compile;
+    import snakebite.frontends.fused.modules: RootFile;
+    import snakebite.frontends.syntax.parser: Validity;
+    import snakebite.image.dependency: DependencyImage;
+    import std.typecons: Nullable;
+
+    // `auto`: root files and version identifiers are added to it.
+    auto input = baseFusedInput(hostImportPaths, importPaths);
+    input.versionIdentifiers ~= versions;
+    foreach (source; sources)
+        input.roots ~= RootFile(source.fileName, source.fileName, source.text);
+
+    enum DependencyImage* noImage = null;
+    // `auto`: the compile fills the program and the runner.
+    auto made = newProgram(noImage, jit);
+    scope(failure) made.runner.end;
+    if (compile(input, *made.program, *made.runner) == Validity.invalid) {
+        made.runner.end;
+        return Nullable!LoadedProgram.init;
+    }
+    return Nullable!LoadedProgram(made);
+}
+
+
+// The host-defined part of a fused compile input: import paths and predefined
+// version identifiers, with `unittest` enabled as in the dmd frontend.
+private imported!"snakebite.frontends.fused.compile".Input baseFusedInput(
+    in string[] hostImportPaths,
+    in string[] importPaths,
+) {
+    import snakebite.frontend.hostcompiler: hostCompiler;
+    import snakebite.frontend.inlineasm: inlineAsmVersion;
+    import snakebite.frontends.fused.compile: Input;
+    import std.algorithm.iteration: filter;
+    import std.array: array;
+
+    const host = hostCompiler;
+    Input input;
+    // The order is the one that the dmd frontend has.
+    input.importPaths = hostImportPaths ~ importPaths;
+    // The unit tests of the program are on, as with the dmd frontend.
+    input.versionIdentifiers = host.versionIdentifiers
+        .filter!(identifier => identifier != inlineAsmVersion)
+        .array ~ "unittest";
+    input.libraryVersionIdentifiers = host.versionIdentifiers
+        .filter!(identifier => identifier == inlineAsmVersion)
+        .array;
+    return input;
+}
+
+
 // What the fused frontend compiles for `sources`. Stops at an option of the
 // compiler that changes what a program means and that this frontend does not
 // have.
@@ -498,14 +560,9 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
 ) {
     import snakebite.frontend.checks: Checks;
     import snakebite.frontend.compiler: checksOf, rootFileName;
-    import snakebite.frontend.hostcompiler: hostCompiler;
-    import snakebite.frontend.inlineasm: inlineAsmVersion;
-    import snakebite.frontends.fused.compile: Input;
     import snakebite.frontends.fused.modules: RootFile;
     import snakebite.frontends.syntax.source: notImplemented;
-    import std.algorithm.iteration: filter;
     import std.algorithm.searching: canFind, startsWith;
-    import std.array: array;
     import std.conv: text;
 
     // Each has no effect on what a program means, or it is on already. dmd has
@@ -528,8 +585,8 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
     enum versionOption = "-version=";
     enum debugOption = "-debug=";
 
-    const host = hostCompiler;
-    Input input;
+    // `auto`: root files and options are added to it.
+    auto input = baseFusedInput(hostImportPaths, sources.importPaths);
     foreach (path; sources.files) {
         const own = path in sources.sourceOverrides;
         input.roots ~= RootFile(
@@ -538,15 +595,6 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
             own is null ? null : *own,
         );
     }
-    // The order is the one that the dmd frontend has.
-    input.importPaths = hostImportPaths ~ sources.importPaths;
-    // The unit tests of the program are on, as with the dmd frontend.
-    input.versionIdentifiers = host.versionIdentifiers
-        .filter!(identifier => identifier != inlineAsmVersion)
-        .array ~ "unittest";
-    input.libraryVersionIdentifiers = host.versionIdentifiers
-        .filter!(identifier => identifier == inlineAsmVersion)
-        .array;
     if (sources.stringImportPaths.length)
         notImplemented("a path for the files of `import(...)`");
     if (checksOf(sources.flags) != Checks())

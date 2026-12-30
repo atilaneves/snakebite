@@ -391,7 +391,8 @@ package(snakebite.frontends) struct Modules {
     }
 
     package(snakebite.frontends) void onMessage() {
-        _onMessage();
+        if (_onMessage !is null)
+            _onMessage();
     }
 
     package(snakebite.frontends) bool hasImported(
@@ -419,7 +420,8 @@ package(snakebite.frontends) struct Modules {
         if (!known.isNone)
             return known;
         const fileName = fileNameOf(path);
-        _onImportedFile(fileName);
+        if (_onImportedFile !is null)
+            _onImportedFile(fileName);
         if (fileName is null)
             return ModuleIndex.init;
         const index =
