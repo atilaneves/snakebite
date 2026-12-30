@@ -15335,6 +15335,62 @@ def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
             }
         }
 
+        struct PtrSharedAssign {
+            int* p;
+            int value;
+            void opAssign(shared PtrSharedAssign rhs) {
+                value = rhs.value + 99;
+            }
+        }
+
+        struct PtrSharedOverload {
+            int* p;
+            int value;
+            void opAssign(shared PtrSharedOverload rhs) {
+                value = rhs.value + 99;
+            }
+            void opAssign(int rhs) {
+                value = rhs;
+            }
+        }
+
+        struct PtrImmOverload {
+            int* p;
+            int value;
+            void opAssign(immutable PtrImmOverload rhs) {
+                value = rhs.value + 99;
+            }
+            void opAssign(int rhs) {
+                value = rhs;
+            }
+        }
+
+        struct PtrRefSharedAssign {
+            int* p;
+            int value;
+            void opAssign(ref shared PtrRefSharedAssign rhs) {
+                value = rhs.value + 99;
+            }
+        }
+
+        struct DisabledShared {
+            int* p;
+            @disable void opAssign(shared DisabledShared rhs);
+        }
+
+        struct OuterDisabledShared {
+            DisabledShared inner;
+        }
+
+        struct PlainLiteral {
+            int x;
+        }
+
+        struct PostblitOnly {
+            int x;
+            this(this) { x += 10; }
+        }
+
         struct ImmMethodAssign {
             int value;
             void opAssign(ImmMethodAssign rhs) immutable {}
@@ -15419,10 +15475,12 @@ def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
             OuterAssign o1;
             OuterAssign o2 = OuterAssign(InnerAssign(7), 3);
             o1 = o2;
-            return a.value + r + o1.inner.value + o1.extra;
+            const o3 = (OuterAssign(InnerAssign(1), 2) = o2);
+            return a.value + r + o1.inner.value + o1.extra
+                + o3.inner.value + o3.extra;
         }
         enum ctfeValue = ctfeOpAssign();
-        static assert(ctfeValue == 2 + 112 + 107 + 3);
+        static assert(ctfeValue == 2 + 112 + 107 + 3 + 107 + 3);
 
         void main() {
             // Value, ref, void, template, and destructor-bearing returns.
@@ -15472,6 +15530,9 @@ def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
             assert(n1.value == 15);
             n2 = n1;
             assert(n2.value == 15);
+            n1.opAssign(3);
+            assert(n1.value == 8);
+            static assert(!__traits(compiles, n1.opAssign(n2)));
 
             {
                 LifetimeNonIdentity l1 = LifetimeNonIdentity(1);
@@ -15532,6 +15593,19 @@ def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
             o2.extra = 8;
             o1 = o2;
             assert(o1.inner.value == 104 && o1.extra == 8);
+            const litAssigned =
+                (OuterAssign(InnerAssign(1), 2) = OuterAssign(InnerAssign(5), 9));
+            assert(litAssigned.inner.value == 105 && litAssigned.extra == 9);
+            const litFromVar = (OuterAssign(InnerAssign(1), 2) = o2);
+            assert(litFromVar.inner.value == 104 && litFromVar.extra == 8);
+            static assert(!__traits(compiles, {
+                PlainLiteral(1) = PlainLiteral(2);
+            }));
+            static assert(!__traits(compiles, {
+                PostblitOnly(1) = PostblitOnly(2);
+            }));
+            PostblitOnly pb = PostblitOnly(2);
+            assert((PostblitOnly(1) = pb).x == 12);
             static assert(__traits(isPOD, InnerAssign));
             static assert(__traits(isPOD, OuterAssign));
 
@@ -15562,16 +15636,36 @@ def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
             ds2.value = 13;
             ds1 = ds2;
             assert(ds1.value == 18);
-            // Unique rvalue matches by-value immutable opAssign (making it an
-            // identity opAssign), while ref immutable does not.
+            // Unique rvalue matches by-value immutable and shared opAssign
+            // (making them identity opAssign), while ref does not.
             static assert(!__traits(compiles, {
                 PtrImmAssign a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                PtrImmOverload a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                PtrSharedAssign a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                PtrSharedOverload a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                OuterDisabledShared a, b;
                 a = b;
             }));
             PtrRefImmAssign pri1, pri2;
             pri2.value = 21;
             pri1 = pri2;
             assert(pri1.value == 21);
+            PtrRefSharedAssign prs1, prs2;
+            prs2.value = 23;
+            prs1 = prs2;
+            assert(prs1.value == 23);
             ImmMethodAssign im1, im2;
             im2.value = 22;
             im1 = im2;
@@ -15621,6 +15715,26 @@ def test_op_assign_semantics(tmp_path: Path, runner: str) -> None:
             static assert(!__traits(compiles, {
                 static class Bad { void opAssign(Bad rhs) {} }
             }));
+            static assert(!__traits(compiles, {
+                static class BadShared { void opAssign(shared BadShared rhs) {} }
+            }));
+            static assert(!__traits(compiles, {
+                static class BadSharedOverload {
+                    void opAssign(shared BadSharedOverload rhs) {}
+                    void opAssign(int rhs) {}
+                }
+            }));
+            static assert(!__traits(compiles, {
+                static class BadImmOverload {
+                    void opAssign(immutable BadImmOverload rhs) {}
+                    void opAssign(int rhs) {}
+                }
+            }));
+            static assert(__traits(compiles, {
+                static class OkRefShared {
+                    void opAssign(ref shared OkRefShared rhs) {}
+                }
+            }));
         }
         """,
     )
@@ -15665,6 +15779,249 @@ def test_std_stdio_file_declaration_and_layout(
         result = run_sb("--frontend=dmd", "app", cwd=tmp_path)
 
     assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize("runner", ["native", "dmd", "fused", "fused-no-jit"])
+def test_op_assign_cross_module_visibility(
+    tmp_path: Path, runner: str,
+) -> None:
+    write(
+        tmp_path / "app" / "moda.d",
+        """
+        module moda;
+
+        struct PrivInner {
+            int x;
+            private void opAssign(PrivInner rhs) { x = rhs.x + 1; }
+        }
+
+        struct ProtInner {
+            int x;
+            protected void opAssign(ProtInner rhs) { x = rhs.x + 1; }
+        }
+
+        struct SameModOuter {
+            PrivInner inner;
+        }
+
+        struct PrivOverload {
+            int x;
+            private void opAssign(PrivOverload rhs) { x = rhs.x + 1; }
+            public void opAssign(int rhs) { x = rhs; }
+        }
+
+        struct PubIdentityPrivOther {
+            int x;
+            public void opAssign(PubIdentityPrivOther rhs) { x = rhs.x + 1; }
+            private void opAssign(int rhs) { x = rhs; }
+        }
+        """,
+    )
+    write(
+        tmp_path / "app" / "pkg" / "a.d",
+        """
+        module pkg.a;
+
+        struct PkgInner {
+            int x;
+            package void opAssign(PkgInner rhs) { x = rhs.x + 1; }
+        }
+
+        struct NamedPkgInner {
+            int x;
+            package(pkg) void opAssign(NamedPkgInner rhs) { x = rhs.x + 1; }
+        }
+        """,
+    )
+    write(
+        tmp_path / "app" / "pkg" / "b.d",
+        """
+        module pkg.b;
+        import pkg.a;
+
+        struct SamePkgOuter {
+            PkgInner inner;
+            NamedPkgInner named;
+        }
+        """,
+    )
+    write(
+        tmp_path / "app" / "app.d",
+        """
+        module app;
+        import moda;
+        import pkg.a;
+        import pkg.b;
+
+        struct CrossPrivOuter { PrivInner inner; }
+        struct CrossProtOuter { ProtInner inner; }
+        struct CrossPrivNested { CrossPrivOuter mid; }
+        struct CrossPrivOverloadOuter { PrivOverload inner; }
+        struct CrossPubIdPrivOtherOuter { PubIdentityPrivOther inner; }
+        struct CrossPkgOuter { PkgInner inner; }
+        struct CrossNamedPkgOuter { NamedPkgInner inner; }
+        struct CrossPrivDtorOuter { PrivInner inner; ~this() {} }
+        struct CrossModViaSameModOuter { SameModOuter mid; }
+
+        void main() {
+            static assert(!__traits(compiles, {
+                CrossPrivOuter a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                CrossProtOuter a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                CrossPrivNested a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                CrossPrivOverloadOuter a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                CrossPkgOuter a, b;
+                a = b;
+            }));
+            static assert(!__traits(compiles, {
+                CrossNamedPkgOuter a, b;
+                a = b;
+            }));
+
+            CrossPrivDtorOuter dt1, dt2;
+            dt2.inner.x = 4;
+            dt1 = dt2;
+            assert(dt1.inner.x == 4);
+
+            SameModOuter sm1 = SameModOuter(PrivInner(1));
+            SameModOuter sm2 = SameModOuter(PrivInner(2));
+            sm1 = sm2;
+            assert(sm1.inner.x == 3);
+
+            CrossModViaSameModOuter cm1, cm2;
+            cm2.mid.inner.x = 6;
+            cm1 = cm2;
+            assert(cm1.mid.inner.x == 7);
+
+            CrossPubIdPrivOtherOuter po1, po2;
+            po2.inner.x = 10;
+            po1 = po2;
+            assert(po1.inner.x == 11);
+
+            SamePkgOuter sp1, sp2;
+            sp2.inner.x = 5;
+            sp2.named.x = 8;
+            sp1 = sp2;
+            assert(sp1.inner.x == 6 && sp1.named.x == 9);
+        }
+        """,
+    )
+
+    if runner == "fused":
+        result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+    elif runner == "fused-no-jit":
+        result = run_sb("--frontend=fused", "--no-jit", "app", cwd=tmp_path)
+    elif runner == "dmd":
+        result = run_sb("--frontend=dmd", "app", cwd=tmp_path)
+    else:
+        dmd = shutil.which("dmd")
+        assert dmd is not None
+        sources = sorted(str(p) for p in (tmp_path / "app").rglob("*.d"))
+        executable = tmp_path / "native"
+        compiled = subprocess.run(
+            [
+                dmd,
+                "-unittest",
+                f"-I{tmp_path / 'app'}",
+                f"-of={executable}",
+                f"-od={tmp_path}",
+                *sources,
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=120,
+        )
+        assert compiled.returncode == 0, output(compiled)
+        result = subprocess.run(
+            [str(executable)],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=120,
+            cwd=tmp_path,
+        )
+
+    assert result.returncode == 0, output(result)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        """
+        struct S {
+            int x;
+            ~this() {}
+            void opAssign(int v) { x = v; }
+        }
+        void main() {
+            S a, b;
+            static assert(__traits(compiles, a.opAssign(b)));
+        }
+        """,
+        """
+        struct S {
+            int x;
+            this(this) {}
+            void opAssign(int v) { x = v; }
+        }
+        void main() {
+            S a, b;
+            a.opAssign(b);
+        }
+        """,
+        """
+        struct Inner {
+            int x;
+            void opAssign(Inner rhs) { x = rhs.x + 1; }
+        }
+        struct Outer {
+            Inner inner;
+            void opAssign(int v) { inner.x = v; }
+        }
+        void main() {
+            Outer a, b;
+            static assert(__traits(compiles, a.opAssign(b)));
+        }
+        """,
+        """
+        struct Inner {
+            int x;
+            void opAssign(Inner rhs) { x = rhs.x + 1; }
+        }
+        struct Outer {
+            Inner inner;
+        }
+        void main() {
+            Outer a, b;
+            a.opAssign(b);
+        }
+        """,
+    ],
+)
+def test_op_assign_explicit_generated_stops(
+    tmp_path: Path, snippet: str,
+) -> None:
+    write(tmp_path / "app" / "app.d", f"module app;\n{snippet}\n")
+
+    result = run_sb("--frontend=fused", "app", cwd=tmp_path)
+
+    assert result.returncode != 0, output(result)
+    assert (
+        "fused frontend: not implemented: a member that D makes for a struct"
+        in output(result)
+    ), output(result)
 
 
 # The tests can run in parallel (see build/pytest-workers.sh) because the

@@ -768,16 +768,14 @@ package bool isValidClass(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import snakebite.frontends.rules.aggregates: identityOpAssign;
+    import snakebite.frontends.rules.aggregates:
+        identityOpAssign, isDisabledFunction;
 
     if (readMethods(elaboration, type) != Aggregate.State.known)
         return false;
     const identity = identityOpAssign(elaboration, type);
-    if (!identity.isNone) {
-        const instance = elaboration.functionAt(identity).instance;
-        if (!elaboration.templateOf(instance).attributes.isDisabled)
-            return false;
-    }
+    if (!identity.isNone && !isDisabledFunction(elaboration, identity))
+        return false;
     return canBeMade(elaboration, type);
 }
 

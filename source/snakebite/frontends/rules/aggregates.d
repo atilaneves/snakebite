@@ -14,7 +14,7 @@ import snakebite.frontends.rules.typetable:
     hasMembers, isAggregate, isClassOrInterface, Type, TypeTable;
 import snakebite.frontends.syntax.identifiers: Identifiers;
 import snakebite.frontends.syntax.numbers:
-    IdentifierNumber, MemberSlot, NodeIndex, TemplateIndex;
+    IdentifierNumber, MemberSlot, ModuleIndex, NodeIndex, TemplateIndex;
 import snakebite.frontends.syntax.representation:
     aggregateAs, AggregateParts, BasicType, FieldParts, Node, StaticIfParts;
 import snakebite.frontends.syntax.restored: setUntilEnd;
@@ -773,8 +773,6 @@ package FunctionIndex identityOpAssign(Lookup)(
 ) {
     import snakebite.frontends.rules.elaboration: CallArgument;
     import snakebite.frontends.rules.mixins: hasWaitingMixin;
-    import snakebite.frontends.rules.overloads: HasReceiver;
-    import snakebite.frontends.rules.requests: calledMeaning;
     import snakebite.frontends.rules.value: Value;
 
     const plain = type.unqualified;
@@ -822,25 +820,20 @@ package FunctionIndex identityOpAssign(Lookup)(
         return finish(FunctionIndex.init);
 
     FunctionIndex resolveWith(in Value argument) {
-        Meaning resolveMember() {
-            const firstCalled = elaboration.callArguments.length;
-            const truncated = elaboration.startCallArguments;
-            scope held = elaboration.startHolding;
-            const receiver = Value.ofStorage(/*place*/ 0, plain);
-            elaboration.addCallArgument(CallArgument(receiver, node));
-            elaboration.addCallArgument(CallArgument(argument, node));
-            return calledMeaning(
-                elaboration,
-                own,
-                node,
-                member,
-                held.first,
-                firstCalled,
-                HasReceiver.yes,
-            );
-        }
-
-        const resolved = member.isFunction ? member : resolveMember;
+        const receiver = Value.ofStorage(/*place*/ 0, plain);
+        const CallArgument callArgument = {
+            value: argument,
+            node: node,
+            isUnique: !argument.hasAddress,
+        };
+        const resolved = resolveMemberCall(
+            elaboration,
+            own,
+            node,
+            member,
+            CallArgument(receiver, node),
+            callArgument,
+        );
         if (!resolved.isFunction)
             return FunctionIndex.init;
         return matchesIdentity(elaboration, resolved.function_, plain, argument)
@@ -850,8 +843,41 @@ package FunctionIndex identityOpAssign(Lookup)(
 
     // Try rvalue first, then lvalue, matching `hasIdentityOpAssign` in dmd.
     const found = resolveWith(Value.ofNew(/*place*/ 0, plain));
-    return finish(
-        found.isNone ? resolveWith(Value.ofStorage(/*place*/ 0, plain)) : found,
+    const result = found.isNone
+        ? resolveWith(Value.ofStorage(/*place*/ 0, plain))
+        : found;
+    return finish(result);
+}
+
+
+// Resolves `member` with `receiver` and one `argument`, returning the chosen
+// function meaning or invalid.
+package Meaning resolveMemberCall(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in NodeIndex node,
+    in Meaning member,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument receiver,
+    in imported!"snakebite.frontends.rules.elaboration".CallArgument argument,
+) {
+    import snakebite.frontends.rules.overloads: HasReceiver;
+    import snakebite.frontends.rules.requests: calledMeaning;
+
+    if (member.isFunction)
+        return member;
+    const firstCalled = elaboration.callArguments.length;
+    scope truncated = elaboration.startCallArguments;
+    scope held = elaboration.startHolding;
+    elaboration.addCallArgument(receiver);
+    elaboration.addCallArgument(argument);
+    return calledMeaning(
+        elaboration,
+        scope_,
+        node,
+        member,
+        held.first,
+        firstCalled,
+        HasReceiver.yes,
     );
 }
 
@@ -866,12 +892,11 @@ private bool matchesIdentity(Lookup)(
 ) {
     import snakebite.frontends.rules.calls: matchOf;
     import snakebite.frontends.rules.typeconversions: Match;
-    import snakebite.frontends.syntax.representation: Qualifiers;
+    import std.range: dropOne, empty, front;
 
     const function_ = elaboration.functionAt(candidate);
-    const parameters = elaboration.parametersOf(function_);
     if (function_.hasThis) {
-        const thisParam = parameters[0];
+        const thisParam = elaboration.thisParameterOf(function_);
         const thisMatch = matchOf(
             elaboration,
             plain,
@@ -881,25 +906,25 @@ private bool matchesIdentity(Lookup)(
         if (thisMatch.isNull || thisMatch.get == Match.none)
             return false;
     }
-    const firstParameter = function_.hasThis ? 1 : 0;
-    if (parameters.length <= firstParameter)
+    const explicitParameters =
+        elaboration.parametersOf(function_)[function_.hasThis .. $];
+    if (explicitParameters.empty)
         return false;
-    const param = parameters[firstParameter];
+    const param = explicitParameters.front;
     if (param.type.unqualified != plain)
         return false;
     if (param.isRef && !argument.hasAddress)
         return false;
     // In `hasIdentityOpAssign`, dmd tests a unique rvalue (`NullExp`), which
-    // implicitly converts to non-shared `immutable` by value.
-    const isUniqueByValue = !param.isRef && !argument.hasAddress
-        && !(param.type.qualifiers & Qualifiers.shared_);
+    // implicitly converts to any qualifier of `plain` by value.
+    const isUniqueByValue = !param.isRef && !argument.hasAddress;
     if (!isUniqueByValue) {
         const paramMatch = matchOf(elaboration, plain, param.type, param.isRef);
         if (paramMatch.isNull || paramMatch.get == Match.none)
             return false;
     }
     const functionScope = elaboration.scopeOf(function_.instance);
-    foreach (extra; parameters[firstParameter + 1 .. $])
+    foreach (extra; explicitParameters.dropOne)
         if (functionScope.isAbsent(extra.default_))
             return false;
     return true;
@@ -915,30 +940,62 @@ package bool hasIdentityOpAssign(Lookup)(
 }
 
 
+// Whether the declaration of `index` has `@disable`.
+package bool isDisabledFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in FunctionIndex index,
+) {
+    const instance = elaboration.functionAt(index).instance;
+    return elaboration.templateOf(instance).attributes.isDisabled;
+}
+
+
+// Whether `user` can access the function `index` according to its visibility.
+package bool isVisibleFunction(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in ModuleIndex user,
+    in FunctionIndex index,
+) {
+    import snakebite.frontends.syntax.representation: Visibility;
+
+    const instance = elaboration.functionAt(index).instance;
+    const from = elaboration.instance(instance).module_;
+    if (user == from)
+        return true;
+    const visibility = elaboration.templateOf(instance).attributes.visibility;
+    final switch (visibility.kind) with (Visibility.Kind) {
+        case public_:
+            return true;
+        case private_, protected_:
+            return false;
+        case package_:
+            return elaboration.isInPackageOf(user, from);
+        case namedPackage:
+            return elaboration.isInPackageOf(
+                user,
+                from,
+                visibility.numNameParts,
+            );
+    }
+}
+
+
 // Whether `type` has a `@disable` identity `opAssign`, directly or through a
 // field (`buildOpAssign` in `clone.d` of dmd).
 package bool hasDisabledOpAssign(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import std.algorithm.searching: any;
-
     const plain = type.unqualified;
     const kind = elaboration.kindOf(plain);
     if (!kind.isAggregate)
         return false;
     const own = identityOpAssign(elaboration, plain);
-    if (!own.isNone) {
-        const instance = elaboration.functionAt(own).instance;
-        return elaboration.templateOf(instance).attributes.isDisabled;
-    }
+    if (!own.isNone)
+        return isDisabledFunction(elaboration, own);
     if (kind == TypeTable.Kind.union_)
         return false;
-    return demandFields(elaboration, plain).declared.any!((in FieldIndex i) {
-        const inner = elementOf(elaboration, elaboration.field(i).type);
-        return elaboration.kindOf(inner) == TypeTable.Kind.struct_
-            && hasDisabledOpAssign(elaboration, inner);
-    });
+    return anyStructField!hasDisabledOpAssign(elaboration, plain);
 }
 
 
@@ -948,36 +1005,66 @@ package bool hasFieldOpAssign(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
 ) {
-    import std.algorithm.searching: any;
-
     const plain = type.unqualified;
     if (elaboration.kindOf(plain) != TypeTable.Kind.struct_
             || hasIdentityOpAssign(elaboration, plain))
         return false;
+    return anyStructField!hasAnyOpAssign(elaboration, plain);
+}
+
+
+private bool anyStructField(alias predicate, Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type plain,
+) {
+    import std.algorithm.searching: any;
+
     return demandFields(elaboration, plain).declared.any!((in FieldIndex i) {
         const inner = elementOf(elaboration, elaboration.field(i).type);
         return elaboration.kindOf(inner) == TypeTable.Kind.struct_
-            && (hasIdentityOpAssign(elaboration, inner)
-                || hasFieldOpAssign(elaboration, inner));
+            && predicate(elaboration, inner);
     });
 }
 
 
-// Stops when `name` is one that D can give a member of the aggregate `type`
-// that the source does not declare, such as `opAssign`. The expression at
-// `node` uses it.
+private bool hasAnyOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type type,
+) {
+    return hasIdentityOpAssign(elaboration, type)
+        || hasFieldOpAssign(elaboration, type);
+}
+
+
+// Stops when `name` is one that D can give a member of the aggregate `type`,
+// either when the source declares none (`!isDeclared`) or when D adds a
+// generated identity `opAssign` overload alongside a user non-identity one.
+// The expression at `node` uses it.
 package void checkGenerated(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
     in IdentifierNumber name,
     in Scope scope_,
     in NodeIndex node,
+    in bool isDeclared = false,
 ) {
+    const plain = type.unqualified;
+    if (isDeclared) {
+        const hasGeneratedOpAssign =
+            name == Identifiers.WellKnown.opAssign_
+            && elaboration.kindOf(plain) == TypeTable.Kind.struct_
+            && !hasIdentityOpAssign(elaboration, plain)
+            && (!isPlain(elaboration, plain)
+                || hasFieldOpAssign(elaboration, plain));
+        if (hasGeneratedOpAssign)
+            scope_.notImplemented(node, "a member that D makes for a struct");
+        return;
+    }
     const canBeGenerated =
         Identifiers.isOperator(name) || elaboration.isReserved(name);
     if (canBeGenerated
-            && (!isPlain(elaboration, type)
-                || hasFieldOpAssign(elaboration, type)))
+            && (!isPlain(elaboration, plain)
+                || hasFieldOpAssign(elaboration, plain)))
         scope_.notImplemented(node, "a member that D makes for a struct");
 }
 

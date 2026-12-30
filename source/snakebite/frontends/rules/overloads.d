@@ -43,6 +43,7 @@ package struct Called {
         none = 0,
         addressable = 1 << 0,
         runtimeSlice = 1 << 1,
+        unique = 1 << 2,
     }
 
     package bool hasAddress() const @safe @nogc nothrow pure {
@@ -53,6 +54,10 @@ package struct Called {
         return (_flags & Flags.runtimeSlice) != 0;
     }
 
+    package bool isUnique() const @safe @nogc nothrow pure {
+        return (_flags & Flags.unique) != 0;
+    }
+
     private static Flags flagsOf(in Meaning meaning) @safe @nogc nothrow pure {
         const address = meaning.isRuntime && meaning.hasAddress
             ? Flags.addressable
@@ -60,7 +65,10 @@ package struct Called {
         const slice = meaning.kind == Meaning.Kind.runtimeSlice
             ? Flags.runtimeSlice
             : Flags.none;
-        return cast(Flags) (address | slice);
+        const unique = meaning.kind == Meaning.Kind.uniqueRuntime
+            ? Flags.unique
+            : Flags.none;
+        return cast(Flags) (address | slice | unique);
     }
 }
 
@@ -1144,7 +1152,9 @@ private Nullable!Matches matchedCall(Lookup)(
                 } else if (!parameters.areInFrom(firstDeduced, parts.type)) {
                     const isTemplate =
                         template_.form == Template.Form.functionTemplate;
-                    const pattern = isTemplate
+                    const isUniqueMatch = !isRef && argument.isUnique
+                        && from.unqualified == type.get.unqualified;
+                    const pattern = isTemplate && !isUniqueMatch
                         ? matchOfPattern(elaboration, from, type.get)
                         : known;
                     if (pattern == Match.none)

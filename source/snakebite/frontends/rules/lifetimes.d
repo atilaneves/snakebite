@@ -15,7 +15,8 @@ import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, ModuleIndex, NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import std.typecons: Flag, Nullable;
@@ -360,12 +361,14 @@ private void replaceFields(Reading)(
     in NodeIndex node,
 ) {
     import snakebite.frontends.rules.aggregates:
-        hasFieldOpAssign, hasIdentityOpAssign, memberOf;
+        hasFieldOpAssign, hasIdentityOpAssign;
     import snakebite.frontends.rules.calls: callMemberWithArgument;
     import snakebite.frontends.rules.meanings: Meaning;
 
     // `auto`: the rules change it.
     auto elaboration = reading.elaboration;
+    const ownerModule =
+        elaboration.declaredType(target.type.unqualified).module_;
     // Copy the source first so self-assignment matches a by-value parameter.
     const rhsPlace = reading.temporary(target.type);
     reading.store(reading.settled(value), rhsPlace);
@@ -377,24 +380,25 @@ private void replaceFields(Reading)(
         const source = rhsStored.ofField(field);
         const kind = elaboration.kindOf(field.type);
         if (kind.isAggregate && hasIdentityOpAssign(*elaboration, field.type)) {
-            const own = elaboration.scopeOfMembers(field.type);
-            const member = memberOf(
+            const destValue = Value.ofStorage(dest.place, field.type);
+            const sourceValue = Value.ofStorage(source.place, field.type);
+            const assigned = resolveFieldOpAssign(
                 *elaboration,
                 field.type,
-                Identifiers.WellKnown.opAssign_,
-                own,
-                node,
+                ownerModule,
+                destValue,
+                sourceValue,
             );
-            if (member == Meaning.unset) {
+            if (assigned.isNone) {
                 reading.invalid;
                 return;
             }
             const result = callMemberWithArgument(
                 reading,
                 node,
-                member,
-                Value.ofStorage(dest.place, field.type),
-                Value.ofStorage(source.place, field.type),
+                Meaning(assigned),
+                destValue,
+                sourceValue,
             );
             reading.drop(kept(reading, result, node));
             if (reading.isInvalid)
@@ -417,6 +421,49 @@ private void replaceFields(Reading)(
             );
         }
     }
+}
+
+
+// The `opAssign` function that the generated `opAssign` of a struct in
+// `ownerModule` calls for a field of `fieldType`, or none when none matches or
+// the chosen function is not visible from `ownerModule`.
+private imported!"snakebite.frontends.rules.meanings".FunctionIndex
+resolveFieldOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type fieldType,
+    in ModuleIndex ownerModule,
+    in Value receiver,
+    in Value argument,
+) {
+    import snakebite.frontends.rules.aggregates:
+        isVisibleFunction, memberOf, resolveMemberCall;
+    import snakebite.frontends.rules.elaboration: CallArgument;
+    import snakebite.frontends.rules.meanings: FunctionIndex;
+
+    const own = elaboration.scopeOfMembers(fieldType);
+    const fieldNode = elaboration.declaredType(fieldType.unqualified).node;
+    const member = memberOf(
+        elaboration,
+        fieldType,
+        Identifiers.WellKnown.opAssign_,
+        own,
+        fieldNode,
+    );
+    if (!member.isSymbol && !member.isFunction)
+        return FunctionIndex.init;
+    const resolved = resolveMemberCall(
+        elaboration,
+        own,
+        fieldNode,
+        member,
+        CallArgument(receiver, fieldNode),
+        CallArgument(argument, fieldNode),
+    );
+    if (!resolved.isFunction)
+        return FunctionIndex.init;
+    return isVisibleFunction(elaboration, ownerModule, resolved.function_)
+        ? resolved.function_
+        : FunctionIndex.init;
 }
 
 

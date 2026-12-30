@@ -2181,6 +2181,9 @@ package struct CallArgument {
     // an argument after it can throw: dmd gives such a value a variable, and
     // the function gets a copy of the bytes.
     package bool isInPrefix;
+    // Whether the argument is a unique rvalue that implicitly converts to any
+    // qualifier of its type by value (`NullExp` in `hasIdentityOpAssign`).
+    package bool isUnique;
 }
 
 
