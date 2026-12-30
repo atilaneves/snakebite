@@ -133,12 +133,6 @@ package IdentifierNumber nameOfDeclared(Lookup)(
 package alias HasFullArguments = Flag!"HasFullArguments";
 
 
-// Whether the name is written as a qualified template argument: dmd collapses
-// eponymous template members there (`hdrgen.d`), while `toPrettyChars` keeps
-// them.
-private alias IsTemplateArgument = Flag!"IsTemplateArgument";
-
-
 // The name of the enum or the type with members `type` in its type
 // information: `toPrettyChars` in `dsymbol.d` of dmd.
 package string prettyNameOf(Lookup)(
@@ -146,29 +140,12 @@ package string prettyNameOf(Lookup)(
     in Type type,
     in HasFullArguments areFull,
 ) {
-    return prettyNameOf(elaboration, type, areFull, IsTemplateArgument.no);
-}
-
-
-// As above.
-private string prettyNameOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-    in HasFullArguments areFull,
-    in IsTemplateArgument isArgument,
-) {
     import std.conv: text;
 
     const around = elaboration.declaredType(type).instance;
     const scope_ = elaboration.scopeOfDeclared(type);
-    const prefix =
-        prettyAround(elaboration, scope_, around, areFull, isArgument);
-    if (isArgument && !around.isNone && standsFor(elaboration, around, type)) {
-        assert(prefix.length > 0 && prefix[$ - 1] == '.');
-        return prefix[0 .. $ - 1];
-    }
     const name = elaboration.spellingOf(nameOfDeclared(elaboration, type));
-    return text(prefix, name);
+    return text(prettyAround(elaboration, scope_, around, areFull), name);
 }
 
 
@@ -179,7 +156,6 @@ private string prettyAround(Lookup)(
     in Scope scope_,
     in InstanceIndex instance,
     in HasFullArguments areFull,
-    in IsTemplateArgument isArgument,
 ) {
     import std.algorithm.iteration: map;
     import std.array: join;
@@ -192,36 +168,32 @@ private string prettyAround(Lookup)(
     const made = elaboration.instance(instance);
     const own = elaboration.scopeOf(instance);
     string around() {
-        return prettyAround(elaboration, own, made.outer, areFull, isArgument);
+        return prettyAround(elaboration, own, made.outer, areFull);
     }
     const template_ = elaboration.templateOf(instance);
     const name = template_.name;
     final switch (template_.form) with (Template.Form) {
         case members, classMembers:
             return text(
-                prettyNameOf(
-                    elaboration,
-                    made.result.type,
-                    areFull,
-                    isArgument,
-                ),
+                prettyNameOf(elaboration, made.result.type, areFull),
                 ".",
             );
-        case function_: {
-            if (isArgument && isEponymousFunction(elaboration, instance))
-                return around;
+        case function_:
             return text(
                 around,
                 prettyFunctionName(elaboration, own, template_),
                 ".",
             );
-        }
         case functionTemplate: {
             const spelling = prettyFunctionName(elaboration, own, template_);
-            const arguments = prettyArguments(elaboration, own, areFull);
-            return isArgument
-                ? text(around, spelling, arguments, ".")
-                : text(around, spelling, arguments, ".", spelling, ".");
+            return text(
+                around,
+                spelling,
+                prettyArguments(elaboration, own, areFull),
+                ".",
+                spelling,
+                ".",
+            );
         }
         case block, struct_, union_, class_, interface_:
             return text(
@@ -238,25 +210,6 @@ private string prettyAround(Lookup)(
                 "type information of a type in such a declaration",
             );
     }
-}
-
-
-// Whether `instance`, a function, is the eponymous member of an enclosing
-// template block (`template f(T) { void f() {} }`).
-private bool isEponymousFunction(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in InstanceIndex instance,
-) {
-    const outer = elaboration.instance(instance).outer;
-    if (outer.isNone)
-        return false;
-    const outerTemplate = elaboration.templateOf(outer);
-    if (outerTemplate.form != Template.Form.block)
-        return false;
-    const template_ = elaboration.templateOf(instance);
-    return !outerTemplate.name.isNone && !template_.name.isNone
-        && elaboration.scopeOf(outer).identifierOf(outerTemplate.name)
-            == elaboration.scopeOf(instance).identifierOf(template_.name);
 }
 
 
@@ -346,17 +299,23 @@ private string nameOfArgument(Lookup)(
 ) {
     import std.conv: text;
 
-    if (isFull)
-        return prettyNameOf(
-            elaboration,
-            type,
-            HasFullArguments.no,
-            IsTemplateArgument.yes,
-        );
-    const last = elaboration.spellingOf(nameOfDeclared(elaboration, type));
     const instance = elaboration.declaredType(type).instance;
     const isInstance =
         !instance.isNone && standsFor(elaboration, instance, type);
+    if (isFull) {
+        if (isInstance) {
+            const prefix = prettyAround(
+                elaboration,
+                elaboration.scopeOfDeclared(type),
+                instance,
+                HasFullArguments.no,
+            );
+            assert(prefix.length > 0 && prefix[$ - 1] == '.');
+            return prefix[0 .. $ - 1];
+        }
+        return prettyNameOf(elaboration, type, HasFullArguments.no);
+    }
+    const last = elaboration.spellingOf(nameOfDeclared(elaboration, type));
     return isInstance
         ? text(
             last,
