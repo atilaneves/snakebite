@@ -247,14 +247,8 @@ private imported!"snakebite.native.address".Address enumInfo(Lookup)(
 ) {
     import snakebite.frontends.rules.initials: writeInitial;
     import snakebite.frontends.rules.layouts: factsOf;
-    import std.conv: text;
+    import snakebite.frontends.rules.typenames: HasFullArguments, prettyNameOf;
 
-    const declared = elaboration.declaredType(type);
-    if (!declared.instance.isNone)
-        scope_.notImplemented(node, "the `typeid` of an enum in a declaration");
-    const own = elaboration.scopeOfDeclared(type);
-    // It is the first child of the declaration.
-    const nameNode = own.firstChild(declared.node);
     const base = typeInfoOf(
         elaboration,
         scope_,
@@ -262,14 +256,13 @@ private imported!"snakebite.native.address".Address enumInfo(Lookup)(
         elaboration.nextOf(type),
     );
     const facts = factsOf(elaboration, scope_, type);
-    const name = text(
-        elaboration.moduleNameOf(declared.module_),
-        ".",
-        elaboration.spellingOf(own.identifierAt(nameNode)),
-    );
+    const name = prettyNameOf(elaboration, type, HasFullArguments.no);
+    const declared = elaboration.declaredType(type);
     // Only the object of its module has the type information of an enum of the
-    // program.
-    const shared_ = elaboration.isRoot(declared.module_) ? null : symbol;
+    // program that is in no declaration.
+    const isOwn = elaboration.isRoot(declared.module_)
+        && declared.instance.isNone;
+    const shared_ = isOwn ? null : symbol;
     // `auto`: it writes the data of the program.
     auto data = elaboration.typeData;
     // `auto`: it gets its fields.

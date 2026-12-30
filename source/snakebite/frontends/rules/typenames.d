@@ -130,30 +130,21 @@ package IdentifierNumber nameOfDeclared(Lookup)(
 
 // Whether the names of the types that are arguments of a template have the
 // names of what is around those types.
-private alias HasFullArguments = Flag!"HasFullArguments";
+package alias HasFullArguments = Flag!"HasFullArguments";
 
 
-// The name of the class `type` in its class information: `toPrettyChars` in
-// `dsymbol.d` of dmd.
+// The name of the enum or the type with members `type` in its type
+// information: `toPrettyChars` in `dsymbol.d` of dmd.
 package string prettyNameOf(Lookup)(
-    ref Elaboration!Lookup elaboration,
-    in Type type,
-) {
-    return prettyNameOf(elaboration, type, HasFullArguments.yes);
-}
-
-
-// As above, for a type with members.
-private string prettyNameOf(Lookup)(
     ref Elaboration!Lookup elaboration,
     in Type type,
     in HasFullArguments areFull,
 ) {
     import std.conv: text;
 
-    const name = elaboration.spellingOf(nameOfDeclared(elaboration, type));
     const around = elaboration.declaredType(type).instance;
     const scope_ = elaboration.scopeOfDeclared(type);
+    const name = elaboration.spellingOf(nameOfDeclared(elaboration, type));
     return text(prettyAround(elaboration, scope_, around, areFull), name);
 }
 
@@ -179,9 +170,9 @@ private string prettyAround(Lookup)(
     string around() {
         return prettyAround(elaboration, own, made.outer, areFull);
     }
-    const name = elaboration.templateOf(instance).name;
-    final switch (elaboration.templateOf(instance).form)
-            with (Template.Form) {
+    const template_ = elaboration.templateOf(instance);
+    const name = template_.name;
+    final switch (template_.form) with (Template.Form) {
         case members, classMembers:
             return text(
                 prettyNameOf(elaboration, made.result.type, areFull),
@@ -190,9 +181,20 @@ private string prettyAround(Lookup)(
         case function_:
             return text(
                 around,
-                elaboration.spellingOf(own.identifierOf(name)),
+                prettyFunctionName(elaboration, own, template_),
                 ".",
             );
+        case functionTemplate: {
+            const spelling = prettyFunctionName(elaboration, own, template_);
+            return text(
+                around,
+                spelling,
+                prettyArguments(elaboration, own, areFull),
+                ".",
+                spelling,
+                ".",
+            );
+        }
         case block, struct_, union_, class_, interface_:
             return text(
                 around,
@@ -202,12 +204,46 @@ private string prettyAround(Lookup)(
             );
         case mixedDeclarations, mixedStatements:
             return around;
-        case functionTemplate, constant, alias_, literal, mixinTemplate:
+        case constant, alias_, literal, mixinTemplate:
             own.notImplementedAt(
                 /*position*/ 0,
-                "class information of a class in such a declaration",
+                "type information of a type in such a declaration",
             );
     }
+}
+
+
+// The name of the function `template_` in `toPrettyChars`: dmd writes
+// constructors, destructors, postblits, and thread-local module constructors
+// and destructors in source spelling rather than their internal names.
+private const(char)[] prettyFunctionName(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Scope scope_,
+    in Template template_,
+) {
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+    import snakebite.start.data: StartRole;
+
+    if (!template_.startRole.isNull)
+        final switch (template_.startRole.get) with (StartRole) {
+            case threadConstructor:
+                return "static this";
+            case threadDestructor:
+                return "static ~this";
+            case unitTest, sharedConstructor, sharedDestructor,
+                    independentConstructor, crtConstructor, crtDestructor:
+                break;
+        }
+    const identifier = scope_.identifierOf(template_.name);
+    if (!template_.thisSlot.isNone) {
+        if (identifier == Identifiers.WellKnown.__ctor_)
+            return "this";
+        if (identifier == Identifiers.WellKnown.__dtor_)
+            return "~this";
+        if (identifier == Identifiers.WellKnown.__postblit_)
+            return "this(this)";
+    }
+    return elaboration.spellingOf(identifier);
 }
 
 
@@ -238,7 +274,7 @@ private string prettyArguments(Lookup)(
         if (!isNamed)
             scope_.notImplementedAt(
                 /*position*/ 0,
-                "class information of a class with this template argument",
+                "type information of a type with this template argument",
             );
         isPlain = isPlain && meaning.type.isBasic
             && !meaning.type.isAny(BasicType.null_)
@@ -261,29 +297,35 @@ private string nameOfArgument(Lookup)(
     in Type type,
     in HasFullArguments isFull,
 ) {
-    import std.algorithm.searching: endsWith;
     import std.conv: text;
 
-    const last = elaboration.spellingOf(nameOfDeclared(elaboration, type));
     const instance = elaboration.declaredType(type).instance;
     const isInstance =
         !instance.isNone && standsFor(elaboration, instance, type);
-    if (!isFull && isInstance)
-        return text(
+    if (isFull) {
+        if (isInstance) {
+            const prefix = prettyAround(
+                elaboration,
+                elaboration.scopeOfDeclared(type),
+                instance,
+                HasFullArguments.no,
+            );
+            assert(prefix.length > 0 && prefix[$ - 1] == '.');
+            return prefix[0 .. $ - 1];
+        }
+        return prettyNameOf(elaboration, type, HasFullArguments.no);
+    }
+    const last = elaboration.spellingOf(nameOfDeclared(elaboration, type));
+    return isInstance
+        ? text(
             last,
             prettyArguments(
                 elaboration,
                 elaboration.scopeOf(instance),
                 HasFullArguments.no,
             ),
-        );
-    if (!isFull)
-        return last.idup;
-    const name = prettyNameOf(elaboration, type, HasFullArguments.no);
-    if (!isInstance)
-        return name;
-    assert(name.endsWith(text(".", last)));
-    return name[0 .. $ - ".".length - last.length];
+        )
+        : last.idup;
 }
 
 
@@ -295,7 +337,7 @@ private bool standsFor(Lookup)(
 ) {
     const template_ = elaboration.templateOf(instance);
     return !template_.name.isNone && !template_.hasMembers
-        && template_.form != Template.Form.function_
+        && !template_.isFunction
         && elaboration.scopeOf(instance).identifierOf(template_.name)
             == nameOfDeclared(elaboration, type);
 }
