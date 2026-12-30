@@ -189,7 +189,7 @@ public int run(string[] args) {
 // The status of `work`, or 1 when it throws, after the message of what it
 // threw.
 private int failureReported(scope int delegate() work) {
-    import snakebite.frontends.syntax.source: NotImplementedException;
+    import snakebite.frontends.stop: NotImplementedException;
     import std.stdio: stderr, write;
 
     try

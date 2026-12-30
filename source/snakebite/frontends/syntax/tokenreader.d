@@ -120,7 +120,7 @@ package struct TokenReader {
     // Reads the `(name)` after a `package`. Returns the visibility, or null when
     // the module is not in the package.
     package Nullable!Visibility readNamedPackage() {
-        import snakebite.frontends.syntax.source: isPackageFile;
+        import snakebite.frontends.syntax.moduletext: isPackageFile;
         import std.conv: to;
         import std.typecons: nullable;
 

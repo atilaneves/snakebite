@@ -1,14 +1,14 @@
-module snakebite.frontends.syntax.source;
+module snakebite.frontends.syntax.moduletext;
 
 
 private:
 
 
-// The text of one source file. The lexer needs an end that it can read, so the
+// The text of one D module. The lexer needs an end that it can read, so the
 // text has the character `end` after its last one. The text of each string
 // mixin comes after the text of the file, with such an end too: so one number
 // says where a byte is, whichever text has it.
-package(snakebite) struct Source {
+package(snakebite) struct ModuleText {
     package(snakebite.frontends) enum char end = '\0';
 
     package(snakebite) string fileName;
@@ -167,10 +167,11 @@ package(snakebite) struct Source {
         in uint position,
         in char[] construct,
     ) const @safe pure {
+        import snakebite.frontends.stop: stopNotImplemented = notImplemented;
         import std.conv: text;
 
         const name = fileNameAt(position, fileName);
-        .notImplemented(construct, text(name, "(", lineOf(position), ")"));
+        stopNotImplemented(construct, text(name, "(", lineOf(position), ")"));
     }
 
     // Stops the compile with the error `message` in the program, which is at
@@ -179,10 +180,11 @@ package(snakebite) struct Source {
         in uint position,
         in char[] message,
     ) const @safe pure {
+        import snakebite.frontends.stop: stopRefuse = refuse;
         import std.conv: text;
 
         const place = text(fileName, "(", lineOf(position), ")");
-        throw new RefusedException(text(place, ": ", message));
+        stopRefuse(message, place);
     }
 }
 
@@ -191,63 +193,6 @@ package(snakebite) struct Source {
 package(snakebite.frontends) struct TextPlace {
     package(snakebite.frontends) size_t line;
     package(snakebite.frontends) size_t column;
-}
-
-
-// A compile-time stop of the fused frontend: either a construct that it does
-// not implement, or an error after which dmd does not go on.
-public class FusedStopException: Exception {
-    public this(
-        string message,
-        string file = __FILE__,
-        size_t line = __LINE__,
-    ) @safe @nogc nothrow pure scope {
-        super(message, file, line);
-    }
-}
-
-
-// Thrown when the fused frontend stops at a construct that it does not
-// implement (ADR-0022).
-public final class NotImplementedException: FusedStopException {
-    public this(
-        string message,
-        string file = __FILE__,
-        size_t line = __LINE__,
-    ) @safe @nogc nothrow pure scope {
-        super(message, file, line);
-    }
-}
-
-
-// Thrown when the fused frontend stops at an error after which dmd does not
-// go on.
-public final class RefusedException: FusedStopException {
-    public this(
-        string message,
-        string file = __FILE__,
-        size_t line = __LINE__,
-    ) @safe @nogc nothrow pure scope {
-        super(message, file, line);
-    }
-}
-
-
-// As `Source.notImplemented`, for a construct that is not in the text of a
-// source file. `place` is the file or the directory that has it, or null for
-// an option of the command line.
-package(snakebite) noreturn notImplemented(
-    in char[] construct,
-    in string place = null,
-) @safe pure {
-    import std.conv: text;
-
-    throw new NotImplementedException(text(
-        place,
-        place.length ? ": " : "",
-        "fused frontend: not implemented: ",
-        construct,
-    ));
 }
 
 

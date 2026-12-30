@@ -21,7 +21,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.reals: RealBits;
 import snakebite.frontends.syntax.sortednames: NamesWith, SortedNames;
-import snakebite.frontends.syntax.source: Source, TextPlace;
+import snakebite.frontends.syntax.moduletext: ModuleText, TextPlace;
 import snakebite.frontends.syntax.textliterals: StringLiteral;
 import snakebite.frontends.syntax.token: Token;
 import snakebite.frontends.syntax.versions: Versions;
@@ -2437,7 +2437,7 @@ private struct IndexedNames {
 
 
 package(snakebite.frontends) struct Representation {
-    package(snakebite.frontends) Source source;
+    package(snakebite.frontends) ModuleText source;
     private Column!(Node, NodeIndex) _nodes;
     // The byte offset of the first token of each node. Only a message reads
     // it, so it is not in `Node`.
@@ -2491,7 +2491,7 @@ package(snakebite.frontends) struct Representation {
 
     // The representation of `source`, with nothing read. `versions` are the
     // version identifiers of the compile.
-    package(snakebite.frontends) this(Source source, Versions versions)
+    package(snakebite.frontends) this(ModuleText source, Versions versions)
         @safe @nogc nothrow pure
     {
         this.source = source;

@@ -12,7 +12,7 @@ import snakebite.frontends.syntax.numbers:
 import snakebite.frontends.syntax.numbertable: NumberTable;
 import snakebite.frontends.syntax.parser: Parser, Validity;
 import snakebite.frontends.syntax.representation: Extent, Representation;
-import snakebite.frontends.syntax.source: isPackageFile;
+import snakebite.frontends.syntax.moduletext: isPackageFile;
 import snakebite.frontends.syntax.versions: Versions;
 
 
@@ -34,7 +34,7 @@ package(snakebite) struct RootFile {
 package(snakebite.frontends) struct Modules {
     import snakebite.frontends.rules.modulepaths: ModulePath, ModulePaths;
     import snakebite.frontends.syntax.column: Column;
-    import snakebite.frontends.syntax.source: Source;
+    import snakebite.frontends.syntax.moduletext: ModuleText;
 
     @disable this(this);
 
@@ -151,7 +151,7 @@ package(snakebite.frontends) struct Modules {
     }
 
     private static bool isIdentifier(in char[] name) @safe {
-        import snakebite.frontends.syntax.source: notImplemented;
+        import snakebite.frontends.stop: notImplemented;
         import std.algorithm.searching: all;
         import std.ascii: isAlphaNum, isASCII, isDigit;
         import std.utf: byCodeUnit;
@@ -237,7 +237,7 @@ package(snakebite.frontends) struct Modules {
     }
 
     private ModuleIndex add(
-        Source source,
+        ModuleText source,
         in string fileName,
         in bool isOfLibrary,
     ) {
@@ -748,10 +748,11 @@ private struct NamingModules {
 }
 
 
-private imported!"snakebite.frontends.syntax.source".Source sourceOf(
+private imported!"snakebite.frontends.syntax.moduletext".ModuleText sourceOf(
     in string fileName,
 ) {
-    import snakebite.frontends.syntax.source: notImplemented, Source;
+    import snakebite.frontends.stop: notImplemented;
+    import snakebite.frontends.syntax.moduletext: ModuleText;
     import core.sys.posix.fcntl: O_CLOEXEC, O_RDONLY, open;
     import core.sys.posix.sys.stat: fstat, stat_t;
     import core.sys.posix.unistd: close, read;
@@ -779,17 +780,17 @@ private imported!"snakebite.frontends.syntax.source".Source sourceOf(
             break;
         numRead += length;
     }
-    text[numRead .. $] = Source.end;
-    return Source(fileName, text.assumeUnique);
+    text[numRead .. $] = ModuleText.end;
+    return ModuleText(fileName, text.assumeUnique);
 }
 
 
 // As `sourceOf`, for a file that the compile does not read: it has `text`.
-private imported!"snakebite.frontends.syntax.source".Source sourceWith(
+private imported!"snakebite.frontends.syntax.moduletext".ModuleText sourceWith(
     in string fileName,
     in string text,
 ) @safe pure {
-    import snakebite.frontends.syntax.source: Source;
+    import snakebite.frontends.syntax.moduletext: ModuleText;
 
-    return Source(fileName, text ~ Source.end);
+    return ModuleText(fileName, text ~ ModuleText.end);
 }

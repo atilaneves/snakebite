@@ -3,7 +3,7 @@ module ut.frontends;
 
 public import snakebite.backends.bytecode.jitsetting: JitSetting;
 public import snakebite.driver.execution: FusedSource;
-public import snakebite.frontends.syntax.source:
+public import snakebite.frontends.stop:
     FusedStopException, NotImplementedException, RefusedException;
 public import snakebite.run.program: RunUnitTests;
 public import ut;

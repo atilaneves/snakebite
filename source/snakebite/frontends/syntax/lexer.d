@@ -9,7 +9,7 @@ import snakebite.frontends.syntax.lineends:
     hasScriptLine, isAfterUnicodeEnd, lineEndLength;
 import snakebite.frontends.syntax.numbers: IdentifierNumber;
 import snakebite.frontends.syntax.representation: BasicType;
-import snakebite.frontends.syntax.source: Source;
+import snakebite.frontends.syntax.moduletext: ModuleText;
 import snakebite.frontends.syntax.textliterals: Finding;
 import snakebite.frontends.syntax.token: Token;
 
@@ -23,7 +23,7 @@ package struct Lexer {
     private uint _position;
     private string _missing;
 
-    package this(Source source, Identifiers* identifiers)
+    package this(ModuleText source, Identifiers* identifiers)
         @safe @nogc nothrow pure
     {
         _text = source.text;
@@ -55,7 +55,7 @@ package struct Lexer {
     }
 
     // Goes to `position` in `source`, which got more text.
-    package void moveTo(in Source source, in uint position)
+    package void moveTo(in ModuleText source, in uint position)
         @safe @nogc nothrow pure
     {
         _text = source.text;
@@ -64,7 +64,7 @@ package struct Lexer {
 
     private char at(in uint distance) const @safe @nogc nothrow pure {
         const index = _position + distance;
-        return index < _text.length ? _text[index] : Source.end;
+        return index < _text.length ? _text[index] : ModuleText.end;
     }
 
     // Whether the next byte ends an argument, so that no `:` comes next. It
@@ -321,7 +321,7 @@ package struct Lexer {
             ? Token.Kind.character
             : Token.Kind.string_;
         const quote = _position;
-        const prefix = quote == start ? Source.end : _text[start];
+        const prefix = quote == start ? ModuleText.end : _text[start];
         if (!skipQuoted(prefix) || !isWellFormed(start, quote))
             return malformedToken(start);
         return kind == Token.Kind.string_
@@ -386,7 +386,7 @@ package struct Lexer {
 
     // Moves after the literal that starts with the quote at the position.
     // `prefix` is the letter before it that says how to read the literal, or
-    // `Source.end`. False if the literal has no end.
+    // `ModuleText.end`. False if the literal has no end.
     private bool skipQuoted(in char prefix) @safe @nogc nothrow pure {
         const quote = _text[_position];
         ++_position;
@@ -419,13 +419,13 @@ package struct Lexer {
     }
 
     // The one letter that makes the word before the quote at `position`, or
-    // `Source.end`. It is `afterNumber` when only the tokens before the quote
+    // `ModuleText.end`. It is `afterNumber` when only the tokens before the quote
     // can say if there is one.
     private char prefixBefore(in uint position) const
         @safe @nogc nothrow pure
     {
         if (_text[position] == '\'')
-            return Source.end;
+            return ModuleText.end;
         // Not `auto`, which is `const` here: it goes to the start of the word.
         uint start = position;
         while (start != 0 && _text[start - 1].isOfWord
@@ -436,7 +436,7 @@ package struct Lexer {
             return _text[start];
         // In `2r"a"` the word is a number and then the letter.
         const isNumber = length != 0 && classes[_text[start]] == Class.digit;
-        return isNumber ? afterNumber : Source.end;
+        return isNumber ? afterNumber : ModuleText.end;
     }
 
     // Is no prefix of a literal.

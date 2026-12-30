@@ -404,7 +404,7 @@ public struct CheckedProgram {
     ) {
         import snakebite.frontends.fused.compile: compile;
         import snakebite.frontends.syntax.parser: Validity;
-        import snakebite.frontends.syntax.source: FusedStopException;
+        import snakebite.frontends.stop: FusedStopException;
         import snakebite.project.dependencies: linksCode;
         import snakebite.project.loading: Project;
         import core.memory: GC;
@@ -561,7 +561,7 @@ private imported!"snakebite.frontends.fused.compile".Input fusedInput(
     import snakebite.frontend.checks: Checks;
     import snakebite.frontend.compiler: checksOf, rootFileName;
     import snakebite.frontends.fused.modules: RootFile;
-    import snakebite.frontends.syntax.source: notImplemented;
+    import snakebite.frontends.stop: notImplemented;
     import std.algorithm.searching: canFind, startsWith;
     import std.conv: text;
 
