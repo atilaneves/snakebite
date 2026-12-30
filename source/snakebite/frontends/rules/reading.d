@@ -1272,15 +1272,14 @@ package struct Reading(Lookup, Writer) {
     // The next instruction gives the struct `target` a new value.
     package void guardWhole(in Value target) {
         import snakebite.backends.bytecode.guarded: Guard;
-        import snakebite.frontends.rules.lifetimes: hasLifetime;
+        import snakebite.frontends.rules.lifetimes: hasGeneratedAssign;
         import snakebite.frontends.rules.typetable: isAggregate;
 
-        // An assignment that has to destroy or to copy is a call of a function
-        // of the struct.
+        // An assignment that runs a generated `opAssign` is a function call.
         const canBeObject = Reading.hasCode && target.path.isPointee
             && !target.type.isBasic
             && elaboration.kindOf(target.type).isAggregate
-            && !hasLifetime(this, target.type);
+            && !hasGeneratedAssign(this, target.type);
         if (!canBeObject)
             return;
         const slot = slotWithAddressOf(target.place);

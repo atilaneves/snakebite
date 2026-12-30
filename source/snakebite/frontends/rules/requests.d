@@ -221,6 +221,8 @@ private Meaning runtimeArgument(Lookup)(
     const value = &argument.value;
     // dmd folds an argument before it looks for the function.
     const type = value.foldedType;
+    if (argument.isUnique)
+        return Meaning.ofUniqueRuntime(type);
     if (!type.isBasic && !value.isConstant
             && elaboration.kindOf(type) == TypeTable.Kind.dynamicArray) {
         const item = scope_.node(argument.node);

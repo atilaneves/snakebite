@@ -248,7 +248,7 @@ private Nullable!Type typeOfPart(Lookup)(
             return typeof(return)(elaboration.variableAt(part.variable).type);
         case field:
             return typeof(return)(elaboration.field(part.field).type);
-        case runtime, runtimeSlice, runtimeOfEnum:
+        case runtime, runtimeSlice, uniqueRuntime, runtimeOfEnum:
             return typeof(return)(elaboration.runtimeTypeOf(part));
         case none, symbol, sequence, function_, container, module_:
             return typeof(return).init;
