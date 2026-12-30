@@ -76,6 +76,7 @@ package void* initialBytes(Lookup)(
     in NodeIndex node,
     in Type type,
 ) {
+    import snakebite.frontends.rules.images: placeInData;
     import snakebite.frontends.rules.initials: writeInitial;
     import snakebite.frontends.rules.layouts: factsOf;
     import snakebite.frontends.rules.traits: startsAsZero;
@@ -88,6 +89,7 @@ package void* initialBytes(Lookup)(
     void[] bytes;
     data.storeInitial(bytes, facts, (scope ubyte[] place) {
         writeInitial(elaboration, scope_, type, place);
+        placeInData(elaboration, scope_, type, place);
     });
     return bytes.ptr;
 }

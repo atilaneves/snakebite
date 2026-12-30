@@ -49,6 +49,12 @@ package(snakebite.frontends) enum BasicType : ubyte {
     float_,
     double_,
     real_,
+    ifloat_,
+    idouble_,
+    ireal_,
+    cfloat_,
+    cdouble_,
+    creal_,
     null_,
     noreturn_,
 }
@@ -62,17 +68,50 @@ package(snakebite.frontends) bool isIntegerOrVoid(in BasicType type)
 }
 
 
-package(snakebite.frontends) bool isFloating(in BasicType type)
+// Whether the type is `float`, `double` or `real`.
+package(snakebite.frontends) bool isRealFloating(in BasicType type)
     @safe @nogc nothrow pure
 {
     return type >= BasicType.float_ && type <= BasicType.real_;
 }
 
 
+// Whether the type is `ifloat`, `idouble` or `ireal`.
+package(snakebite.frontends) bool isImaginary(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type >= BasicType.ifloat_ && type <= BasicType.ireal_;
+}
+
+
+// Whether the type is `cfloat`, `cdouble` or `creal`.
+package(snakebite.frontends) bool isComplex(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type >= BasicType.cfloat_ && type <= BasicType.creal_;
+}
+
+
+// Whether the type is imaginary or complex.
+package(snakebite.frontends) bool isNonRealFloating(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type.isImaginary || type.isComplex;
+}
+
+
+// Whether the type is any floating point type: real, imaginary or complex.
+package(snakebite.frontends) bool isFloating(in BasicType type)
+    @safe @nogc nothrow pure
+{
+    return type >= BasicType.float_ && type <= BasicType.creal_;
+}
+
+
 package(snakebite.frontends) bool isNumberOrVoid(in BasicType type)
     @safe @nogc nothrow pure
 {
-    return type.isIntegerOrVoid || type.isFloating;
+    return type.isIntegerOrVoid || type.isRealFloating;
 }
 
 

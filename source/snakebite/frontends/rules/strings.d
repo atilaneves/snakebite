@@ -64,7 +64,8 @@ package TextIndex transcoded(Lookup)(
         case dchar_:
             return as!dstring;
         case void_, bool_, byte_, ubyte_, short_, ushort_, int_, uint_, long_,
-                ulong_, float_, double_, real_, null_, noreturn_:
+                ulong_, float_, double_, real_, ifloat_, idouble_, ireal_,
+                cfloat_, cdouble_, creal_, null_, noreturn_:
             internalFailure("a string has no elements of this type");
             return TextIndex.init;
     }

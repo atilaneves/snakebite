@@ -6,7 +6,7 @@ status: proposed
 
 D runs functions while it compiles, for example for the value of an `enum`.
 dmd has an interpreter for that, which has other rules than a program that
-runs. The fused frontend (ADR 0022) has the rule "same observable behaviour".
+runs. ADR 0022 sets the compatibility rule for the fused frontend.
 The owner also asked for one emission of code for the run at compile time and
 for the program, and for a design for speed.
 
@@ -22,8 +22,9 @@ address into a variable is **by object**: dmd keeps the value in it.
 2. Storage of a run that an address can refer to stays until the result of the
    run is a constant. No address of a run can refer to storage with another
    use, so an invalid program cannot make the compiler read wrong memory.
-3. A run gives the result of dmd, or it refuses what dmd refuses, or it stops
-   as "not implemented" (ADR 0022, items 3 and 5).
+3. Follow ADR 0022 for results, refusals and compile-time stops. The
+   cases below propose how to match dmd. This proposal makes no exception
+   for a dmd defect.
 4. A compound assignment on integers gives the result that dmd gives at
    compile time, also where a program that runs gets a different result. The
    same source can thus have two results, as with dmd.
@@ -57,8 +58,8 @@ address into a variable is **by object**: dmd keeps the value in it.
 
 ## Where a run stops for now
 
-The owner requires the same observable behaviour as dmd. dmd and native code
-disagree on each of these, and one emission gives the native result. A run
+In each case below, dmd and native code disagree and one emission gives
+the native result. This alone does not establish a dmd defect. A run
 that comes to one of them stops as "not implemented", and the same code still
 runs when the program does.
 

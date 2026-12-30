@@ -792,7 +792,7 @@ private struct HeldNumbers {
         import snakebite.frontends.rules.expressions:
             castTo, implicitlyConverted;
         import snakebite.frontends.rules.reading: canConvert;
-        import snakebite.frontends.syntax.representation: isFloating;
+        import snakebite.frontends.syntax.representation: isRealFloating;
 
         const number = reading.elaboration.heldNumbers[index];
         // Not `auto`, which is `const` here: it gets the conversions.
@@ -812,7 +812,7 @@ private struct HeldNumbers {
             return Nullable!Value(value);
         // D looks at the value of a constant, but not of a cast of one.
         if (isCast && value.isInteger && type.isBasic
-                && type.basic.isFloating) {
+                && type.basic.isRealFloating) {
             // `auto`: it gets the qualifiers.
             auto floating = castTo(reading, value, type.basic);
             floating.type = type;

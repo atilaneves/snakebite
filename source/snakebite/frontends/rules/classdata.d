@@ -48,7 +48,8 @@ private struct ClassData(Lookup) {
         import snakebite.frontends.rules.classes: baseOf, firstMethod;
         import snakebite.frontends.rules.layouts: layoutOfObject;
         import snakebite.frontends.rules.pointermaps: pointerBitmapOf;
-        import snakebite.frontends.rules.typenames: prettyNameOf;
+        import snakebite.frontends.rules.typenames:
+            HasFullArguments, prettyNameOf;
         import snakebite.language.call.druntimehook:
             ClassContent, collectorDataOf, writeClassInfo;
 
@@ -63,7 +64,7 @@ private struct ClassData(Lookup) {
         // A method can refer to the class, so the class has its information
         // before that is complete.
         _elaboration.classOf(type).info = placed;
-        const name = prettyNameOf(*_elaboration, type);
+        const name = prettyNameOf(*_elaboration, type, HasFullArguments.yes);
         const layout = layoutOfObject(*_elaboration, type);
         // `auto`: they get their words.
         auto image = cast(ubyte[]) reserve(

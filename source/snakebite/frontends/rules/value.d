@@ -9,7 +9,7 @@ import snakebite.frontends.rules.ranges: Range;
 import snakebite.frontends.rules.typetable: Type;
 import snakebite.frontends.syntax.numbers: TextIndex;
 import snakebite.frontends.syntax.representation:
-    BasicType, isFloating, isIntegerOrVoid, isNumberOrVoid;
+    BasicType, isIntegerOrVoid, isNumberOrVoid, isRealFloating;
 import std.bitmanip: bitfields;
 
 
@@ -587,13 +587,14 @@ package(snakebite.frontends) struct Value {
         return isUsable && basic.isIntegerOrVoid;
     }
 
-    package bool isFloating() const {
-        return isUsable && basic.isFloating;
+    // Whether the operators on real floating point numbers take the value.
+    package bool isRealFloating() const {
+        return isUsable && basic.isRealFloating;
     }
 
     // Whether the operators on numbers take the value.
     package bool isNumber() const {
-        return isInteger || isFloating;
+        return isInteger || isRealFloating;
     }
 
     package static Value ofConstant(in ulong constant, in BasicType type) {
@@ -875,8 +876,8 @@ package(snakebite.frontends) struct Value {
 
         if (!isConstant)
             return _truth;
-        return truthOf(
-            basic.isFloating ? !isZeroOfBits(constant) : constant != 0,
-        );
+        const isTrue =
+            basic.isRealFloating ? !isZeroOfBits(constant) : constant != 0;
+        return truthOf(isTrue);
     }
 }

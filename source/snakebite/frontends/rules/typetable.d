@@ -119,13 +119,14 @@ package(snakebite.frontends) struct Type {
         return basicOfValues;
     }
 
-    // Whether the values are numbers. `void` has none.
+    // Whether the values are integer, character, `bool` or real floating point
+    // numbers. `void`, imaginary and complex types are excluded.
     package bool isNumber() const @safe @nogc nothrow pure {
         import snakebite.frontends.syntax.representation:
-            isFloating, isIntegerOrVoid;
+            isIntegerOrVoid, isRealFloating;
 
         const values = basicOfValues;
-        return values.isFloating
+        return values.isRealFloating
             || (values.isIntegerOrVoid && values != BasicType.void_);
     }
 
