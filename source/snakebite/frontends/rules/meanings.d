@@ -65,6 +65,9 @@ package(snakebite.frontends) struct Meaning {
         runtime,
         // A runtime slice whose conversion uses its type, as for a variable.
         runtimeSlice,
+        // A unique rvalue that implicitly converts to any qualifier of its type
+        // by value, as `NullExp` in `hasIdentityOpAssign` of dmd.
+        uniqueRuntime,
         // Something that only has members with names: an instance of a
         // template that has no member with its own name.
         container,
@@ -216,6 +219,15 @@ package(snakebite.frontends) struct Meaning {
         return Meaning(Kind.runtimeSlice, withFlag(type.number, hasAddress));
     }
 
+    package static Meaning ofUniqueRuntime(in Type type)
+        @safe @nogc nothrow pure
+    {
+        return Meaning(
+            Kind.uniqueRuntime,
+            withFlag(type.number, /*hasAddress*/ false),
+        );
+    }
+
     package bool isFunction() const @safe @nogc nothrow pure {
         return kind == Kind.function_;
     }
@@ -225,7 +237,8 @@ package(snakebite.frontends) struct Meaning {
     }
 
     package bool isRuntime() const @safe @nogc nothrow pure {
-        return kind == Kind.runtime || kind == Kind.runtimeSlice;
+        return kind == Kind.runtime || kind == Kind.runtimeSlice
+            || kind == Kind.uniqueRuntime;
     }
 
     package this(in InstanceIndex instance) @safe @nogc nothrow pure {

@@ -39,7 +39,8 @@ package Value targetOf(Reading)(
     in bool isFirst = false,
 ) {
     import snakebite.failure.report: internalFailure;
-    import snakebite.frontends.rules.lifetimes: hasLifetime, isPlainLiteral;
+    import snakebite.frontends.rules.lifetimes:
+        hasGeneratedAssign, isCopied, isDestroyed;
     import snakebite.frontends.rules.mixins: readPart;
     import std.conv: text;
 
@@ -94,11 +95,16 @@ package Value targetOf(Reading)(
             const canBeOther = canCallOrChangeMore(item)
                 || reading.elaboration.kindOf(target.type)
                     == TypeTable.Kind.staticArray;
-            // D gives a struct with a destructor or a postblit the function
-            // `opAssign`, and calls it on any value.
-            const isNew = !target.isShared && !canBeOther
-                && hasLifetime(reading, target.type)
-                && !isPlainLiteral(reading, target);
+            // D gives a struct with a destructor, a postblit or a field with
+            // `opAssign` the function `opAssign`, and calls it on any value.
+            // When a postblit-only struct gets an rvalue, dmd blits instead
+            // (`hasBlitAssign` in `clone.d` and `opOverloadAssign` in
+            // `opover.d`).
+            const isBlitForRvalue = isCopied(reading, target.type)
+                && !isDestroyed(reading, target.type)
+                && !isAssignedLvalue(reading, assigned);
+            const isNew = !target.isShared && !canBeOther && !assigned.isNone
+                && hasGeneratedAssign(reading, target.type) && !isBlitForRvalue;
             if (isNew)
                 return targetOfNew(reading, target, node);
             if (canBeOther && !target.hasAddress)
@@ -155,9 +161,27 @@ private Value targetOfNew(Reading)(
     if (!canChange(reading, value.type, node))
         return reading.invalid;
     // `auto`: it gets an address.
-    auto target = kept(reading, value, node);
+    auto target = reading.settled(kept(reading, value, node));
     target.addressable = Addressable.yes;
     return target;
+}
+
+
+// Whether `assigned` is an lvalue, so a postblit-only struct calls its
+// generated `opAssign` rather than blitting.
+private bool isAssignedLvalue(Reading)(
+    ref Reading reading,
+    in NodeIndex assigned,
+) {
+    import snakebite.frontends.rules.checking: checkingOf;
+
+    if (assigned.isNone)
+        return false;
+    // `auto`: the rules change it.
+    auto checking = checkingOf(*reading.elaboration, reading.source);
+    checking.dollar = reading.dollar;
+    const rhs = valueOperand(checking, assigned);
+    return !checking.isInvalid && rhs.hasAddress;
 }
 
 
@@ -276,11 +300,16 @@ package Value assignment(Reading)(
     const parts = reading.parts!AssignParts(node);
     if (isLengthOfArray(reading, parts.target))
         return lengthAssignment(reading, node);
+    const isFirst = canSetFirst(reading, parts.target);
+    if (!isFirst) {
+        const called = assignCall(reading, node, parts, kept);
+        if (!called.isNull)
+            return called.get;
+    }
     // A function can take the value, so the target depends on it.
     Value targetFor(ref Reading reading, in NodeIndex targetNode) {
         return targetOf(reading, targetNode, parts.value);
     }
-    const isFirst = canSetFirst(reading, parts.target);
     // `auto`: it gets the target.
     auto timed = isFirst
         ? startFirst(reading, node, kept)
@@ -335,6 +364,12 @@ package Value assignment(Reading)(
     }
     reading.addAssignment;
     timed.runAgain(reading, kept);
+    if (kept == Kept.newValue
+            && isForEachElement(reading, parts.value, timed.target.type))
+        reading.notImplemented(
+            node,
+            "the value of an assignment to each element",
+        );
     // Not `auto`, which is `const` here: it gets what D knows of the
     // assignment.
     Value result = timed.target;
@@ -344,24 +379,119 @@ package Value assignment(Reading)(
 }
 
 
+// The value of `a = b` at `node` when it calls a user-defined `opAssign` of
+// `a`, or null when it is a built-in assignment (`visit(AssignExp)` in
+// `expressionsem.d` and `opOverloadAssign` in `opover.d` of dmd).
+private Nullable!Value assignCall(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AssignParts parts,
+    in Kept kept,
+) {
+    import snakebite.frontends.rules.aggregates:
+        hasIdentityOpAssign, memberOf;
+    import snakebite.frontends.rules.checking: checkingOf;
+    import snakebite.frontends.rules.meanings: Meaning;
+    import snakebite.frontends.rules.typeconversions: conversionOf, Match;
+    import snakebite.frontends.rules.typetable:
+        hasMembers, isClassOrInterface;
+    import snakebite.frontends.syntax.identifiers: Identifiers;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const targetType = assignmentTargetType(reading, parts.target, parts.value);
+    if (targetType.isNull)
+        return Nullable!Value.init;
+    // D does not unwrap an enum for `opAssign`.
+    const type = targetType.get;
+    const kind = elaboration.kindOf(type);
+    if (!kind.hasMembers)
+        return Nullable!Value.init;
+    const member = memberOf(
+        *elaboration,
+        type,
+        Identifiers.WellKnown.opAssign_,
+        reading.source,
+        node,
+    );
+    if (member == Meaning.invalid)
+        return Nullable!Value(reading.invalid);
+    if (!member.isSymbol && !member.isFunction)
+        return Nullable!Value.init;
+
+    const isClass = kind.isClassOrInterface;
+    if (isClass || !hasIdentityOpAssign(*elaboration, type)) {
+        // `auto`: the rules change it.
+        auto checking = checkingOf(*elaboration, reading.source);
+        checking.dollar = reading.dollar;
+        const rhs = valueOperand(checking, parts.value);
+        if (!checking.isInvalid) {
+            const isBuiltIn = isClass
+                ? conversionOf(*elaboration, rhs.type, type) != Match.none
+                : elaboration.valuesOf(rhs.type).unqualified
+                    == type.unqualified;
+            if (isBuiltIn)
+                return Nullable!Value.init;
+        }
+    }
+    return Nullable!Value(callAssignOperator(
+        reading,
+        node,
+        parts,
+        member,
+        kept,
+        /*unwrapEnum*/ false,
+        /*assigned*/ parts.value,
+    ));
+}
+
+
+// `=` keeps an enum receiver whereas `op=` unwraps it, and `kept` decides
+// whether the call result stays until the end of the full expression.
+private Value callAssignOperator(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in AssignParts parts,
+    in imported!"snakebite.frontends.rules.meanings".Meaning member,
+    in Kept kept,
+    in bool unwrapEnum,
+    in NodeIndex assigned,
+    in imported!"snakebite.frontends.rules.meanings".Meaning[]
+        templateArguments = null,
+) {
+    import snakebite.frontends.rules.calls: operatorCall;
+    import snakebite.frontends.rules.elaboration: CallArgument;
+    import snakebite.frontends.rules.lifetimes: keepForEnd = kept;
+
+    const start = reading.mark;
+    reading.target = parts.target;
+    reading.assigned = assigned;
+    const value = valueOperand(reading, parts.target);
+    if (reading.isInvalid)
+        return Value.init;
+    const target = unwrapEnum ? reading.withoutEnum(value) : value;
+    const receiver = reading.settled(target);
+    const arguments = [parts.value];
+    const result = operatorCall(
+        reading,
+        node,
+        member,
+        CallArgument(receiver, parts.target),
+        start,
+        arguments,
+        templateArguments,
+    );
+    return kept == Kept.none ? keepForEnd(reading, result, node) : result;
+}
+
+
 // As `assignment`, when something uses the result. D gives an assignment of one
 // value to each element of a static array the type of a slice.
 package Value usedAssignment(Reading)(
     ref Reading reading,
     in NodeIndex node,
 ) {
-    import snakebite.frontends.rules.arrays: isForEachElement;
-
-    const result = assignment(reading, node, Kept.newValue);
-    if (reading.isInvalid)
-        return Value.init;
-    const value = reading.parts!AssignParts(node).value;
-    if (isForEachElement(reading, value, result.type))
-        reading.notImplemented(
-            node,
-            "the value of an assignment to each element",
-        );
-    return result;
+    return assignment(reading, node, Kept.newValue);
 }
 
 
@@ -469,14 +599,14 @@ private TimedTarget timedTarget(Reading)(
     in Reading.Mark start,
     in Kept kept,
 ) {
-    import snakebite.frontends.rules.lifetimes: hasLifetime;
+    import snakebite.frontends.rules.lifetimes: hasGeneratedAssign;
     import snakebite.frontends.rules.order:
         isOrderSeen, placedBefore, withOwnAddress;
 
     const parts = reading.parts!AssignParts(node);
     // Such an assignment is a call of a function of the target, which returns
     // the target: the program finds it one time, before the value.
-    if (hasLifetime(reading, value.type)) {
+    if (hasGeneratedAssign(reading, value.type)) {
         const once = Code(CodeWriter.Part.init, /*runsOnce*/ true);
         return TimedTarget(placedBefore(reading, value, parts.value), once);
     }
@@ -635,9 +765,6 @@ private Nullable!Value compoundCall(Reading)(
     in Kept kept,
 ) {
     import snakebite.frontends.rules.aggregates: memberOf;
-    import snakebite.frontends.rules.calls: operatorCall;
-    import snakebite.frontends.rules.elaboration: CallArgument;
-    import snakebite.frontends.rules.lifetimes: keepForEnd = kept;
     import snakebite.frontends.rules.operators: spelling;
     import snakebite.frontends.rules.strings: textMeaning;
     import snakebite.frontends.rules.typetable: hasMembers;
@@ -663,26 +790,18 @@ private Nullable!Value compoundCall(Reading)(
     if (!member.isSymbol)
         return Nullable!Value(reading.invalid);
 
-    const start = reading.mark;
-    const value = valueOperand(reading, parts.target);
-    if (reading.isInvalid)
-        return Nullable!Value(Value.init);
-    const receiver = reading.settled(reading.withoutEnum(value));
     const operator = reading.node(node).operator;
-    const arguments = [parts.value];
     const templateArguments = [textMeaning(*elaboration, operator.spelling)];
-    const result = operatorCall(
+    return Nullable!Value(callAssignOperator(
         reading,
         node,
+        parts,
         member,
-        CallArgument(receiver, parts.target),
-        start,
-        arguments,
+        kept,
+        /*unwrapEnum*/ true,
+        /*assigned*/ NodeIndex.init,
         templateArguments,
-    );
-    return Nullable!Value(
-        kept == Kept.none ? keepForEnd(reading, result, node) : result,
-    );
+    ));
 }
 
 
@@ -690,6 +809,7 @@ private Nullable!Value compoundCall(Reading)(
 package Nullable!Type assignmentTargetType(Reading)(
     ref Reading reading,
     in NodeIndex target,
+    in NodeIndex assigned = NodeIndex.init,
 ) {
     import snakebite.frontends.rules.checking: checkingOf;
     import snakebite.frontends.rules.order: partType;
@@ -700,6 +820,8 @@ package Nullable!Type assignmentTargetType(Reading)(
     // `auto`: the rules change it.
     auto checking = checkingOf(*reading.elaboration, reading.source);
     checking.dollar = reading.dollar;
+    checking.target = target;
+    checking.assigned = assigned;
     const value = valueOperand(checking, target);
     return checking.isInvalid ? Nullable!Type.init : Nullable!Type(value.type);
 }

@@ -121,6 +121,25 @@ package Value callValue(Reading)(
 private enum callOfTemplate = "a call of this template";
 
 
+// The value of a member call at `node` with one already-evaluated argument.
+package Value callMemberWithArgument(Reading)(
+    ref Reading reading,
+    in NodeIndex node,
+    in Meaning member,
+    in Value receiver,
+    in Value argument,
+) {
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const firstCalled = elaboration.callArguments.length;
+    scope truncated = elaboration.startCallArguments;
+    elaboration.addCallArgument(CallArgument(receiver, node));
+    elaboration.addCallArgument(CallArgument(argument, node));
+    const callee = Callee(member, HasReceiver.yes);
+    return callOf(reading, node, callee, elaboration.numHeld, firstCalled);
+}
+
+
 // The value of the member call that an operator at `node` makes. The code of
 // `receiver` starts at `start`. The operator supplies the template arguments
 // and the source nodes of the call arguments.
@@ -2520,16 +2539,31 @@ package Nullable!Match matchOfCalled(Lookup)(
     in Type to,
     in bool isRef,
 ) {
+    import snakebite.frontends.rules.aggregates: aliasThisSlot;
     import snakebite.frontends.rules.conversions: implicitConversion;
     import snakebite.frontends.rules.floating: isLossless;
+    import snakebite.frontends.rules.typetable: hasMembers;
     import snakebite.frontends.rules.value: Targets;
     import snakebite.frontends.syntax.representation: isIntegerOrVoid;
 
     if (!argument.enum_.isNone && !isRef)
         return matchOfEnum(elaboration, argument, to);
+    if (!isRef && argument.isUnique
+            && argument.type.unqualified == to.unqualified) {
+        const uniqueMatch =
+            argument.type == to ? Match.exact : Match.qualifies;
+        return Nullable!Match(uniqueMatch);
+    }
     const match = matchOf(elaboration, argument.type, to, isRef);
     if (!isRef && match.isNull && argument.isRuntimeSlice
             && cannotConvertSliceElements(elaboration, argument.type, to))
+        return Match.none.nullable;
+    // An lvalue cannot convert as a unique rvalue.
+    const isSameUnqualifiedLvalue = !isRef && match.isNull
+        && argument.hasAddress && argument.type.unqualified == to.unqualified
+        && elaboration.kindOf(argument.type).hasMembers
+        && aliasThisSlot(elaboration, argument.type).isNone;
+    if (isSameUnqualifiedLvalue)
         return Match.none.nullable;
     const isSameType = !match.isNull && match.get >= Match.qualifies;
     if (isRef || isSameType || !to.isBasic)

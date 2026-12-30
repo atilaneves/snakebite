@@ -15,7 +15,8 @@ import snakebite.frontends.rules.mixins: unmixed;
 import snakebite.frontends.rules.typetable: isAggregate, Type, TypeTable;
 import snakebite.frontends.rules.value: Addressable, Value;
 import snakebite.frontends.syntax.identifiers: Identifiers;
-import snakebite.frontends.syntax.numbers: IdentifierNumber, NodeIndex;
+import snakebite.frontends.syntax.numbers:
+    IdentifierNumber, ModuleIndex, NodeIndex;
 import snakebite.frontends.syntax.representation: Node;
 import snakebite.language.traversal.expressionend: FullExpressionEnd;
 import std.typecons: Flag, Nullable;
@@ -111,6 +112,17 @@ private Lifetime lifetimeOf(Reading)(ref Reading reading, in Type type) {
 // Whether a copy or the end of a value of `type` runs code.
 package bool hasLifetime(Reading)(ref Reading reading, in Type type) {
     return !lifetimeOf(reading, type).isPlain;
+}
+
+
+// Whether D generates an `opAssign` function for `type`: because of a
+// destructor, a postblit, or a struct field with an identity `opAssign`.
+package bool hasGeneratedAssign(Reading)(ref Reading reading, in Type type) {
+    import snakebite.frontends.rules.aggregates: hasFieldOpAssign;
+
+    return hasLifetime(reading, type)
+        || (reading.elaboration.kindOf(type) == TypeTable.Kind.struct_
+            && hasFieldOpAssign(*reading.elaboration, type));
 }
 
 
@@ -298,10 +310,22 @@ package void replace(Reading)(
     in Value value,
     in NodeIndex node,
 ) {
+    import snakebite.frontends.rules.aggregates:
+        hasDisabledOpAssign, hasFieldOpAssign;
     import snakebite.frontends.rules.returns: isReturnedInMemory;
 
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    if (elaboration.kindOf(target.type) == TypeTable.Kind.struct_
+            && hasDisabledOpAssign(*elaboration, target.type)) {
+        reading.invalid;
+        return;
+    }
     const lifetime = lifetimeOf(reading, target.type);
     if (lifetime.isPlain) {
+        if (elaboration.kindOf(target.type) == TypeTable.Kind.struct_
+                && hasFieldOpAssign(*elaboration, target.type))
+            return replaceFields(reading, target, value, node);
         // The function that makes the value can read the old one while it
         // writes the place of its result.
         const isInMemory =
@@ -310,7 +334,7 @@ package void replace(Reading)(
             ? reading.store(reading.settled(value), target.place)
             : reading.store(value, target.place);
     }
-    if (reading.elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
+    if (elaboration.kindOf(target.type) == TypeTable.Kind.staticArray)
         reading.notImplemented(
             node,
             "an assignment of an array whose elements have a destructor",
@@ -325,6 +349,121 @@ package void replace(Reading)(
     reading.copyValue(target.place, next, width);
     if (lifetime.isDestroyed)
         destroy(reading, StoredValue(target.type, old, node));
+}
+
+
+// Memberwise assignment for a struct with no destructor or postblit whose
+// field has an identity `opAssign` (`buildOpAssign` in `clone.d` of dmd).
+private void replaceFields(Reading)(
+    ref Reading reading,
+    in Value target,
+    in Value value,
+    in NodeIndex node,
+) {
+    import snakebite.frontends.rules.aggregates:
+        hasFieldOpAssign, hasIdentityOpAssign;
+    import snakebite.frontends.rules.calls: callMemberWithArgument;
+    import snakebite.frontends.rules.meanings: Meaning;
+
+    // `auto`: the rules change it.
+    auto elaboration = reading.elaboration;
+    const ownerModule =
+        elaboration.declaredType(target.type.unqualified).module_;
+    // Copy the source first so self-assignment matches a by-value parameter.
+    const rhsPlace = reading.temporary(target.type);
+    reading.store(reading.settled(value), rhsPlace);
+    const targetStored = StoredValue(target.type, target.place, node);
+    const rhsStored = StoredValue(target.type, rhsPlace, node);
+    foreach (index; elaboration.aggregateOf(target.type).indices) {
+        const field = elaboration.field(index);
+        const dest = targetStored.ofField(field);
+        const source = rhsStored.ofField(field);
+        const kind = elaboration.kindOf(field.type);
+        if (kind.isAggregate && hasIdentityOpAssign(*elaboration, field.type)) {
+            const destValue = Value.ofStorage(dest.place, field.type);
+            const sourceValue = Value.ofStorage(source.place, field.type);
+            const assigned = resolveFieldOpAssign(
+                *elaboration,
+                field.type,
+                ownerModule,
+                destValue,
+                sourceValue,
+            );
+            if (assigned.isNone) {
+                reading.invalid;
+                return;
+            }
+            const result = callMemberWithArgument(
+                reading,
+                node,
+                Meaning(assigned),
+                destValue,
+                sourceValue,
+            );
+            reading.drop(kept(reading, result, node));
+            if (reading.isInvalid)
+                return;
+        } else if (kind == TypeTable.Kind.struct_
+                && hasFieldOpAssign(*elaboration, field.type)) {
+            replaceFields(
+                reading,
+                Value.ofStorage(dest.place, field.type),
+                Value.ofStorage(source.place, field.type),
+                node,
+            );
+            if (reading.isInvalid)
+                return;
+        } else {
+            reading.copyValue(
+                dest.place,
+                source.place,
+                reading.factsOf(field.type).size,
+            );
+        }
+    }
+}
+
+
+// The `opAssign` function that the generated `opAssign` of a struct in
+// `ownerModule` calls for a field of `fieldType`, or none when none matches or
+// the chosen function is not visible from `ownerModule`.
+private imported!"snakebite.frontends.rules.meanings".FunctionIndex
+resolveFieldOpAssign(Lookup)(
+    ref Elaboration!Lookup elaboration,
+    in Type fieldType,
+    in ModuleIndex ownerModule,
+    in Value receiver,
+    in Value argument,
+) {
+    import snakebite.frontends.rules.aggregates:
+        isVisibleFunction, memberOf, resolveMemberCall;
+    import snakebite.frontends.rules.elaboration: CallArgument;
+    import snakebite.frontends.rules.meanings: FunctionIndex;
+
+    const own = elaboration.scopeOfMembers(fieldType);
+    const fieldNode = elaboration.declaredType(fieldType.unqualified).node;
+    const member = memberOf(
+        elaboration,
+        fieldType,
+        Identifiers.WellKnown.opAssign_,
+        own,
+        fieldNode,
+    );
+    if (!member.isSymbol && !member.isFunction)
+        return FunctionIndex.init;
+    const resolved = resolveMemberCall(
+        elaboration,
+        own,
+        fieldNode,
+        member,
+        CallArgument(receiver, fieldNode),
+        CallArgument(argument, fieldNode),
+    );
+    if (!resolved.isFunction)
+        return FunctionIndex.init;
+    return isVisibleFunction(elaboration, ownerModule, resolved.function_)
+        ? resolved.function_
+        : FunctionIndex.init;
 }
 
 

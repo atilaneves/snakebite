@@ -77,7 +77,8 @@ package Meaning memberNamed(Lookup)(
             return ofField(elaboration, scope_, node, base, name);
         case module_:
             return memberOfModule(elaboration, scope_, node, base, name);
-        case function_, local, runtime, runtimeSlice, runtimeOfEnum, variable:
+        case function_, local, runtime, runtimeSlice, uniqueRuntime,
+                runtimeOfEnum, variable:
             scope_.notImplemented(
                 node,
                 "a member of a value that only the program knows",
@@ -237,12 +238,19 @@ package Meaning ofType(Lookup)(
     }
     if (kind.hasMembers) {
         const member = memberOf(elaboration, type, name, scope_, node);
+        if (kind.isAggregate)
+            checkGenerated(
+                elaboration,
+                type,
+                name,
+                scope_,
+                node,
+                /*isDeclared*/ member != Meaning.unset,
+            );
         if (member.isField)
             return Meaning(member.field, type.qualifiers);
         if (member != Meaning.unset)
             return member;
-        if (kind.isAggregate)
-            checkGenerated(elaboration, type, name, scope_, node);
     }
     if (kind == TypeTable.Kind.pointer && !isOfEachType(name)) {
         const next = elaboration.nextOf(type);

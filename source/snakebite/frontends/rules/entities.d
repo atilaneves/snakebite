@@ -1557,13 +1557,14 @@ private Meaning memberIn(Reading)(
     if (kind.hasMembers) {
         const member = snakebite.frontends.rules.aggregates
             .memberOf(*elaboration, type, name, reading.source, node);
-        if (member == Meaning.unset && kind.isAggregate)
+        if (kind.isAggregate)
             snakebite.frontends.rules.aggregates.checkGenerated(
                 *elaboration,
                 type,
                 name,
                 reading.source,
                 node,
+                /*isDeclared*/ member != Meaning.unset,
             );
         return member;
     }
