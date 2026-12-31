@@ -96,7 +96,8 @@ static import ut.backends.run.main,
     ut.process,
     ut.frontend.functions,
     ut.frontend.checks,
-    ut.frontend.hostcompiler;
+    ut.frontend.hostcompiler,
+    ut.frontends.fused;
 
 import unit_threaded.runner.runner: disableDefaultRunner, runTests;
 import unit_threaded.runner.factory: isWantedTest;
@@ -230,6 +231,7 @@ int run(string[] args) {
         "ut.frontend.functions",
         "ut.frontend.checks",
         "ut.frontend.hostcompiler",
+        "ut.frontends.fused",
     ))
         tests ~= allTestData!moduleName;
     return runSelectedTests(options, tests);
@@ -244,6 +246,8 @@ int run(string[] args) {
 // whole process before and after a run, so any other running test disturbs it.
 // A test with the requires-jit-code tag needs an idle JIT lock because
 // tier-up can defer compilation when another test holds that lock.
+// A test with the captures-stderr tag redirects fd 2, which belongs to the
+// whole process.
 private int runSelectedTests(
     Options options,
     in TestData[] tests,
@@ -271,5 +275,6 @@ private bool runsAlone(in TestData test) {
     return test.tags.canFind("forced-finalizers")
         || test.tags.canFind("changes-working-directory")
         || test.tags.canFind("measures-process-heap")
-        || test.tags.canFind("requires-jit-code");
+        || test.tags.canFind("requires-jit-code")
+        || test.tags.canFind("captures-stderr");
 }

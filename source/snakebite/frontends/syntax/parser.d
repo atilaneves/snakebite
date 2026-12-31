@@ -35,7 +35,7 @@ package(snakebite) enum Validity {
 // Stops at a text that dmd does not read as UTF-8, and at one with a mark of
 // its encoding. The first characters say which it is, as D has it.
 private void checkEncoding(ref const Representation syntax) @safe {
-    import snakebite.frontends.syntax.source: Source;
+    import snakebite.frontends.syntax.moduletext: ModuleText;
     import std.algorithm.comparison: min;
     import std.algorithm.searching: canFind;
     import std.ascii: isASCII;
@@ -47,7 +47,7 @@ private void checkEncoding(ref const Representation syntax) @safe {
     const text = syntax.text[0 .. $ - 1];
     const start = text[0 .. min(numChecked, text.length)];
     const isUtf8 = start.length == 0 || (start[0].isASCII
-        && !start.representation.canFind(Source.end));
+        && !start.representation.canFind(ModuleText.end));
     if (!isUtf8)
         syntax.notImplementedAt(/*position*/ 0, "the encoding of this file");
 }

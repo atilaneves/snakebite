@@ -325,16 +325,16 @@ private struct Position {
 // rarely.
 //
 // It is not the `Skimmer`, which passes over what the program does not need,
-// and which ends the process at what the fused frontend does not have. The
+// and which stops at what the fused frontend does not have. The
 // text of a program that dmd accepts must be readable here.
 private struct RootTextReader {
     import snakebite.frontends.syntax.lexer: Lexer;
-    import snakebite.frontends.syntax.source: Source;
+    import snakebite.frontends.syntax.moduletext: ModuleText;
     import snakebite.frontends.syntax.token: Keyword, Token;
     import std.array: Appender;
     import std.typecons: Nullable;
 
-    private Source _source;
+    private ModuleText _source;
     private Lexer _lexer;
     private Token _token;
     private Token _previous;
@@ -355,7 +355,7 @@ private struct RootTextReader {
         // An estimate for a small file.
         enum numExpectedIdentifiers = 256;
 
-        _source = Source(fileName, text ~ Source.end);
+        _source = ModuleText(fileName, text ~ ModuleText.end);
         _lexer = Lexer(_source, new Identifiers(numExpectedIdentifiers));
         _token = _lexer.next;
         _hasError = _token == Token.Kind.malformed;
@@ -383,7 +383,7 @@ private struct RootTextReader {
         if (_hasError)
             return typeof(return).init;
         return RootText(
-            _source.text[0 .. $ - Source.end.sizeof],
+            _source.text[0 .. $ - ModuleText.end.sizeof],
             _text[].idup,
             _bodies,
             _tests,

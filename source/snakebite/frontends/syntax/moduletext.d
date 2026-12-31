@@ -1,14 +1,14 @@
-module snakebite.frontends.syntax.source;
+module snakebite.frontends.syntax.moduletext;
 
 
 private:
 
 
-// The text of one source file. The lexer needs an end that it can read, so the
+// The text of one D module. The lexer needs an end that it can read, so the
 // text has the character `end` after its last one. The text of each string
 // mixin comes after the text of the file, with such an end too: so one number
 // says where a byte is, whichever text has it.
-package(snakebite) struct Source {
+package(snakebite) struct ModuleText {
     package(snakebite.frontends) enum char end = '\0';
 
     package(snakebite) string fileName;
@@ -160,29 +160,31 @@ package(snakebite) struct Source {
         return place;
     }
 
-    // Ends the process with the message that the fused frontend does not have
+    // Stops the compile with the message that the fused frontend does not have
     // `construct`, which is at `position`. The frontend never goes on without
     // the construct, and never gives a program that has it to dmd.
     package(snakebite) noreturn notImplemented(
         in uint position,
         in char[] construct,
-    ) const @safe {
+    ) const @safe pure {
+        import snakebite.frontends.stop: stopNotImplemented = notImplemented;
         import std.conv: text;
 
         const name = fileNameAt(position, fileName);
-        .notImplemented(construct, text(name, "(", lineOf(position), ")"));
+        stopNotImplemented(construct, text(name, "(", lineOf(position), ")"));
     }
 
-    // Ends the process with the error `message` in the program, which is at
+    // Stops the compile with the error `message` in the program, which is at
     // `position`. It is for an error after which dmd does not go on.
     package(snakebite.frontends) noreturn refuse(
         in uint position,
         in char[] message,
-    ) const @safe {
+    ) const @safe pure {
+        import snakebite.frontends.stop: stopRefuse = refuse;
         import std.conv: text;
 
         const place = text(fileName, "(", lineOf(position), ")");
-        endWith(text("snakebite: ", place, ": ", message));
+        stopRefuse(message, place);
     }
 }
 
@@ -194,38 +196,6 @@ package(snakebite.frontends) struct TextPlace {
 }
 
 
-// As `Source.notImplemented`, for a construct that is not in the text of a
-// source file. `place` is the file or the directory that has it, or null for
-// an option of the command line.
-package(snakebite) noreturn notImplemented(
-    in char[] construct,
-    in string place = null,
-) @safe {
-    import std.conv: text;
-
-    endWith(text(
-        place,
-        place.length ? ": " : "",
-        "fused frontend: not implemented: ",
-        construct,
-    ));
-}
-
-
-// Prints `message` and ends the process with a failure. `@trusted`: `stderr`
-// is a global variable that other threads can use, and `_Exit` is a C function
-// that takes only a number. No other thread runs while a frontend does.
-private noreturn endWith(in string message) @trusted {
-    import core.stdc.stdlib: _Exit, EXIT_FAILURE;
-    import std.stdio: stderr;
-
-    const other = otherMessage is null ? null : otherMessage();
-    stderr.writeln(other is null ? message : other);
-    stderr.flush;
-    _Exit(EXIT_FAILURE);
-}
-
-
 // Whether `fileName` is the one of the module of a package.
 package(snakebite.frontends) bool isPackageFile(in string fileName)
     @safe nothrow pure
@@ -234,27 +204,3 @@ package(snakebite.frontends) bool isPackageFile(in string fileName)
 
     return fileName.baseName.stripExtension == "package";
 }
-
-
-// Lets another check of the program go before the message of the fused
-// frontend that ends the process. The check gives the message of the errors that
-// it finds, which the user sees in place of the first one, or null.
-package(snakebite) struct CheckBeforeEnd {
-    @disable this();
-    @disable this(this);
-
-    package(snakebite) this(string delegate() @safe check)
-        @safe @nogc nothrow
-    {
-        otherMessage = check;
-    }
-
-    package(snakebite) ~this() @safe @nogc nothrow {
-        otherMessage = null;
-    }
-}
-
-// The check of the `CheckBeforeEnd` of this thread, or null. It is a global
-// variable because the frontend can end at each place that reads the source,
-// and most of these are pure of all but the source.
-private string delegate() @safe otherMessage;
