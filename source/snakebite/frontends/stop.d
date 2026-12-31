@@ -52,9 +52,10 @@ package(snakebite) noreturn notImplemented(
 ) @safe pure {
     import std.conv: text;
 
+    const separator = place.length ? ": " : "";
     throw new NotImplementedException(text(
         place,
-        place.length ? ": " : "",
+        separator,
         "fused frontend: not implemented: ",
         construct,
     ));

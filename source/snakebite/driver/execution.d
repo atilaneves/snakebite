@@ -487,17 +487,18 @@ public struct FusedSource {
 }
 
 
-// Compiles `sources` in memory with the fused frontend into a new program
-// wired to a runner with `jit`. Returns null when the program is not valid D.
-// Throws `NotImplementedException` or `RefusedException` when the fused
-// frontend stops at compile time. Touches no global state or working
-// directory, so callers can run it in parallel.
+// Compiles in-memory root modules `sources` directly through the fused
+// frontend without `SavedCheck` (for in-process unit testing of the fused
+// frontend; full driver checks use `CheckedProgram`), wired to a runner with
+// `jit`. Returns null when the program is not valid D. Throws
+// `NotImplementedException` or `RefusedException` when the fused frontend
+// stops at compile time. Touches no working directory, so callers can run it
+// in parallel; `pragma(msg)` invokes dmd under the frontend lock to print
+// compile-time messages as dmd does.
 public imported!"std.typecons".Nullable!LoadedProgram compileFused(
     in FusedSource[] sources,
     in imported!"snakebite.backends.bytecode.jitsetting".JitSetting jit,
     in string[] hostImportPaths,
-    in string[] importPaths = null,
-    in string[] versions = null,
 ) {
     import snakebite.frontends.fused.compile: compile;
     import snakebite.frontends.fused.modules: RootFile;
@@ -505,11 +506,21 @@ public imported!"std.typecons".Nullable!LoadedProgram compileFused(
     import snakebite.image.dependency: DependencyImage;
     import std.typecons: Nullable;
 
-    // `auto`: root files and version identifiers are added to it.
-    auto input = baseFusedInput(hostImportPaths, importPaths);
-    input.versionIdentifiers ~= versions;
+    // `auto`: root files and delegates are added to it.
+    auto input = baseFusedInput(hostImportPaths);
     foreach (source; sources)
         input.roots ~= RootFile(source.fileName, source.fileName, source.text);
+    const roots = input.roots;
+    // Only host import paths are given here, with no unverified project import
+    // paths, so imported library modules need no `SavedCheck`.
+    input.onImportedFile = (string) {};
+    bool printedMessages;
+    input.onMessage = {
+        if (printedMessages)
+            return;
+        printedMessages = true;
+        printMessagesWithDmd(roots);
+    };
 
     enum DependencyImage* noImage = null;
     // `auto`: the compile fills the program and the runner.
@@ -523,12 +534,26 @@ public imported!"std.typecons".Nullable!LoadedProgram compileFused(
 }
 
 
+// Runs dmd on the in-memory `roots` so `pragma(msg)` prints the exact same
+// compile-time messages as dmd.
+private void printMessagesWithDmd(
+    in imported!"snakebite.frontends.fused.modules".RootFile[] roots,
+) {
+    import snakebite.frontend.compiler: initialize, parseSnippets, Snippets;
+    import std.algorithm.iteration: map;
+    import std.array: array;
+
+    initialize(Snippets.yes);
+    cast(void) parseSnippets(roots.map!(root => root.text).array);
+}
+
+
 // The host-defined part of a fused compile input: import paths and predefined
 // version identifiers, with `unittest` enabled as in the dmd frontend.
 private imported!"snakebite.frontends.fused.compile".Input baseFusedInput(
     in string[] hostImportPaths,
-    in string[] importPaths,
-) {
+    in string[] importPaths = null,
+) @safe pure {
     import snakebite.frontend.hostcompiler: hostCompiler;
     import snakebite.frontend.inlineasm: inlineAsmVersion;
     import snakebite.frontends.fused.compile: Input;

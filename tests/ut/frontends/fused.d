@@ -91,7 +91,7 @@ unittest {
 }
 
 
-@("unittest.passingWithMain.jitAndNoJit")
+@("moduleConstructor.runsBeforeMain.jitAndNoJit")
 unittest {
     enum code = q{
         __gshared int steps;
@@ -100,13 +100,8 @@ unittest {
             steps = 10;
         }
 
-        unittest {
-            assert(steps == 10);
-            steps += 32;
-        }
-
         int main() {
-            return steps;
+            return steps + 32;
         }
     };
 
@@ -115,41 +110,7 @@ unittest {
 }
 
 
-@("unittest.passingWithoutMain")
-unittest {
-    enum code = q{
-        int twice(int value) {
-            return value * 2;
-        }
-
-        unittest {
-            assert(twice(21) == 42);
-        }
-    };
-
-    0.shouldAgreeOnFrontends(code, jitEnabled);
-    0.shouldAgreeOnFrontends(code, jitDisabled);
-}
-
-
-@("unittest.failingSkipsMain")
-unittest {
-    enum code = q{
-        unittest {
-            assert(false);
-        }
-
-        int main() {
-            return 42;
-        }
-    };
-
-    1.shouldBeFusedStatusOf(code, jitEnabled);
-    1.shouldBeFusedStatusOf(code, jitDisabled);
-}
-
-
-@("multiModule.inMemoryImportsAndUnittests.jitAndNoJit")
+@("multiModule.inMemoryImports.jitAndNoJit")
 unittest {
     const sources = [
         FusedSource(
@@ -157,15 +118,14 @@ unittest {
             q{
                 module helper;
 
-                __gshared int helperTested;
+                __gshared int helperBonus;
+
+                shared static this() {
+                    helperBonus = 1;
+                }
 
                 int add(int left, int right) {
                     return left + right;
-                }
-
-                unittest {
-                    assert(add(2, 3) == 5);
-                    helperTested = 1;
                 }
             },
         ),
@@ -176,12 +136,8 @@ unittest {
 
                 import helper;
 
-                unittest {
-                    assert(add(20, 21) == 41);
-                }
-
                 int main() {
-                    return add(41, helperTested);
+                    return add(41, helperBonus);
                 }
             },
         ),
@@ -189,6 +145,68 @@ unittest {
 
     runFused(sources, jitEnabled).should == 42;
     runFused(sources, jitDisabled).should == 42;
+}
+
+
+@("pragmaMsg.printsMessageAsDmd")
+@Tags("captures-stderr")
+unittest {
+    enum code = q{
+        int main() {
+            pragma(msg, "fused ", 20 + 22);
+            pragma(msg, "second line");
+            return 42;
+        }
+    };
+
+    int status;
+    const output = captureStderr({
+        status = runFused(code, jitEnabled);
+    });
+
+    status.should == 42;
+    output.should == "fused 42\nsecond line\n";
+}
+
+// Captures bytes written to C stderr (fd 2) while `action` runs.
+private string captureStderr(scope void delegate() action) {
+    import core.stdc.stdio: fclose, fflush, fileno, fread, rewind, stderr,
+        tmpfile;
+    import core.sys.posix.unistd: close, dup, dup2, STDERR_FILENO;
+    import std.array: Appender;
+    import std.exception: errnoEnforce;
+
+    // `auto`: `tmpfile` returns a mutable `FILE*`.
+    auto sink = tmpfile;
+    errnoEnforce(sink !is null, "tmpfile");
+    scope(exit) fclose(sink);
+
+    fflush(stderr);
+    const savedFd = dup(STDERR_FILENO);
+    errnoEnforce(savedFd >= 0, "dup");
+    scope(exit) close(savedFd);
+
+    dup2(fileno(sink), STDERR_FILENO);
+    {
+        scope(exit) {
+            fflush(stderr);
+            dup2(savedFd, STDERR_FILENO);
+        }
+        action();
+    }
+
+    fflush(sink);
+    rewind(sink);
+    Appender!string captured;
+    enum bufferBytes = 4096;
+    char[bufferBytes] buffer;
+    for (;;) {
+        const numRead = fread(buffer.ptr, char.sizeof, buffer.length, sink);
+        if (numRead == 0)
+            break;
+        captured.put(buffer[0 .. numRead]);
+    }
+    return captured[];
 }
 
 
@@ -250,8 +268,12 @@ unittest {
 unittest {
     enum numWorkers = 8;
     enum baseStatus = 20;
-    // `auto`: each thread writes its own error slot.
+    enum asmCode = "void main() {\n    asm { nop; }\n}\n";
+    enum loopCode = "enum Loop(int n) = Loop!(n + 1);\n"
+        ~ "int main() { return Loop!0; }\n";
+    // `auto`: each worker writes its own error slot.
     auto errors = new string[numWorkers];
+    // `auto`: `Thread.start` and `Thread.join` are not `const`.
     auto workers = new Thread[numWorkers];
 
     foreach (index; 0 .. numWorkers) {
@@ -261,56 +283,30 @@ unittest {
                 const jit = workerIndex % 2 == 0 ? jitEnabled : jitDisabled;
                 const expected = cast(int) (baseStatus + workerIndex);
                 const validCode = text(
-                    "int main() { return ", expected, "; }\n",
+                    "int main() { return ",
+                    expected,
+                    "; }\n",
                 );
-                const status = runFused(validCode, jit);
-                if (status != expected)
-                    errors[workerIndex] = text(
-                        "expected status ", expected, ", got ", status,
-                    );
+                expected.shouldBeFusedStatusOf(validCode, jit);
 
-                // `auto`: `FusedOwner` is non-copyable.
-                auto invalid = compileFusedProgram(
-                    "int main() { return ; }\n",
-                    jit,
+                shouldBeInvalidInFused("int main() { return ; }\n", jit);
+
+                const asmFile = text("worker_", workerIndex, ".d");
+                const asmMessage = text(
+                    asmFile,
+                    "(2): fused frontend: not implemented: `asm` in a function",
                 );
-                if (invalid.isValid)
-                    errors[workerIndex] = "expected invalid program";
+                runFused(asmCode, jit, fileName: asmFile)
+                    .shouldThrowWithMessage!NotImplementedException(asmMessage);
 
-                bool sawNotImplemented;
-                try
-                    cast(void) compileFusedProgram(
-                        "void main() {\n    asm { nop; }\n}\n",
-                        jit,
-                        text("worker_", workerIndex, ".d"),
-                    );
-                catch (NotImplementedException exception)
-                    sawNotImplemented = exception.msg == text(
-                        "worker_",
-                        workerIndex,
-                        ".d(2): fused frontend: not implemented: `asm` in a "
-                            ~ "function",
-                    );
-                if (!sawNotImplemented)
-                    errors[workerIndex] = "missing NotImplementedException";
-
-                bool sawRefused;
-                try
-                    cast(void) compileFusedProgram(
-                        "enum Loop(int n) = Loop!(n + 1);\n"
-                            ~ "int main() { return Loop!0; }\n",
-                        jit,
-                        text("loop_", workerIndex, ".d"),
-                    );
-                catch (RefusedException exception)
-                    sawRefused = exception.msg == text(
-                        "loop_",
-                        workerIndex,
-                        ".d(1): template instance of `Loop` recursive "
-                            ~ "expansion exceeded allowed nesting limit",
-                    );
-                if (!sawRefused)
-                    errors[workerIndex] = "missing RefusedException";
+                const loopFile = text("loop_", workerIndex, ".d");
+                const loopMessage = text(
+                    loopFile,
+                    "(1): template instance of `Loop` recursive expansion "
+                        ~ "exceeded allowed nesting limit",
+                );
+                runFused(loopCode, jit, fileName: loopFile)
+                    .shouldThrowWithMessage!RefusedException(loopMessage);
             } catch (Throwable throwable) {
                 errors[workerIndex] = throwable.msg;
             }

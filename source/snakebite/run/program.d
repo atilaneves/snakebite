@@ -10,13 +10,6 @@ import snakebite.ffi.callback: CallbackBridge, CallbackCall;
 import snakebite.ffi.callplan: NativeSignature;
 
 
-// Whether `run` executes the guest modules' `unittest` blocks before `main`.
-public enum RunUnitTests {
-    no,
-    yes,
-}
-
-
 // "Run on this project": do what a compiled build of it does, implemented
 // once on top of the start data, and return the exit status. A `Throwable`
 // that escapes `main` is handled as druntime would handle it: printed, exit
@@ -28,7 +21,6 @@ public int run(
     ref const imported!"snakebite.backends.statistics".CompilationStatistics
         compilation,
     in string[] hostArguments,
-    in RunUnitTests runUnitTests = RunUnitTests.no,
 ) {
     import snakebite.run.modules: GuestModules;
 
@@ -42,20 +34,9 @@ public int run(
     if (modules.failed)
         return 1;
 
-    const failedTests = runUnitTests == RunUnitTests.yes
-        && failingUnitTests(start);
-    const status = failedTests ? 1 : runMain(start, hostArguments);
+    const status = runMain(start, hostArguments);
     const destructorStatus = modules.finish;
     return status != 0 ? status : destructorStatus;
-}
-
-// Runs each `unittest` block of `start`. Returns true if any block throws.
-private bool failingUnitTests(ref StartData start) {
-    foreach (module_; start.modules)
-        foreach (test; module_.unitTests)
-            if (failing(() => test.call(null, [])))
-                return true;
-    return false;
 }
 
 // The program's own `main`. `void main` maps to exit status 0, and no `main`

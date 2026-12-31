@@ -1,14 +1,11 @@
 module ut.frontends;
 
 
-public import snakebite.backends.bytecode.jitsetting: JitSetting;
 public import snakebite.driver.execution: FusedSource;
 public import snakebite.frontends.stop:
-    FusedStopException, NotImplementedException, RefusedException;
-public import snakebite.run.program: RunUnitTests;
+    NotImplementedException, RefusedException;
 public import ut;
 
-import core.sync.mutex: Mutex;
 import snakebite.backends.api: Owned;
 import snakebite.backends.bytecode: Bytecode;
 import snakebite.backends.statistics: CompilationStatistics;
@@ -19,6 +16,18 @@ import snakebite.program: Program;
 import snakebite.run.program: runProgram = run;
 import std.conv: text;
 import std.typecons: Nullable;
+
+
+private enum defaultArguments = ["snakebite"];
+private enum defaultFileName = "app.d";
+
+// The host compiler's druntime and Phobos import paths, computed once before
+// any test runs and shared read-only across parallel test threads.
+private immutable string[] _hostImportPaths;
+
+shared static this() {
+    _hostImportPaths = hostCompiler.hostImportPaths.idup;
+}
 
 
 // Owns a fused-compiled program and ends its runner on scope exit.
@@ -41,37 +50,14 @@ public struct FusedOwner {
         return !_loaded.isNull;
     }
 
-    public int run(
-        in string[] arguments = ["snakebite"],
-        in RunUnitTests runUnitTests = RunUnitTests.yes,
-    ) {
+    public int run(in string[] arguments = defaultArguments) {
         CompilationStatistics compilation;
         return runProgram(
             _loaded.get.program.startData,
             compilation,
             arguments,
-            runUnitTests,
         );
     }
-}
-
-
-// The host compiler's druntime and Phobos import paths, computed once and
-// shared across parallel test threads.
-public const(string)[] fusedHostImportPaths() {
-    _hostImportPathsMutex.lock;
-    scope(exit) _hostImportPathsMutex.unlock;
-
-    if (_hostImportPaths is null)
-        _hostImportPaths = hostCompiler.hostImportPaths;
-    return _hostImportPaths;
-}
-
-private __gshared Mutex _hostImportPathsMutex;
-private __gshared const(string)[] _hostImportPaths;
-
-shared static this() {
-    _hostImportPathsMutex = new Mutex;
 }
 
 
@@ -79,16 +65,8 @@ shared static this() {
 public FusedOwner compileFusedProgram(
     in FusedSource[] sources,
     in JitSetting jit = testJit,
-    in string[] importPaths = null,
-    in string[] versions = null,
 ) {
-    return FusedOwner(compileFused(
-        sources,
-        jit,
-        fusedHostImportPaths,
-        importPaths,
-        versions,
-    ));
+    return FusedOwner(compileFused(sources, jit, _hostImportPaths));
 }
 
 
@@ -96,16 +74,9 @@ public FusedOwner compileFusedProgram(
 public FusedOwner compileFusedProgram(
     in string code,
     in JitSetting jit = testJit,
-    in string fileName = "app.d",
-    in string[] importPaths = null,
-    in string[] versions = null,
+    in string fileName = defaultFileName,
 ) {
-    return compileFusedProgram(
-        [FusedSource(fileName, code)],
-        jit,
-        importPaths,
-        versions,
-    );
+    return compileFusedProgram([FusedSource(fileName, code)], jit);
 }
 
 
@@ -114,22 +85,19 @@ public FusedOwner compileFusedProgram(
 public int runFused(
     in FusedSource[] sources,
     in JitSetting jit = testJit,
-    in string[] arguments = ["snakebite"],
-    in RunUnitTests runUnitTests = RunUnitTests.yes,
-    in string[] importPaths = null,
-    in string[] versions = null,
+    in string[] arguments = defaultArguments,
     in string file = __FILE__,
     in size_t line = __LINE__,
 ) {
     // `auto`: `FusedOwner` is non-copyable and its `run` mutates start data.
-    auto owner = compileFusedProgram(sources, jit, importPaths, versions);
+    auto owner = compileFusedProgram(sources, jit);
     if (!owner.isValid)
         throw new UnitTestException(
             "the fused frontend found the program invalid",
             file,
             line,
         );
-    return owner.run(arguments, runUnitTests);
+    return owner.run(arguments);
 }
 
 
@@ -137,11 +105,8 @@ public int runFused(
 public int runFused(
     in string code,
     in JitSetting jit = testJit,
-    in string[] arguments = ["snakebite"],
-    in RunUnitTests runUnitTests = RunUnitTests.yes,
-    in string fileName = "app.d",
-    in string[] importPaths = null,
-    in string[] versions = null,
+    in string[] arguments = defaultArguments,
+    in string fileName = defaultFileName,
     in string file = __FILE__,
     in size_t line = __LINE__,
 ) {
@@ -149,9 +114,6 @@ public int runFused(
         [FusedSource(fileName, code)],
         jit,
         arguments,
-        runUnitTests,
-        importPaths,
-        versions,
         file,
         line,
     );
@@ -164,19 +126,11 @@ public void shouldBeFusedStatusOf(
     in int expected,
     in string code,
     in JitSetting jit = testJit,
-    in string[] arguments = ["snakebite"],
-    in RunUnitTests runUnitTests = RunUnitTests.yes,
+    in string[] arguments = defaultArguments,
     in string file = __FILE__,
     in size_t line = __LINE__,
 ) {
-    const actual = runFused(
-        code,
-        jit,
-        arguments,
-        runUnitTests,
-        file: file,
-        line: line,
-    );
+    const actual = runFused(code, jit, arguments, file: file, line: line);
     if (actual != expected)
         throw new UnitTestException(
             text("fused frontend status ", actual, " != ", expected),
@@ -190,12 +144,11 @@ public void shouldBeFusedStatusOf(
 public void shouldBeInvalidInFused(
     in string code,
     in JitSetting jit = testJit,
-    in string fileName = "app.d",
     in string file = __FILE__,
     in size_t line = __LINE__,
 ) {
     // `auto`: `FusedOwner` is non-copyable.
-    auto owner = compileFusedProgram(code, jit, fileName);
+    auto owner = compileFusedProgram(code, jit);
     if (owner.isValid)
         throw new UnitTestException(
             "expected the fused frontend to find the program invalid",
@@ -211,19 +164,17 @@ public void shouldAgreeOnFrontends(
     in int expected,
     in string code,
     in JitSetting jit = testJit,
-    in string[] arguments = ["snakebite"],
-    in RunUnitTests runUnitTests = RunUnitTests.yes,
     in string file = __FILE__,
     in size_t line = __LINE__,
 ) {
-    // `auto`: the backend compiles and runs mutable start data.
+    // `auto`: `Program` holds mutable frontend modules.
     auto program = Program([parseSnippet(code)]);
+    // `auto`: `Owned!Bytecode` is non-copyable and its `startData` is mutable.
     auto backend = Owned!Bytecode(new Bytecode(program, jit));
     const dmdStatus = runProgram(
         backend.startData,
         backend.compilationStatistics,
-        arguments,
-        runUnitTests,
+        defaultArguments,
     );
     if (dmdStatus != expected)
         throw new UnitTestException(
@@ -231,12 +182,5 @@ public void shouldAgreeOnFrontends(
             file,
             line,
         );
-    expected.shouldBeFusedStatusOf(
-        code,
-        jit,
-        arguments,
-        runUnitTests,
-        file,
-        line,
-    );
+    expected.shouldBeFusedStatusOf(code, jit, defaultArguments, file, line);
 }

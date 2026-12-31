@@ -195,6 +195,10 @@ private int failureReported(scope int delegate() work) {
     try
         return work();
     catch (NotImplementedException exception) {
+        // ADR-0022: a fused `not implemented` stop prints
+        // `<place>: fused frontend: not implemented: <construct>` without the
+        // `"snakebite: "` error prefix that `RefusedException` and dmd errors
+        // carry.
         stderr.write(exception.msg, "\n");
         return 1;
     } catch (Exception exception) {
