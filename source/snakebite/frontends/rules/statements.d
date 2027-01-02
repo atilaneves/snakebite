@@ -1654,6 +1654,7 @@ private Flow expressionStatement(Reading)(
 
 
 private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
+    import snakebite.failure.assertion: messageOf;
     import snakebite.frontends.rules.expressions: anyOperand;
     import snakebite.frontends.rules.pointers: makeCondition;
     import snakebite.frontends.rules.typetable: isClassOrInterface;
@@ -1676,7 +1677,7 @@ private Flow assertStatement(Reading)(ref Reading reading, in NodeIndex node) {
         reading.notImplemented(node, "an `assert` of an assignment");
     const message = reading.isAbsent(parts.message)
         ? defaultAssertMessage(isInUnittest(reading))
-        : messageAt(reading, parts.message);
+        : messageAt(reading, parts.message).messageOf;
     if (reading.isInvalid)
         return Flow.init;
     static if (Reading.hasCode)

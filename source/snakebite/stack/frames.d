@@ -206,6 +206,13 @@ public struct FrameStack {
         _cleanups.finish(mark, destroy);
     }
 
+    public void finishCleanupsUntilThrow(
+        in size_t mark,
+        scope void delegate(in size_t) destroy,
+    ) {
+        _cleanups.finishUntilThrow(mark, destroy);
+    }
+
     // As above, for an exception: see `TemporaryStack.finishThrown`.
     public void finishThrownCleanups(
         in size_t mark,
